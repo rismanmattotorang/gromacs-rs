@@ -1,0 +1,112 @@
+# Porting ledger (CLAUDE.md rule 11): every Rust file derived from upstream GROMACS.
+# Checked by `cargo xtask check porting`. Schema: docs/porting.md.
+#
+# status:    ported   = translated, not yet fully tested
+#            verified = reference-data + differential (oracle) + property tests pass
+#            reviewed = verified and reviewed by someone who did not write it
+# tolerance: class of the differential comparison (SPECS §13.2)
+
+[upstream]
+repository = "https://gitlab.com/gromacs/gromacs.git"
+branch = "release-2027"
+commit = "ee69e67062ba1b032ab17983e38c2e8109bd6d77"
+
+[[item]]
+rust = "crates/gmx-core/src/units.rs"
+upstream = ["src/gromacs/math/include/gromacs/math/units.h"]
+symbols = ["gmx::c_* physical constants and unit conversions (30)"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_random.rs"]
+
+[[item]]
+rust = "crates/gmx-core/src/math.rs"
+upstream = [
+    "src/gromacs/utility/include/gromacs/utility/vec.h",
+    "src/gromacs/utility/include/gromacs/utility/vectypes.h",
+]
+symbols = ["rvec", "dvec", "ivec", "matrix", "rvec_add", "rvec_sub", "svmul", "iprod", "norm2", "cprod", "TRICLINIC (pbc.h)"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_pbc.rs"]
+note = "only the helpers pbc.rs needs; compared through the pbc differential tests"
+
+[[item]]
+rust = "crates/gmx-core/src/random/domain.rs"
+upstream = ["src/gromacs/random/seed.h"]
+symbols = ["gmx::RandomDomain"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_random.rs"]
+
+[[item]]
+rust = "crates/gmx-core/src/random/threefry.rs"
+upstream = ["src/gromacs/random/threefry.h"]
+symbols = [
+    "gmx::ThreeFry2x64General",
+    "gmx::ThreeFry2x64",
+    "gmx::ThreeFry2x64Fast",
+    "gmx::DefaultRandomEngine",
+]
+tolerance = "T0"
+status = "verified"
+tests = [
+    "crates/gmx-core/tests/refdata.rs",
+    "crates/gmx-core/tests/properties.rs",
+    "crates/gmx-oracle/tests/differential_random.rs",
+]
+
+[[item]]
+rust = "crates/gmx-core/src/random/uniform_real.rs"
+upstream = ["src/gromacs/random/uniformrealdistribution.h"]
+symbols = ["gmx::generateCanonical", "gmx::UniformRealDistribution"]
+tolerance = "T0"
+status = "verified"
+tests = [
+    "crates/gmx-core/tests/refdata.rs",
+    "crates/gmx-core/tests/properties.rs",
+    "crates/gmx-oracle/tests/differential_random.rs",
+]
+
+[[item]]
+rust = "crates/gmx-core/src/random/uniform_int.rs"
+upstream = ["src/gromacs/random/uniformintdistribution.h"]
+symbols = ["gmx::UniformIntDistribution"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-core/tests/refdata.rs", "crates/gmx-oracle/tests/differential_random.rs"]
+note = "u64 ranges of 2^63 or more: upstream has undefined behaviour (64-bit shift); see docs/findings.md F-3"
+
+[[item]]
+rust = "crates/gmx-core/src/random/normal.rs"
+upstream = ["src/gromacs/random/normaldistribution.h"]
+symbols = ["gmx::NormalDistribution"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-core/tests/refdata.rs", "crates/gmx-oracle/tests/differential_random.rs"]
+note = "T0 on the same host (same libm log); across hosts the class is T1"
+
+[[item]]
+rust = "crates/gmx-core/src/pbc.rs"
+upstream = [
+    "src/gromacs/pbcutil/pbc.cpp",
+    "src/gromacs/pbcutil/include/gromacs/pbcutil/pbc.h",
+    "src/gromacs/pbcutil/include/gromacs/pbcutil/ishift.h",
+]
+symbols = [
+    "t_pbc", "set_pbc", "set_pbc_dd", "pbc_dx", "pbc_dx_d", "pbc_dx_aiuc",
+    "check_box", "max_cutoff2", "guessPbcType", "correct_box", "calc_shifts",
+    "calc_box_center", "calc_triclinic_images", "calc_compact_unitcell_vertices",
+    "compact_unitcell_edges", "put_atoms_in_box", "put_atoms_in_triclinic_unitcell",
+    "put_atoms_in_compact_unitcell", "matrix_convert",
+    "setBoxDeformationRate", "correctVelocityForDisplacement", "numPbcDimensions",
+    "gmx::xyzToShiftIndex", "gmx::shiftIndexToXYZ",
+]
+tolerance = "T0"
+status = "verified"
+tests = [
+    "crates/gmx-core/tests/refdata.rs",
+    "crates/gmx-core/tests/properties.rs",
+    "crates/gmx-oracle/tests/differential_pbc.rs",
+]
+note = "pbc_dx_omp-style thread variants and the 1-D screw quirk: see module docs and docs/findings.md"

@@ -1,0 +1,18 @@
+[package]
+name = "gmx-core"
+description = "gromacs-rs L0 substrate: errors, units, vectors, periodic boundaries, counter-based random numbers, reproducible sums"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 0
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true
