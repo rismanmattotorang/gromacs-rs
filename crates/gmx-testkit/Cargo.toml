@@ -1,0 +1,19 @@
+[package]
+name = "gmx-testkit"
+description = "Test-only helpers for gromacs-rs: deterministic input generators, bitwise comparisons, GROMACS reference-data reader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata.gromacs-rs]
+layer = "test"
+
+[dependencies]
+gmx-core.workspace = true
+
+[lints]
+workspace = true
