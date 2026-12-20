@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! Compiles the C++ shim against the pinned GROMACS build, if that build exists.
+//!
+//! Inputs (all optional):
+//! * `GMX_ORACLE_SRC`       GROMACS source tree (default `<repo>/vendors/gromacs`)
+//! * `GMX_ORACLE_BUILD_DIR` CMake build tree   (default `<repo>/target/oracle/build`)
+//! * `GMX_ORACLE_REQUIRED`  if `1`, a missing oracle is a build error instead of a skip
+//!
+//! When the oracle is found the crate is compiled with `--cfg gmx_oracle`; otherwise the
+//! FFI is absent and differential tests report that they were skipped.
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    println!("cargo::rustc-check-cfg=cfg(gmx_oracle)");
+    for var in ["GMX_ORACLE_SRC", "GMX_ORACLE_BUILD_DIR", "GMX_ORACLE_REQUIRED"] {
+        println!("cargo::rerun-if-env-changed={var}");
+    }
+    println!("cargo::rerun-if-changed=shim/gmxo_shim.cpp");
+    println!("cargo::rerun-if-changed=build.rs");
+
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let repo = manifest.join("../..");
+    let src =
+        env::var_os("GMX_ORACLE_SRC").map_or_else(|| repo.join("vendors/gromacs"), PathBuf::from);
+    let build = env::var_os("GMX_ORACLE_BUILD_DIR")
+        .map_or_else(|| repo.join("target/oracle/build"), PathBuf::from);
+    let required = env::var("GMX_ORACLE_REQUIRED").is_ok_and(|v| v == "1");
+
+    let lib_dir = build.join("lib");
+    let lib =
+        ["libgromacs.dylib", "libgromacs.so"].iter().map(|n| lib_dir.join(n)).find(|p| p.exists());
+    println!("cargo::rerun-if-changed={}", lib_dir.display());
+
+    let (Some(lib), true) = (lib, src.join("src/gromacs").is_dir()) else {
+        let msg = format!(
+            "GROMACS oracle not found (source {}, build {}); run `cargo xtask oracle build`",
+            src.display(),
+            build.display()
+        );
+        if required {
+            eprintln!("error: {msg}");
+            return ExitCode::FAILURE;
+        }
+        println!("cargo::warning={msg}; differential tests will be skipped");
+        return ExitCode::SUCCESS;
+    };
+    println!("cargo::rerun-if-changed={}", lib.display());
+
+    let mut cc = cc::Build::new();
+    cc.cpp(true)
+        .std("c++17")
+        .file("shim/gmxo_shim.cpp")
+        .define("HAVE_CONFIG_H", None)
+        .define("GMX_DOUBLE", "0")
+        // The oracle is built without floating-point contraction (ADR 0004); the shim's
+        // inlined header code must follow the same rule.
+        .flag("-ffp-contract=off")
+        .warnings(false);
+    for dir in include_dirs(&src, &build) {
+        cc.include(dir);
+    }
+    cc.compile("gmxo_shim");
+
+    println!("cargo::rustc-link-search=native={}", lib_dir.display());
+    println!("cargo::rustc-link-lib=dylib=gromacs");
+    println!("cargo::rustc-link-arg=-Wl,-rpath,{}", lib_dir.display());
+    println!("cargo::rustc-cfg=gmx_oracle");
+    ExitCode::SUCCESS
+}
+
+/// Include directories of a GROMACS source and build tree: the public roots plus every
+/// per-module `include` directory.
+fn include_dirs(src: &Path, build: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![
+        src.join("src/include"),
+        build.join("src/include"),
+        src.join("src"),
+        src.join("api/legacy/include"),
+        build.join("api/legacy/include"),
+        src.join("src/external"),
+        src.join("src/external/thread_mpi/include"),
+    ];
+    if let Ok(entries) = std::fs::read_dir(src.join("src/gromacs")) {
+        let mut modules: Vec<PathBuf> =
+            entries.flatten().map(|e| e.path().join("include")).filter(|p| p.is_dir()).collect();
+        modules.sort();
+        dirs.extend(modules);
+    }
+    dirs
+}

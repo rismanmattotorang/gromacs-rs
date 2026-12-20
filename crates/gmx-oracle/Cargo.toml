@@ -1,0 +1,27 @@
+[package]
+name = "gmx-oracle"
+description = "Test-only FFI to the pinned C++ GROMACS build, the oracle for differential tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+build = "build.rs"
+
+[package.metadata.gromacs-rs]
+layer = "test"
+unsafe = true
+
+[dependencies]
+gmx-core.workspace = true
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true
+
+[build-dependencies]
+cc = "1.15.0"

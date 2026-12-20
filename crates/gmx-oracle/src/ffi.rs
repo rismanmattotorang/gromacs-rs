@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! Raw declarations of the shim's C ABI (`shim/gmxo_shim.cpp`). Keep the two in step.
+#![allow(missing_docs)]
+
+use std::ffi::{c_char, c_int, c_uint};
+
+pub(crate) const MAX_NTRICVEC: usize = 12;
+
+/// Flat copy of `t_pbc`, as filled by the shim.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GmxoPbc {
+    pub(crate) pbc_type: i32,
+    pub(crate) ndim_epbc: i32,
+    pub(crate) pbc_type_dx: i32,
+    pub(crate) dim: i32,
+    pub(crate) box_: [f32; 9],
+    pub(crate) fbox_diag: [f32; 3],
+    pub(crate) hbox_diag: [f32; 3],
+    pub(crate) mhbox_diag: [f32; 3],
+    pub(crate) max_cutoff2: f32,
+    pub(crate) ntric_vec: i32,
+    pub(crate) tric_shift: [i32; 3 * MAX_NTRICVEC],
+    pub(crate) tric_vec: [f32; 3 * MAX_NTRICVEC],
+}
+
+unsafe extern "C" {
+    pub(crate) fn gmxo_version() -> *const c_char;
+    pub(crate) fn gmxo_is_double() -> c_int;
+    pub(crate) fn gmxo_threefry(
+        rounds: c_uint,
+        bits: c_uint,
+        k0: u64,
+        k1: u64,
+        c0: u64,
+        c1: u64,
+        discard: u64,
+        out: *mut u64,
+        n: usize,
+        produced: *mut usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_uniform_real_f32(
+        k0: u64,
+        k1: u64,
+        a: f32,
+        b: f32,
+        out: *mut f32,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_uniform_real_f64(
+        k0: u64,
+        k1: u64,
+        a: f64,
+        b: f64,
+        out: *mut f64,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_normal_f32(
+        k0: u64,
+        k1: u64,
+        mean: f32,
+        stddev: f32,
+        out: *mut f32,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_normal_f64(
+        k0: u64,
+        k1: u64,
+        mean: f64,
+        stddev: f64,
+        out: *mut f64,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_uniform_int_i32(
+        k0: u64,
+        k1: u64,
+        a: i32,
+        b: i32,
+        out: *mut i32,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_uniform_int_i64(
+        k0: u64,
+        k1: u64,
+        a: i64,
+        b: i64,
+        out: *mut i64,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_uniform_int_u32(
+        k0: u64,
+        k1: u64,
+        a: u32,
+        b: u32,
+        out: *mut u32,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_uniform_int_u64(
+        k0: u64,
+        k1: u64,
+        a: u64,
+        b: u64,
+        out: *mut u64,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_canonical_f32(
+        k0: u64,
+        k1: u64,
+        bits: c_uint,
+        out: *mut f32,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_canonical_f64(
+        k0: u64,
+        k1: u64,
+        bits: c_uint,
+        out: *mut f64,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_random_domains(out10: *mut u64);
+    pub(crate) fn gmxo_units(out: *mut f64);
+
+    pub(crate) fn gmxo_set_pbc(
+        pbc_type: c_int,
+        cells: *const c_int,
+        single_dir: c_int,
+        box9: *const f32,
+        out: *mut GmxoPbc,
+    ) -> c_int;
+    pub(crate) fn gmxo_pbc_dx(
+        pbc_type: c_int,
+        box9: *const f32,
+        x1: *const f32,
+        x2: *const f32,
+        n: usize,
+        dx: *mut f32,
+    );
+    pub(crate) fn gmxo_pbc_dx_d(
+        pbc_type: c_int,
+        box9: *const f32,
+        x1: *const f64,
+        x2: *const f64,
+        n: usize,
+        dx: *mut f64,
+    );
+    pub(crate) fn gmxo_pbc_dx_aiuc(
+        pbc_type: c_int,
+        cells: *const c_int,
+        single_dir: c_int,
+        box9: *const f32,
+        x1: *const f32,
+        x2: *const f32,
+        n: usize,
+        dx: *mut f32,
+        shift_index: *mut c_int,
+    );
+    pub(crate) fn gmxo_check_box(pbc_type: c_int, box9: *const f32) -> *const c_char;
+    pub(crate) fn gmxo_max_cutoff2(pbc_type: c_int, box9: *const f32) -> f32;
+    pub(crate) fn gmxo_guess_pbc_type(box9: *const f32) -> c_int;
+    pub(crate) fn gmxo_correct_box(box9: *mut f32) -> c_int;
+    pub(crate) fn gmxo_calc_shifts(box9: *const f32, out: *mut f32);
+    pub(crate) fn gmxo_calc_box_center(ecenter: c_int, box9: *const f32, out3: *mut f32);
+    pub(crate) fn gmxo_calc_triclinic_images(box9: *const f32, out: *mut f32);
+    pub(crate) fn gmxo_calc_compact_unitcell_vertices(
+        ecenter: c_int,
+        box9: *const f32,
+        out: *mut f32,
+    );
+    pub(crate) fn gmxo_compact_unitcell_edges(out: *mut c_int);
+    pub(crate) fn gmxo_put_atoms_in_box(pbc_type: c_int, box9: *const f32, x: *mut f32, n: usize);
+    pub(crate) fn gmxo_put_atoms_in_box_deform(
+        pbc_type: c_int,
+        box9: *const f32,
+        deform9: *const f32,
+        x: *mut f32,
+        v: *mut f32,
+        n: usize,
+    );
+    pub(crate) fn gmxo_put_atoms_in_triclinic_unitcell(
+        ecenter: c_int,
+        box9: *const f32,
+        x: *mut f32,
+        n: usize,
+    );
+    pub(crate) fn gmxo_put_atoms_in_compact_unitcell(
+        pbc_type: c_int,
+        ecenter: c_int,
+        box9: *const f32,
+        x: *mut f32,
+        n: usize,
+    );
+    pub(crate) fn gmxo_matrix_convert(
+        lengths3: *const f32,
+        angles_deg3: *const f32,
+        box9: *mut f32,
+    );
+    pub(crate) fn gmxo_set_box_deformation_rate(
+        deform9: *const f32,
+        box9: *const f32,
+        out9: *mut f32,
+    );
+    pub(crate) fn gmxo_correct_velocity_for_displacement(
+        invert: c_int,
+        rate9: *const f32,
+        v3: *mut f32,
+        displacement3: *const f32,
+    );
+    pub(crate) fn gmxo_num_pbc_dimensions(pbc_type: c_int) -> c_int;
+    pub(crate) fn gmxo_xyz_to_shift_index(x: c_int, y: c_int, z: c_int) -> c_int;
+    pub(crate) fn gmxo_shift_index_to_xyz(shift_index: c_int, out3: *mut c_int);
+    pub(crate) fn gmxo_shift_index_to_x_dim(shift_index: c_int) -> c_int;
+}
