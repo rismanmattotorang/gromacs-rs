@@ -7,7 +7,7 @@
 //! wraps them in safe functions that take and return `gmx-core` types.
 //!
 //! If the oracle build is absent the crate still compiles: [`AVAILABLE`] is false, the
-//! [`oracle`] module does not exist and differential tests report that they were skipped.
+//! `oracle` module does not exist and differential tests report that they were skipped.
 //! Set `GMX_ORACLE_REQUIRED=1` to turn a missing oracle into a build error (CI does).
 //!
 //! Some inputs make GROMACS abort the process (`gmx_fatal`, release assertions) or loop
