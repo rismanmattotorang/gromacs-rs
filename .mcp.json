@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "rust-anything": {
+      "command": "tools/.install/bin/rust-anything",
+      "args": ["mcp"]
+    }
+  }
+}

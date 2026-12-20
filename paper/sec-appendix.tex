@@ -1,0 +1,278 @@
+% ============================================================================
+\appendices
+
+\section{Technical Specifications}
+\label{app:spec}
+
+This appendix condenses the normative content of the companion \texttt{SPECS.md}; where
+the two differ, \texttt{SPECS.md} governs.
+
+\subsection{Crates}
+
+Table~\ref{tab:crates} lists every crate with its layer, responsibility and principal
+dependencies. \texttt{unsafe} code is forbidden by lint outside the five crates marked
+in the table and the test-only oracle crate.
+
+\begin{table*}[t]
+\caption{Crate specification}
+\label{tab:crates}
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}P{2.45cm}cLP{3.3cm}c@{}}
+\toprule
+Crate & Layer & Responsibility & Key dependencies & \texttt{unsafe}\\
+\midrule
+\crate{gmx-core} & L0 & Units, precision policy, vectors, box, periodic boundaries, typed errors, Threefry (13 and 20 rounds) & --- & no\\
+\crate{gmx-topology} & L0 & Atoms, molecule types, interaction lists, exclusions, reverse topology & \crate{gmx-core} & no\\
+\crate{gmx-io} & L0 & TPR (read and write), TRR, XTC, TNG, H5MD, GRO, PDB, mmCIF, CPT, EDR, XVG, MRC, TOP/ITP, MDP; fuzz targets & \crate{molly}, \crate{quick-xml} & no\\
+\crate{gmx-simd} & L0 & Runtime-dispatched SIMD (AVX2, AVX-512, NEON) and scalar reference & \crate{pulp}, \texttt{core::arch} & yes\\
+\crate{gmx-accel} & L0 & Device, stream, event and buffer traits; capability classes & \crate{cubecl}, \crate{cudarc}, \crate{wgpu} & yes\\
+\crate{gmx-kernel} & L0 & Single-source kernel layer; vendor-kernel escape hatch & \crate{cubecl} & yes\\
+\crate{gmx-ffi} & L0 & C ABI out; adapters in (FFTW, MKL, cuFFTMp, PLUMED, Colvars, libtorch, hwloc) & \crate{cbindgen}, \crate{bindgen} & yes\\
+\midrule
+\crate{gmx-fft} & L1 & Three-dimensional FFT trait; pure-Rust default; foreign backends & \crate{rustfft} & no\\
+\crate{gmx-nbnxm} & L1 & Grid, pair search, pair lists, atom data, CPU and GPU kernels, free-energy kernel, pruning & \crate{gmx-simd}, \crate{gmx-kernel} & no\\
+\crate{gmx-pme} & L1 & B-spline, spread, solve, gather; Ewald; LJ-PME & \crate{gmx-fft} & no\\
+\crate{gmx-bonded} & L1 & Listed interactions and restraints & \crate{gmx-simd} & no\\
+\crate{gmx-constraints} & L1 & LINCS, P-LINCS, SETTLE, SHAKE, virtual sites & --- & no\\
+\midrule
+\crate{gmx-integrate} & L2 & Leap-frog, velocity Verlet, stochastic and Brownian dynamics, thermostats, barostats, multiple time stepping & --- & no\\
+\crate{gmx-forces} & L2 & Force-provider trait; pull, AWH, electric field, density fitting, restraints & --- & no\\
+\crate{gmx-comm} & L2 & Typed MPI wrapper; in-process ranks & \crate{mpi} & yes\\
+\crate{gmx-domdec} & L2 & Eighth-shell decomposition, load balancing, halo exchange, PME ranks & \crate{gmx-comm} & no\\
+\crate{gmx-runtime} & L2 & Task graph, scheduler, workload planner, hardware detection & \crate{rayon} & no\\
+\midrule
+\crate{gmx-prep} & L3 & grompp, pdb2gmx, solvate, genion, editconf, insert-molecules & --- & no\\
+\crate{gmx-analysis} & L3 & Selections, trajectory analysis framework, ported tools & \crate{faer} & no\\
+\crate{gmx-workflows} & L3 & Declarative workflows and domain packs & --- & no\\
+\midrule
+\crate{gmx-ml} & L4 & Learned-potential trait, model bundles, NNP/MM embedding, ML decomposition & \crate{ort}; \crate{tch} optional & no\\
+\crate{gmx-smiley} & L4 & Smiley Core client and optional in-process engine & \crate{smiley-core} optional & no\\
+\midrule
+\crate{gmx-control} & L5 & Job store, event bus, artefact store, provenance, HTTP service & \crate{axum}, \crate{tokio}, \crate{rusqlite} & no\\
+\crate{gmx-agent} & L5 & MCP server, tool schemas, policy and budget engine & \crate{rmcp}, \crate{schemars} & no\\
+\midrule
+\crate{gmx-cli}, \crate{gmx-py} & L6 & Command multiplexer with GROMACS-compatible flags; Python bindings & \crate{clap}; \crate{pyo3} & no\\
+\crate{gmx-studio}, \crate{gmx-tui} & L6 & Web and desktop application; terminal console & Tauri, React, Nivo, Mol*; \crate{ratatui} & no\\
+\crate{gmx-oracle} & test & FFI to the pinned C++ GROMACS build & --- & yes\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{Core Interfaces}
+
+The following signatures are normative in shape; names may be refined by architecture
+decision records.
+
+{\footnotesize
+\begin{verbatim}
+pub struct Precision {
+  pub state: Fp, pub force: Fp,
+  pub accum: Fp, pub constraint: Fp }
+// MIXED = f32, f32, f64, f64
+
+pub trait ForceProvider: Send {
+  fn requirements(&self) -> Requirements;
+  fn compute(&mut self, cx: &StepContext,
+    out: &mut ForceOut)
+    -> Result<Energies, GmxError>; }
+
+pub trait Task {
+  type Reads; type Writes;
+  fn run(&mut self, r: Self::Reads,
+    w: Self::Writes, cx: &TaskCx)
+    -> Result<(), GmxError>; }
+
+pub trait Device {
+  type Buf<T: Pod>; type Stream; type Event;
+  fn caps(&self) -> Caps;
+  fn alloc<T: Pod>(&self, n: usize,
+    kind: MemKind) -> Self::Buf<T>;
+  fn launch<K: Kernel>(&self,
+    s: &Self::Stream, k: &K,
+    args: K::Args<'_, Self>) -> Self::Event;
+  fn wait(&self, e: &Self::Event); }
+
+pub struct ModelSpec {
+  pub elements: Vec<u8>,
+  pub cutoff_nm: f32, pub layers: u8,
+  pub charge_aware: bool, pub precision: Fp,
+  pub licence: String, pub blake3: [u8; 32] }
+
+pub trait MlPotential: Send {
+  fn spec(&self) -> &ModelSpec;
+  fn evaluate(&mut self, req: &MlRequest,
+    out: &mut MlResult)
+    -> Result<(), GmxError>; }
+\end{verbatim}
+}
+
+\subsection{Numerical Contracts}
+
+\begin{enumerate}
+\item \emph{Precision.} State and forces single; energies, virial, shift forces,
+$\partial H/\partial\lambda$ and constraint arithmetic double
+(Proposition~\ref{prop:sum}).
+\item \emph{Pair lists.} Complete at the list radius; the Verlet buffer estimator and
+dynamic pruning are ported exactly; defaults \texttt{nstlist}~$=10$,
+tolerance $0.005$~kJ\,mol$^{-1}$\,ps$^{-1}$ (Proposition~\ref{prop:pairlist}).
+\item \emph{Random numbers.} Threefry-2x64 with 13 and 20 rounds, the ten stream-domain
+constants and the integer-to-real conversion are bit-exact
+(Proposition~\ref{prop:rng}).
+\item \emph{Constraints.} LINCS order $4$ and one iteration by default; SETTLE analytic;
+typed failure when the coupling matrix has spectral radius $\ge1$
+(Proposition~\ref{prop:lincs}).
+\item \emph{Electrostatics.} PME order $4$, relative tolerance $10^{-5}$; grid selection
+bit-exact; $\beta$ within two units in the last place
+(Proposition~\ref{prop:ewald}).
+\item \emph{Reproducible mode.} Fixed-tree reductions over chunks of $4096$ elements;
+bitwise identical output across thread counts (Proposition~\ref{prop:repro}).
+\item \emph{Files.} Read every TPR version the baseline reads and write the baseline
+version; TRR, XTC, EDR and CPT round-trip with GROMACS.
+\item \emph{Interface.} Command-line flags and run-parameter keys are source compatible;
+GROMACS exception categories map one-to-one to error variants; libraries never abort.
+\end{enumerate}
+
+\subsection{Control-Plane Interface}
+
+Table~\ref{tab:api} gives the HTTP surface shared by all clients. The service binds to
+the loopback address by default; a bearer token and TLS are mandatory for any other
+binding. State is one SQLite database and a content-addressed artefact directory.
+
+\begin{table}[t]
+\caption{Control-plane HTTP interface (prefix \texttt{/v1})}
+\label{tab:api}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}>{\scriptsize\raggedright\arraybackslash}p{3.75cm}L@{}}
+\toprule
+Endpoint & Purpose\\
+\midrule
+\texttt{GET /system} & Hardware, devices, capability classes\\
+\texttt{GET|POST /jobs} & List; submit a run or workflow\\
+\texttt{GET|DELETE /jobs/\{id\}} & Status; cancel\\
+\texttt{POST /jobs/\{id\}/checkpoint} & Write a checkpoint\\
+\texttt{POST /jobs/\{id\}/fork} & Branch from a checkpoint\\
+\texttt{GET /jobs/\{id\}/events} & Event stream: energies, $T$, $P$, ns/day, task timings\\
+\texttt{GET /jobs/\{id\}/frames} & Coordinate frames for the viewer\\
+\texttt{GET /artefacts/\{hash\}} & Content-addressed files\\
+\texttt{GET|POST /models} & Potential and language-model registry\\
+\texttt{GET /budget}, \texttt{/audit} & Budget state; audit log\\
+\texttt{POST /mcp} & Model Context Protocol endpoint\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Security Requirements}
+
+\begin{itemize}
+\item Fuzz targets for all eleven input formats; at least 24 hours without findings per
+release; every length field bounded.
+\item Locked dependencies, licence and advisory checks, a software bill of materials per
+release; a new dependency requires a decision record.
+\item Each Rust item is mapped to its upstream file, symbol and commit in a porting
+manifest; upstream licence headers are preserved.
+\item Agent file access goes through capability handles rooted at the job directory;
+models load only by registered hash.
+\end{itemize}
+
+% ============================================================================
+\section{Development Roadmap}
+\label{app:roadmap}
+
+The roadmap has ten phases, each closed by a measurable gate
+(Fig.~\ref{fig:roadmap}, Table~\ref{tab:gates}). Durations are planning estimates in
+quarters from project start, not commitments. Three ordering decisions are deliberate.
+Phases~0 and~1 build the tooling and the substrate before any engine code, so that every
+later unit is ported against a working oracle. Calibration of the tolerances and cycle
+accounting moved to Phases~3 and~4: both need a running engine pair, and the first sprint
+showed that they cannot gate it. The control plane and front ends start in Phase~4, as
+soon as the CPU engine runs, so that every later phase is observable through the
+interface users will have.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[x=1.22cm,y=0.44cm]
+\foreach \q in {1,...,12} {\node[font=\tiny,text=gGrey] at (\q+1.5,1.0) {Q\q};
+  \draw[gGrey!25,line width=0.25pt] (\q+1,0.45) -- (\q+1,-10.55);}
+\draw[gGrey!25,line width=0.25pt] (14,0.45) -- (14,-10.55);
+\newcommand{\ph}[5]{% row, label, start, end, colour
+  \node[anchor=east,font=\scriptsize] at (1.85,-#1) {#2};
+  \fill[#5,rounded corners=1pt] (#3+1,-#1-0.32) rectangle (#4+2,-#1+0.32);}
+\ph{0}{0 Tooling (done)}{1}{1}{gGreen}
+\ph{1}{1 Substrate (done)}{1}{1}{gGreen}
+\ph{2}{2 Files and topology}{1}{2}{gTeal}
+\ph{3}{3 Reference engine}{2}{4}{gInk}
+\ph{4}{4 CPU performance}{4}{5}{gInk}
+\ph{5}{5 GPU}{5}{7}{gInk}
+\ph{6}{6 Scale-out}{7}{8}{gInk}
+\ph{7}{7 Methods}{6}{9}{gGreen}
+\ph{8}{8 AI and domain packs}{8}{10}{gAmber}
+\ph{9}{9 Long tail}{9}{12}{gGrey!60}
+\node[anchor=east,font=\scriptsize] at (1.85,-10) {Control plane, front ends};
+\fill[gTeal!55,rounded corners=1pt] (5,-10.32) rectangle (14,-9.68);
+\foreach \x/\y/\t in {3/-1/RNG + PBC bitwise, 6/-3/physical validation passes, 7/-4/CPU parity $\ge0.97\times$,
+                      9/-5/GPU parity $\ge0.95\times$, 12/-8/agent + packs pass}
+  {\node[diamond,fill=gRed,inner sep=1.1pt] at (\x,\y) {};
+   \node[anchor=west,font=\tiny,text=gRed] at (\x+0.08,\y) {\t};}
+\end{tikzpicture}
+\caption{Roadmap in quarters from project start (planning estimate). Diamonds mark the
+principal exit gates. Phases~0 and~1 are complete. The control plane and front ends run alongside from Phase~4.}
+\label{fig:roadmap}
+\end{figure*}
+
+\begin{table*}[t]
+\caption{Phases and exit gates}
+\label{tab:gates}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{@{}clP{7.2cm}L@{}}
+\toprule
+Phase & Name & Scope & Exit gate\\
+\midrule
+0 & Tooling (done) & Workspace, pinned toolchain, lint policy, \texttt{xtask}, strict oracle build, porting ledger, decision records, CI, porting playbook and agent skill & Foundation gate runs end to end; layering and ledger checks pass; oracle reproducible from the pin\\
+1 & Substrate (done) & \crate{gmx-core}: errors, units, Threefry with 13 and 20 rounds, distributions, periodic boundaries, reproducible sum; \crate{gmx-oracle}; \crate{gmx-testkit} & Random streams and periodic boundaries bitwise equal to the oracle; upstream reference data pass; mutation check\\
+2 & Files and topology & \crate{gmx-io}, \crate{gmx-topology}, TPR reader and writer, \crate{gmx-prep} & TPR payload from Rust grompp equals GROMACS on all inputs; 24~h fuzzing clean\\
+3 & Reference engine & Reference non-bonded kernels, PME, bonded, constraints, integrators, coupling, output; tolerance calibration & Classes T1--T3 and T5 pass; all 27 physical-validation verdicts match; calibration report\\
+4 & CPU performance & SIMD kernels, threading, task graph; production oracle and cycle accounting; control plane and terminal console v1 & $\ge0.97\times$ on the membrane benchmark; reproducible mode bitwise across thread counts; measured $p$\\
+5 & GPU & \crate{gmx-accel}, GPU kernels, device-resident step; Studio v1 with Mol* & $\ge0.95\times$ on NVIDIA and AMD for the membrane and peptide benchmarks\\
+6 & Scale-out & Domain decomposition, load balancing, PME ranks, distributed FFT, multi-simulation & Scaling within $5\%$ of GROMACS on the peptide benchmark; whole-program tests pass\\
+7 & Methods & Free energy, AWH, pulling, electric field, density fitting, stochastic dynamics, multiple time stepping, minimisers & Free-energy, AWH and replica-exchange workflows pass T4\\
+8 & AI and packs & \crate{gmx-ml}, \crate{gmx-smiley}, \crate{gmx-agent}, healthcare and cosmetics packs & Potential parity and halo exactness; agent tests A1--A4; workflows H1--H4 and B1--B4\\
+9 & Long tail & Analysis tools, selection language, native viewer, remaining runners & Parity for $\ge95\%$ of tracked commands\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{Result of Phases 0 and 1}
+
+The first two phases are complete. All numbers below were measured on one host (Intel
+Core i3-8100, macOS~15, rustc~1.99.1) against the pinned commit, built without
+floating-point contraction so that scalar C++ arithmetic is IEEE-strict and comparable
+with Rust bit for bit.
+
+\begin{enumerate}
+\item \emph{Bitwise agreement.} 98\,038 Threefry values over three round counts and
+thirteen counter widths; uniform, normal and integer distributions in both precisions; the
+periodic-boundary set-up for 823 boxes and five boundary types; 682\,000 distance
+vectors (\texttt{pbc\_dx}), 363\,120 with shift indices, and 2\,446\,800 unit-cell
+placements. Fifteen upstream reference-data files pass.
+\item \emph{Tests that can fail.} Of eight deliberate mutations of the periodic-boundary
+code, six were detected at once; one was an equivalent mutant; the last, a tie-breaking
+comparison, is not reached even by boxes built to produce exact ties and stays open.
+An independent review with its own unguarded shim ran about eight million further
+comparisons and found two mismatches on degenerate input (a NaN coordinate, and boxes
+so small that a product of two box lengths underflows) and wrap loops that did not
+terminate for very distant coordinates; all three are fixed and are regression tests.
+\item \emph{Speed.} Time per item relative to C++, both compiled for the host
+instruction set: Threefry 0.92 (13 rounds) and 0.88 (20 rounds); \texttt{pbc\_dx} 0.84,
+0.86 and 0.88 for rectangular, dodecahedral and octahedral cells (best of nine runs on
+a desktop that was not idle; over three sessions the ratios ranged from 0.84 to 0.99).
+\item \emph{Upstream findings.} Nine, among them an undefined shift in the 64-bit
+integer distribution, loops that do not terminate for non-finite input, and boxes
+accepted by the box check for which \texttt{pbc\_dx} returns a vector below the stated
+cut-off bound that is not the minimum image. The port reproduces every defined result
+and defines the undefined ones; none has been confirmed by the GROMACS developers yet.
+\item \emph{Still unmeasured.} $p$ (Proposition~\ref{prop:amdahl}), the divergence
+envelope (Proposition~\ref{prop:gronwall}), the equivalence margins
+(Proposition~\ref{prop:bonferroni}) and the foreign-call cost
+(Proposition~\ref{prop:ffi}); they need a running engine and are scheduled for Phases~3
+and~4.
+\end{enumerate}

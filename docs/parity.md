@@ -1,0 +1,25 @@
+# Parity with GROMACS 2027.0 (`release-2027` @ `ee69e670`)
+
+Status of each upstream module. "Verified" means reference-data, differential (oracle)
+and property tests pass at the stated tolerance class (SPECS §13.2). The ledger of
+files is `PORTING.toml`; this page is the human summary. Last updated 2026-12-20.
+
+| Upstream module | Rust location | Status | Class | Notes |
+|---|---|---|---|---|
+| `random/threefry.h` | `gmx-core::random::threefry` | verified | T0 | 13, 20 and 40 rounds; 13 counter widths from 1 to 128 against the oracle, width 0 by known answers; deviations F-8, F-9 |
+| `random/seed.h` (`RandomDomain`) | `gmx-core::random::domain` | verified | T0 | `makeRandomSeed` (entropy) not ported |
+| `random/uniformrealdistribution.h` | `gmx-core::random::uniform_real` | verified | T0 | |
+| `random/uniformintdistribution.h` | `gmx-core::random::uniform_int` | verified | T0 | deviation F-3 |
+| `random/normaldistribution.h` | `gmx-core::random::normal` | verified | T0 same host | libm `log` |
+| `random/tabulatednormaldistribution.h` | — | Phase 3 | | needs `erfinv`; with the integrators |
+| `random/gammadistribution.h`, `exponentialdistribution.h` | — | Phase 5 | | with v-rescale / Andersen |
+| `math/units.h` | `gmx-core::units` | verified | T0 | 30 constants |
+| `pbcutil/pbc.cpp`, `pbc.h`, `ishift.h` | `gmx-core::pbc` | verified | T0 | findings F-1, F-2, F-4–F-6; `pbc_dx` after `set_pbc_dd` not in CI yet |
+| `pbcutil/pbc_simd.h`, `pbc_aiuc.h` | — | Phase 3 | | with `gmx-simd` |
+| `pbcutil/mshift.cpp`, `rmpbc.cpp`, `do_pbc_mtop` | — | Phase 2 | | need the molecule graph |
+| `pbcutil/boxutilities.cpp` | — | Phase 5 | | with pressure coupling |
+| `utility/vec.h`, `vectypes.h` | `gmx-core::math` | partial | T0 | only what `pbc` needs |
+| everything else | — | not started | | see SPECS §15 |
+
+New in gromacs-rs (no upstream counterpart): `gmx-core::sum` (reproducible fixed-shape
+`f64` reduction, rule R6), `gmx-core::error`, `gmx-core::precision`.

@@ -1,0 +1,426 @@
+% ============================================================================
+\section{Mathematical Foundations of the Design}
+\label{sec:math}
+
+Each architectural decision is stated as a problem, answered by a proposition, and
+converted into a design rule and a CI test. Results that are classical are proved in
+the short form needed here and cited; quantities that only measurement can supply are
+named as acceptance criteria and never asserted. Notation: $N$ atoms with positions
+$\vect{r}_i$, velocities $\vect{v}_i$, masses $m_i$, $\mat{M}=\operatorname{diag}(m_i)$,
+potential $U$, forces $\vect{F}=-\nabla U$, time step $h$, and unit roundoff $u$
+($u_s=2^{-24}$ in single, $u_d=2^{-53}$ in double precision).
+
+% ----------------------------------------------------------------------------
+\subsection{Pair-List Completeness}
+\label{sec:math:pairlist}
+
+\begin{problem}
+The non-bonded kernel visits only the cluster pairs stored in a list that is rebuilt
+every \texttt{nstlist} steps. Under what condition does a list built at step $0$ with
+radius $r_\ell=r_c+r_b$ contain every atom pair that comes within the interaction
+cut-off $r_c$ before the next rebuild, and what must a re-implementation reproduce?
+\end{problem}
+
+\begin{proposition}[Buffered cluster list]
+\label{prop:pairlist}
+Let clusters $I,J$ have axis-aligned bounding boxes $B_I,B_J$ at step $0$, and let the
+list $\mathcal{L}$ contain every cluster pair with
+$d(B_I,B_J)\le r_\ell$ under the minimum-image convention. If every atom satisfies
+$\norm{\vect{r}_i(t)-\vect{r}_i(0)}\le r_b/2$ for all steps $t$ of the list lifetime,
+then every atom pair $(i,j)$ with $\norm{\vect{r}_{ij}(t)}\le r_c$ belongs to a cluster
+pair in $\mathcal{L}$.
+\end{proposition}
+
+\begin{proof}
+Let $i\in I$, $j\in J$ with $\norm{\vect{r}_{ij}(t)}\le r_c$. A bounding box contains its
+atoms, so $d(B_I,B_J)\le\norm{\vect{r}_{ij}(0)}$. By the triangle inequality
+$\norm{\vect{r}_{ij}(0)}\le\norm{\vect{r}_{ij}(t)}+\norm{\Delta_i}+\norm{\Delta_j}
+\le r_c+r_b=r_\ell$, where $\Delta_k$ is the displacement of atom $k$. Hence
+$(I,J)\in\mathcal{L}$.
+\end{proof}
+
+\begin{corollary}[List independence of forces]
+\label{cor:listindep}
+Two complete lists yield the same multiset of non-zero pair contributions, because
+pairs beyond $r_c$ contribute zero. Forces computed from them differ only by
+floating-point summation order.
+\end{corollary}
+
+\emph{Design consequence.} GROMACS does not enforce the displacement bound. It chooses
+$r_b$ so that an analytical over-estimate of the energy drift stays below a tolerance,
+by default $0.005$~kJ\,mol$^{-1}$\,ps$^{-1}$ per particle~\cite{pall2013flexible}. \grs{} therefore ports the buffer estimator
+exactly and treats the list itself as a \emph{superset contract}: the CI test asserts
+that the Rust list contains every pair of a brute-force $O(N^2)$ search at $r_\ell$, and
+Corollary~\ref{cor:listindep} licenses a different cluster ordering than the C++ code.
+The draft requirement of set-equal pair lists is relaxed accordingly; equality is kept
+only as a debugging mode. The same argument applies to the two-level scheme with
+dynamic pruning, with $(r_\ell,r_c)$ replaced by the outer and inner list radii.
+
+% ----------------------------------------------------------------------------
+\subsection{Structure of the Integrator}
+\label{sec:math:integrator}
+
+\begin{problem}
+Which property of the leap-frog update must survive translation so that long
+simulations keep bounded energy error, and how is that property tested?
+\end{problem}
+
+\begin{proposition}[Symplectic splitting]
+\label{prop:symplectic}
+Let $U\in C^2$. The kick $K_h:(\vect{r},\vect{p})\mapsto(\vect{r},\vect{p}-h\nabla U(\vect{r}))$
+and the drift $D_h:(\vect{r},\vect{p})\mapsto(\vect{r}+h\mat{M}^{-1}\vect{p},\vect{p})$
+are symplectic. Consequently leap-frog $D_h\circ K_h$ and velocity Verlet
+$K_{h/2}\circ D_h\circ K_{h/2}$ are symplectic, and the latter is symmetric and of
+order two.
+\end{proposition}
+
+\begin{proof}
+With $\mat{\Omega}=\bigl[\begin{smallmatrix}0&\mat{I}\\-\mat{I}&0\end{smallmatrix}\bigr]$,
+a map is symplectic iff its Jacobian $\mat{J}$ satisfies
+$\mat{J}^{\!\top}\mat{\Omega}\mat{J}=\mat{\Omega}$. For
+$\mat{J}=\bigl[\begin{smallmatrix}\mat{I}&0\\ \mat{S}&\mat{I}\end{smallmatrix}\bigr]$ a
+direct product gives
+$\mat{J}^{\!\top}\mat{\Omega}\mat{J}=\bigl[\begin{smallmatrix}\mat{S}-\mat{S}^{\!\top}&\mat{I}\\
+-\mat{I}&0\end{smallmatrix}\bigr]$, which equals $\mat{\Omega}$ iff $\mat{S}$ is
+symmetric; the transposed block form behaves identically. The kick has
+$\mat{S}=-h\nabla^2U$ and the drift has upper block $h\mat{M}^{-1}$, both symmetric.
+Symplectic matrices form a group, so compositions are symplectic. Velocity Verlet
+satisfies $\Phi_h\circ\Phi_{-h}=\mathrm{id}$ by inspection of the palindromic
+composition; a symmetric consistent method has even order, hence order
+two~\cite{hairer2003geometric}.
+\end{proof}
+
+\emph{Design consequence.} Backward error analysis shows that a symplectic integrator
+conserves a modified Hamiltonian $\tilde H=H+O(h^2)$ over very long
+times~\cite{hairer2003geometric}. The port must therefore keep the kick/drift
+factorisation intact: constraints, coupling and virtual-site spreading are inserted
+between the factors exactly where GROMACS inserts them, never merged into a
+re-ordered update. Single-precision forces perturb the exact structure, so the
+residual drift is an \emph{empirical} quantity. The test is the one GROMACS already
+ships in \texttt{tests/physicalvalidation}: the sixteen \texttt{int\_*} systems check that the
+energy fluctuation scales as $h^2$, i.e.\ halving $h$ divides it by four.
+
+% ----------------------------------------------------------------------------
+\subsection{Convergence of LINCS}
+\label{sec:math:lincs}
+
+\begin{problem}
+LINCS replaces the inverse of the constraint coupling matrix by a truncated power
+series. When is this valid, and what does the expansion order control?
+\end{problem}
+
+\begin{proposition}[Neumann truncation]
+\label{prop:lincs}
+Let $\mat{A}\in\mathbb{R}^{K\times K}$ be symmetric with spectral radius $\rho<1$. Then
+$(\mat{I}-\mat{A})^{-1}=\sum_{k\ge 0}\mat{A}^k$ and the order-$p$ truncation
+$\mat{P}_p=\sum_{k=0}^{p}\mat{A}^k$ satisfies
+\begin{equation}
+\norm{(\mat{I}-\mat{A})^{-1}-\mat{P}_p}_2\;\le\;\frac{\rho^{\,p+1}}{1-\rho}.
+\label{eq:lincs}
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+For symmetric $\mat{A}$, $\norm{\mat{A}}_2=\rho$, so
+$\norm{\mat{A}^k}_2\le\rho^k$ and the series converges absolutely.
+$(\mat{I}-\mat{A})\mat{P}_p=\mat{I}-\mat{A}^{p+1}\to\mat{I}$ identifies the limit, and the
+tail is bounded by $\sum_{k>p}\rho^k=\rho^{p+1}/(1-\rho)$.
+\end{proof}
+
+\emph{Design consequence.} The GROMACS manual states the same eigenvalue condition and
+notes that coupled angle constraints can violate it~\cite{hess1997lincs}. \grs{} keeps
+\texttt{lincs-order} ($p=4$) and \texttt{lincs-iter} ($1$) as normative parameters, and
+the property test builds $\mat{A}$ for random constraint topologies, computes $\rho$
+with a dense eigensolver, and checks that the measured residual respects
+\eqref{eq:lincs}. When $\rho\ge 1$ the engine must raise the same typed error class as
+upstream instead of iterating.
+
+% ----------------------------------------------------------------------------
+\subsection{Well-Posed Ewald Splitting}
+\label{sec:math:ewald}
+
+\begin{proposition}[Unique splitting coefficient]
+\label{prop:ewald}
+For every $r_c>0$ and $\varepsilon\in(0,1)$ there is exactly one $\beta>0$ with
+$\operatorname{erfc}(\beta r_c)=\varepsilon$, and bisection on a bracketing interval
+converges to it with the error halved at every iteration.
+\end{proposition}
+
+\begin{proof}
+$\beta\mapsto\operatorname{erfc}(\beta r_c)$ is continuous and strictly decreasing on
+$[0,\infty)$ with value $1$ at $0$ and limit $0$; the intermediate value theorem gives
+existence, strict monotonicity gives uniqueness, and bisection halves the bracket.
+\end{proof}
+
+\emph{Design consequence.} The baseline routine that computes the Coulomb splitting
+coefficient is exactly this bisection ($60$ halvings after a doubling search), with
+$\varepsilon$ the Ewald relative tolerance ($10^{-5}$ by default). Proposition~\ref{prop:ewald} makes $\beta$ a
+\emph{function} of the inputs, so two correct implementations can differ only through
+the last-bit behaviour of \texttt{erfc} in the host math library. The specification
+therefore fixes the algorithm, tolerates a difference of at most two units in the last
+place of $\beta$, and records $\beta$ in the run provenance. Real- and
+reciprocal-space error estimates follow Kolafa and Perram~\cite{kolafa1992cutoff}.
+
+% ----------------------------------------------------------------------------
+\subsection{Accumulation Precision and Reproducible Reduction}
+\label{sec:math:precision}
+
+\begin{problem}
+Forces are single precision. Which accumulators must be double, and can a parallel
+reduction be made bitwise reproducible without serialising it?
+\end{problem}
+
+\begin{proposition}[Summation error {\cite[Ch.~4]{higham2002accuracy}}]
+\label{prop:sum}
+Let $\hat S$ be the floating-point sum of $x_1,\dots,x_n$ evaluated along a fixed binary
+tree of depth $d$, and $\gamma_k=ku/(1-ku)$ with $ku<1$. Then
+$\abs{\hat S-\sum_i x_i}\le\gamma_d\sum_i\abs{x_i}$. Recursive summation has $d=n-1$; a
+balanced tree has $d=\lceil\log_2 n\rceil$.
+\end{proposition}
+
+\begin{corollary}
+\label{cor:acc}
+In single precision the recursive bound is vacuous once $n-1\ge 2^{24}\approx1.7\times10^{7}$,
+because $\gamma_{n-1}$ is then undefined. In double precision
+$n=10^{9}$ gives $\gamma_{n-1}\approx1.1\times10^{-7}$; a balanced single-precision tree
+over the same $n$ gives $\gamma_{30}\approx1.8\times10^{-6}$.
+\end{corollary}
+
+\begin{proposition}[Schedule-independent reduction]
+\label{prop:repro}
+If a reduction is evaluated along a binary tree whose shape depends only on the input
+length, the result is bitwise identical for every thread count and schedule.
+\end{proposition}
+
+\begin{proof}
+IEEE~754 addition under a fixed rounding mode is a deterministic function of its two
+operands. By induction on height, the value at every tree node is a deterministic
+function of the leaves below it, independent of when or where its children were
+evaluated.
+\end{proof}
+
+\emph{Design consequence.} A system of $10^5$ atoms evaluates more than $10^{7}$ pair
+terms per step, so by Corollary~\ref{cor:acc} no single-precision recursive
+accumulator can carry a guaranteed digit for system-wide sums with cancelling signs.
+This is the quantitative reason behind the GROMACS mixed-precision rule that state
+vectors are single while ``critical variables'' such as the virial are double. \grs{}
+encodes the rule in a \texttt{Precision} policy type and fixes two reduction modes: the
+default uses per-thread double accumulators; \texttt{--reproducible} uses a tree whose
+leaves are fixed-size chunks, which by Proposition~\ref{prop:repro} is bitwise
+reproducible and by Proposition~\ref{prop:sum} is \emph{more} accurate than a serial
+loop.
+
+% ----------------------------------------------------------------------------
+\subsection{Counter-Based Random Numbers}
+\label{sec:math:rng}
+
+\begin{proposition}[Layout invariance]
+\label{prop:rng}
+Let $g:\mathcal{K}\times\mathcal{C}\to\{0,1\}^{128}$ be a counter-based generator that
+is a bijection of the counter for each key. If the variate used for atom $a$ (global
+index) at step $s$ in domain $D$ is $g\bigl((\mathrm{seed},D),(s,a)\bigr)$, then it is
+independent of the number of ranks, threads and of the spatial decomposition, and
+distinct triples $(s,a,D)$ never reuse a block.
+\end{proposition}
+
+\begin{proof}
+The arguments of $g$ are global identifiers; no quantity derived from the parallel
+layout enters. Distinct $(s,a)$ are distinct counters, mapped to distinct blocks by
+bijectivity; distinct $D$ select distinct keys.
+\end{proof}
+
+\emph{Design consequence.} Threefry-2x64~\cite{salmon2011random123} is such a generator.
+The source audit shows two parameterisations in use: \texttt{ThreeFry2x64} with $20$
+rounds and \texttt{ThreeFry2x64Fast} with $13$, the latter being
+\texttt{DefaultRandomEngine}; ten \texttt{RandomDomain} values separate the streams. The
+draft named only ``Threefry2x64''. Both variants, the domain constants and the
+integer-to-real conversion are T0 (bit-exact) contracts, since
+Proposition~\ref{prop:rng} then makes stochastic integrators comparable step by step
+between the two engines.
+
+% ----------------------------------------------------------------------------
+\subsection{Determinacy of the Task-Graph Runtime}
+\label{sec:math:taskgraph}
+
+\begin{problem}
+The step is to be executed as a graph of tasks on CPU threads and device streams.
+Which graphs compute a result that does not depend on the schedule?
+\end{problem}
+
+Let each task $t$ have a read set $R(t)$ and a write set $W(t)$ of resources. Tasks
+$t,t'$ \emph{conflict} if $W(t)\cap(R(t')\cup W(t'))\neq\emptyset$ or
+$W(t')\cap(R(t)\cup W(t))\neq\emptyset$.
+
+\begin{theorem}[Schedule independence]
+\label{thm:taskgraph}
+Let $G$ be a directed acyclic graph of deterministic tasks in which every conflicting
+pair is ordered by the reachability relation. Then every execution that respects $G$,
+sequential or parallel, ends in the same state.
+\end{theorem}
+
+\begin{proof}
+(i) Non-conflicting tasks commute: neither writes what the other reads or writes, so
+$t;t'$ and $t';t$ define the same state transformer~\cite{bernstein1966analysis}.
+(ii) Any two linear extensions of a finite partial order are connected by a sequence
+of transpositions of adjacent incomparable elements. Incomparable tasks do not
+conflict by hypothesis, so by (i) each transposition preserves the final state; all
+sequential executions agree. (iii) In a parallel execution, tasks that overlap in time
+are incomparable, hence non-conflicting, hence each reads only values that no
+concurrent task writes; the execution is equivalent to the sequential one that orders
+overlapping tasks arbitrarily, which is a linear extension of $G$.
+\end{proof}
+
+\emph{Design consequence.} In Rust the hypothesis is checkable at compile time.
+Resources (\texttt{Coords}, \texttt{Forces}, \texttt{Virial}, \texttt{PairList},
+\texttt{Grid}) are owned values; a task borrows them shared or exclusive, and safe
+Rust rejects two live exclusive borrows, or an exclusive and a shared one, of the same
+value. That aliasing discipline is exactly the no-conflict condition, and its
+soundness, including for libraries that use \texttt{unsafe} internally, has a
+machine-checked proof~\cite{jung2018rustbelt}. A graph that violates
+Theorem~\ref{thm:taskgraph} is thus a type error, where the C++ code relies on review
+of event synchronisers and step flags. Floating-point results still depend on the
+reduction order, which Proposition~\ref{prop:repro} controls separately.
+
+% ----------------------------------------------------------------------------
+\subsection{Port Boundary and Attainable Speed-up}
+\label{sec:math:amdahl}
+
+\begin{problem}
+Goal~1 keeps the best C/C++ components and ports the rest. Where may the language
+boundary run, and how much throughput can a port gain at all?
+\end{problem}
+
+\begin{proposition}[Boundary cost]
+\label{prop:ffi}
+Let a step of duration $T$ cross the foreign-function boundary $n_c$ times at cost $c$
+each. The relative overhead is $n_c c/T$; a boundary is admissible at tolerance
+$\epsilon$ iff $n_c\le\epsilon T/c$.
+\end{proposition}
+
+\begin{proposition}[Speed-up bound]
+\label{prop:amdahl}
+Let a fraction $p$ of the step time be spent in components whose speed is unchanged
+and let the remaining fraction be accelerated by a factor $s\ge 1$. The overall
+speed-up is $S=1/\bigl(p+(1-p)/s\bigr)<1/p$~\cite{amdahl1967validity}.
+\end{proposition}
+
+\begin{proof}
+Both statements are direct computations: the first divides the added time $n_cc$ by
+$T$; the second divides $T$ by the new time $pT+(1-p)T/s$ and lets $s\to\infty$.
+\end{proof}
+
+\emph{Design consequence.} Proposition~\ref{prop:ffi} fixes the granularity: with a
+call cost of nanoseconds and step times of the order of a millisecond, a boundary
+crossed a few hundred times per step (once per kernel invocation) costs well below
+$0.1\%$, whereas a boundary crossed once per atom pair would dominate. Foreign
+components are therefore admitted only at \emph{whole-kernel} granularity; $c$ and
+$n_c$ are measured in Phase~4. Proposition~\ref{prop:amdahl} corrects the draft: it
+concedes parity for the non-bonded inner loop, the FFT and halo exchange, yet targets
+$1.15\times$ throughput. That target is reachable only if those components take
+$p<1/1.15\approx0.87$ of the step. The final specification replaces it by parity
+($\ge0.97\times$) as the binding criterion and makes any gain conditional on the
+measured $p$ from the \texttt{mdrun} cycle-accounting table.
+
+% ----------------------------------------------------------------------------
+\subsection{Halo Width for Machine-Learned Potentials}
+\label{sec:math:mlhalo}
+
+\begin{proposition}[Receptive field]
+\label{prop:halo}
+Consider a message-passing potential with $T$ layers and cut-off $r_m$ whose energy is
+$E=\sum_j E_j$. Then $E_j$ depends only on atoms within distance $Tr_m$ of atom $j$.
+If each domain $\Omega_d$ imports all atoms within $Tr_m$ of its boundary, evaluates
+$E^{(d)}=\sum_{j\in\Omega_d}E_j$, and returns
+$\partial E^{(d)}/\partial\vect{r}_i$ for imported atoms to their owners, the assembled
+forces $\vect{F}_i=-\sum_d\partial E^{(d)}/\partial\vect{r}_i$ are exact.
+\end{proposition}
+
+\begin{proof}
+By induction on layers: the layer-$0$ feature of $j$ depends on $j$ alone; if layer-$t$
+features depend on atoms within $tr_m$, then the layer-$(t{+}1)$ feature of $j$, a
+function of layer-$t$ features of neighbours within $r_m$, depends on atoms within
+$(t{+}1)r_m$. Hence $E^{(d)}$ is a function of owned and imported atoms only and is
+evaluated exactly. Since $E=\sum_dE^{(d)}$, linearity of the gradient gives the force
+identity; every non-zero term is computed in some domain and sent back.
+\end{proof}
+
+\emph{Design consequence.} The ML domain layer uses halo width $Tr_m$ with reverse
+force communication; the alternative without it needs $2Tr_m$. Strictly local models
+($T=1$, e.g.\ Allegro~\cite{musaelian2023allegro}) are the cheapest to decompose, and
+\texttt{ModelSpec} must declare $T$ and $r_m$ so the planner can reject a decomposition
+whose cells are narrower than the halo.
+
+% ----------------------------------------------------------------------------
+\subsection{How Long Two Engines Can Be Compared}
+\label{sec:math:horizon}
+
+\begin{proposition}[Divergence bound]
+\label{prop:gronwall}
+Let $\Phi$ be the one-step map with Lipschitz constant $1+h\Lambda$ on the region
+visited, $x_{n+1}=\Phi(x_n)$ and $y_{n+1}=\Phi(y_n)+\delta_n$ with
+$\norm{\delta_n}\le\delta$, $x_0=y_0$. Then
+\begin{equation}
+\norm{x_n-y_n}\le\delta\,\frac{(1+h\Lambda)^n-1}{h\Lambda}
+\le\frac{\delta}{h\Lambda}\bigl(e^{nh\Lambda}-1\bigr).
+\label{eq:gronwall}
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+$e_n=\norm{x_n-y_n}$ obeys $e_{n+1}\le(1+h\Lambda)e_n+\delta$ with $e_0=0$; unrolling
+the recursion gives the geometric sum, and $1+z\le e^z$ gives the second bound.
+\end{proof}
+
+\emph{Design consequence.} A per-step discrepancy $\delta$ of rounding size grows
+exponentially, so a position tolerance $\tau$ can only be demanded for
+$t\le\Lambda^{-1}\ln(1+\tau h\Lambda/\delta)$. Bitwise or tight trajectory agreement is
+therefore limited to a short horizon, and everything beyond it must be judged
+statistically. $\Lambda$ is system dependent and is \emph{calibrated}, not assumed: the
+harness runs the C++ engine against itself with different thread counts and fits the
+divergence curve; the Rust-versus-C++ curve must lie within that envelope.
+
+% ----------------------------------------------------------------------------
+\subsection{Statistical Acceptance}
+\label{sec:math:stats}
+
+\begin{proposition}[Family-wise error]
+\label{prop:bonferroni}
+If $m$ observables are each tested at level $\alpha$ and the engines are in fact
+equivalent, the probability of at least one false failure is at most $m\alpha$, and
+equals $1-(1-\alpha)^m$ for independent tests. Testing each at $\alpha/m$ bounds it by
+$\alpha$.
+\end{proposition}
+
+\begin{proof}
+Union bound over the $m$ rejection events; independence gives the product form.
+\end{proof}
+
+\emph{Design consequence.} The draft accepted an observable when a Welch test returned
+$p>0.01$. With $m=30$ observables Proposition~\ref{prop:bonferroni} gives a false-alarm
+probability of $26\%$ per comparison, and, worse, failure to reject is not evidence of
+agreement: a noisy comparison passes trivially. The final specification uses
+two one-sided tests for \emph{equivalence} within a stated margin per
+observable~\cite{schuirmann1987comparison}, with Bonferroni-corrected levels, and
+derives the margins from C++-versus-C++ seed-to-seed variation.
+
+% ----------------------------------------------------------------------------
+\subsection{Bounded Agent Resource Use}
+\label{sec:math:agent}
+
+\begin{proposition}[Budget invariant]
+\label{prop:budget}
+Let an agent session have budget $B$ and let every operation declare a cost ceiling
+$c_j$ that the runtime enforces by termination. If an operation is admitted only when
+$\sigma+c_j\le B$, where $\sigma$ is the sum of ceilings of admitted operations, then
+total consumption never exceeds $B$.
+\end{proposition}
+
+\begin{proof}
+$\sigma\le B$ holds initially and is preserved by the admission rule; actual
+consumption of each operation is at most its ceiling.
+\end{proof}
+
+\emph{Design consequence.} Every tool exposed to a language model is a typed
+operation with a declared ceiling in core-hours, accelerator-hours, wall time and
+bytes written; there is no tool that executes free-form commands. The invariant is
+enforced in the control plane, outside the model's reach.

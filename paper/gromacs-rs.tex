@@ -1,0 +1,322 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc,backgrounds,shapes.geometric,shapes.misc}
+\usepackage[hidelinks]{hyperref}
+
+% ---- palette ---------------------------------------------------------------
+\definecolor{gInk}{HTML}{16324F}
+\definecolor{gTeal}{HTML}{0F7173}
+\definecolor{gGreen}{HTML}{3E7C59}
+\definecolor{gAmber}{HTML}{C8862B}
+\definecolor{gRed}{HTML}{A23B3B}
+\definecolor{gGrey}{HTML}{5C6B73}
+\definecolor{gPaper}{HTML}{F4F6F7}
+
+% ---- macros ----------------------------------------------------------------
+\newcommand{\grs}{\textsc{gromacs-rs}}
+\newcommand{\vect}[1]{\mathbf{#1}}
+\newcommand{\mat}[1]{\mathbf{#1}}
+\newcommand{\norm}[1]{\lVert #1\rVert}
+\newcommand{\abs}[1]{\lvert #1\rvert}
+\newcommand{\crate}[1]{\texttt{#1}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{definition}
+\newtheorem{problem}{Problem}
+
+\tikzset{
+  >={Stealth[length=1.6mm]},
+  box/.style={draw=gInk, rounded corners=1.2pt, line width=0.4pt, align=center,
+              font=\scriptsize, inner sep=2.2pt, fill=white},
+  lay/.style={draw=gInk, rounded corners=1.5pt, line width=0.4pt, inner sep=3pt},
+  lab/.style={font=\scriptsize\bfseries, text=gInk},
+  note/.style={font=\tiny, text=gGrey, align=center},
+  flow/.style={->, line width=0.45pt, draw=gInk},
+  dflow/.style={->, line width=0.45pt, draw=gGrey, dashed},
+}
+
+\emergencystretch=1.2em
+\begin{document}
+
+\title{\huge \grs{}: A Proof-Guided Rust Port of GROMACS\\[2pt]
+\Large with Heterogeneous Acceleration, Local AI Integration\\ and a Modern Control Plane}
+
+\author{\IEEEauthorblockN{Gaussian R\&D Team}
+\IEEEauthorblockA{Gaussian.id --- Digital Twin Company, Indonesia\\
+Technical Report, December 2026}}
+
+\maketitle
+
+\begin{abstract}
+GROMACS is among the fastest and most widely used molecular dynamics engines, and it is
+$0.87$ million lines of C++ with four parallel GPU code paths. We present the design of
+\grs{}, a Rust port that preserves the algorithms, file formats and numerical contracts of
+GROMACS while replacing its engineering substrate and adding three layers it lacks: a
+task-graph runtime with compile-time race freedom, a local AI layer, and a control plane
+with web, desktop and terminal front ends. The design is derived, not asserted. We audit
+the GROMACS source at a fixed commit, restate each architectural decision as a
+mathematical problem, and prove thirteen propositions and one theorem covering pair-list
+completeness, integrator structure, constraint convergence, accumulation precision,
+reproducible reduction, random-number layout invariance, schedule independence, the
+attainable speed-up of a partial port, halo width for message-passing potentials, the
+horizon over which two engines can be compared, statistical acceptance, and bounded agent
+resource use. The audit and the proofs correct fourteen points of an earlier draft
+specification, among them an unreachable throughput target and a statistically unsound
+acceptance test. We specify capability classes that state which workloads CPUs, GPUs and
+inference-only accelerators can run, separate language models served by the Smiley Core
+engine from interatomic potentials, select Mol* for visualization, and define validation
+workflows for healthcare and cosmetics. The appendix gives the technical specification
+and a gated roadmap.
+\end{abstract}
+
+\begin{IEEEkeywords}
+molecular dynamics, GROMACS, Rust, heterogeneous computing, numerical analysis, machine-learned
+interatomic potentials, agentic AI, digital twin, scientific software verification
+\end{IEEEkeywords}
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Molecular dynamics (MD) integrates Newton's equations for $10^4$ to $10^8$ atoms over
+$10^6$ to $10^9$ steps, and it is a routine instrument in drug discovery and soft-matter
+design~\cite{hollingsworth2018mdforall,yan2025mddrugdiscovery}. GROMACS reaches its
+throughput through a cluster-based non-bonded algorithm for SIMD and
+GPUs~\cite{pall2013flexible}, particle-mesh Ewald electrostatics~\cite{essmann1995spme},
+domain decomposition with dynamic load balancing~\cite{hess2008gromacs4} and a
+heterogeneous offload scheme that can keep the whole step on the
+device~\cite{abraham2015gromacs,pall2020heterogeneous}. Three decades of that work are
+encoded in a C++ code base whose maintenance cost now has identifiable structural causes:
+every GPU kernel exists in up to four dialects~\cite{alekseenko2024sycl}, the step logic
+is ordered by hand, and the project's own documentation tells users to treat run input
+files from outside sources ``with the same caution as an executable''.
+
+Rust offers memory and thread safety that are enforced by the compiler and backed by a
+machine-checked soundness proof~\cite{jung2018rustbelt,villani2025treeborrows}, with
+measured performance close to C and C++ on numerical
+kernels~\cite{costanzo2021rustnbody,martins2025npbrust,lombardo2026rustsparse}. Reports of
+rewriting physics codes in Rust are encouraging but
+small-scale~\cite{veytsman2024rewriterust}, and automated C-to-Rust translation remains an
+open research problem in which correctness must be established by testing or
+verification, not assumed~\cite{emre2021saferrust,yang2025vert,zhou2025sactor,
+shetty2024syzygy,nitin2025c2saferrust}. No existing Rust MD engine approaches GROMACS in
+scope (Section~\ref{sec:eco}).
+
+This report answers one question: \emph{what should a Rust GROMACS be, and how do we know
+the design is right before writing it?} Our contributions are:
+
+\begin{itemize}
+\item a \textbf{source audit} of the GROMACS 2027 release branch that re-measures every
+quantity of an earlier draft specification and corrects fourteen of its statements
+(Section~\ref{sec:audit});
+\item a \textbf{mathematical basis} in which each architectural decision is a proved
+proposition tied to a design rule and a CI test (Section~\ref{sec:math});
+\item an \textbf{architecture} of seven layers, twenty-seven crates and two applications with an explicit
+port/keep partition (Sections~\ref{sec:arch}--\ref{sec:accel});
+\item an \textbf{AI integration} that distinguishes language models, served locally by
+Smiley Core, from interatomic potentials, and bounds what an agent may do
+(Section~\ref{sec:ai});
+\item a \textbf{control plane, front ends and visualization} stack, and \textbf{domain
+packs} for healthcare and cosmetics (Sections~\ref{sec:control}--\ref{sec:domains});
+\item a \textbf{validation method} and a gated \textbf{roadmap}
+(Section~\ref{sec:validation}, Appendices~\ref{app:spec}--\ref{app:roadmap}).
+\end{itemize}
+
+No performance result for \grs{} is reported, because none exists yet. Every number in
+this report is measured on the GROMACS tree, taken from a cited source, or marked as a
+quantity to be measured.
+
+% ============================================================================
+\section{Baseline: Audit of the GROMACS Source}
+\label{sec:audit}
+
+The baseline is the \texttt{release-2027} branch of the official GitLab repository at
+commit \texttt{ee69e670} (20~December 2026), which identifies itself as version 2027.0
+under LGPL-2.1; the most recent archived release is 2026.3~\cite{gromacs2026zenodo}. The
+audit was first run on \texttt{main} and repeated on the release branch chosen for the
+port; the two differ by about two thousand source lines and in none of the structural
+findings. All counts
+below were produced by scripts over this tree.
+
+\subsection{Size and Structure}
+
+\texttt{src/gromacs} holds $868$~k lines of C, C++, CUDA and OpenCL in about fifty
+modules, of which $112$~k are tests. Fig.~\ref{fig:loc} shows the twelve largest
+modules, coloured by how the port treats them. Four observations shape the design.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.062cm,y=0.36cm]
+\def\bar#1#2#3#4{% idx, name, kloc, colour
+  \node[anchor=east,font=\scriptsize\ttfamily] at (-1,-#1) {#2};
+  \fill[#4] (0,-#1-0.33) rectangle (#3,-#1+0.33);
+  \node[anchor=west,font=\tiny,text=gGrey] at (#3,-#1) {#3};}
+\bar{0}{nbnxm}{75.4}{gInk}
+\bar{1}{mdlib}{64.7}{gInk}
+\bar{2}{gmxana}{64.4}{gGrey!60}
+\bar{3}{fileio}{60.1}{gTeal}
+\bar{4}{linearalgebra}{50.3}{gAmber}
+\bar{5}{gmxpreprocess}{50.1}{gTeal}
+\bar{6}{simd}{42.1}{gAmber}
+\bar{7}{selection}{41.2}{gGrey!60}
+\bar{8}{ewald}{37.3}{gInk}
+\bar{9}{utility}{35.0}{gAmber}
+\bar{10}{applied\_forces}{33.3}{gGreen}
+\bar{11}{domdec}{30.4}{gInk}
+\draw[gGrey,line width=0.3pt] (0,0.6) -- (0,-11.6);
+\begin{scope}[shift={(0,-12.7)}]
+  \foreach \x/\c/\t in {0/gInk/core rewrite, 30/gTeal/rewrite first, 61/gAmber/replace by crates}
+    {\fill[\c] (\x,-0.25) rectangle (\x+3,0.25); \node[anchor=west,font=\tiny] at (\x+3.5,0) {\t};}
+  \foreach \x/\c/\t in {0/gGreen/port + FFI, 30/gGrey!60/port late}
+    {\fill[\c] (\x,-1.25) rectangle (\x+3,-0.75); \node[anchor=west,font=\tiny] at (\x+3.5,-1) {\t};}
+\end{scope}
+\end{tikzpicture}
+\caption{The twelve largest modules of \texttt{src/gromacs} at the baseline commit in
+thousands of lines (tests included), coloured by port class.}
+\label{fig:loc}
+\end{figure}
+
+\emph{(i) Four GPU source trees.} \texttt{nbnxm} contains \texttt{cuda}, \texttt{hip},
+\texttt{sycl} and \texttt{opencl} directories with 24, 20, 22 and 14 files. PME spreading,
+solving and gathering, LINCS, SETTLE, leap-frog, stochastic dynamics, virtual sites, force
+reduction and halo exchange each recur as \texttt{.cu}, \texttt{\_hip.cpp} and
+\texttt{\_sycl.cpp} variants, and the FFT layer wraps eleven GPU libraries.
+
+\emph{(ii) A hand-written scheduler.} What runs where in a step is encoded in workload
+flag structures and event synchronisers consulted by the force driver. The
+\texttt{modularsimulator} module ($17.7$~k lines) is a cleaner element-based design that
+coexists with the legacy simulator.
+
+\emph{(iii) Plug-in physics already has a seam.} Ten modules register through one
+interface: density fitting, electric field, interactive MD, QM/MM, ion swapping, Colvars,
+PLUMED, the neural-network potential interface (NNPot), a fast-multipole hook and output
+control. NNPot accepts TorchScript models only and uses mechanical embedding with link
+atoms~\cite{mullender2026nnpot}.
+
+\emph{(iv) Validation assets are first class.} The tree ships 27 physical-validation
+systems (16 integrator-convergence, 11 ensemble), 52 test sources for whole-program
+\texttt{mdrun} behaviour and XML reference data for unit tests. They are the oracle of
+this project.
+
+\subsection{Corrections to the Draft Specification}
+
+Table~\ref{tab:corrections} lists the draft statements that the audit or the proofs of
+Section~\ref{sec:math} overturn. Two are consequential: the draft named a single
+Threefry generator although two round counts are in use, and it demanded a
+$1.15\times$ speed-up while conceding parity for the components that dominate the step.
+
+\begin{table}[t]
+\caption{Draft statements corrected by audit (A) or proof (P)}
+\label{tab:corrections}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}P{2.55cm}Lc@{}}
+\toprule
+Draft v0.1 & Finding & \\
+\midrule
+${\sim}1.0$~M lines & $868$~k incl.\ tests; $757$~k without & A\\
+\texttt{malloc}-family in ${\sim}334$ files & 258 files; \texttt{reinterpret\_cast} 168; raw MPI 62 & A\\
+Baseline on GitHub, \texttt{main} & GitLab; \texttt{release-2027} chosen & A\\
+RNG ``Threefry2x64'' & 20-round and 13-round variants; the 13-round one is the default engine & A\\
+Pure-Rust TPR exists & Existing crate reads topology only and cannot write & A\\
+Pair lists set-equal & Any complete list suffices (Prop.~\ref{prop:pairlist}) & P\\
+$\beta$ bit-exact & Depends on last bit of \texttt{erfc} (Prop.~\ref{prop:ewald}) & P\\
+$\ge1.15\times$ throughput & Needs parity share $p<0.87$ (Prop.~\ref{prop:amdahl}) & P\\
+Pass if $p>0.01$ & $26\%$ false alarms; not an equivalence test (Prop.~\ref{prop:bonferroni}) & P\\
+MLIPs = ``foundation models'' & Smiley Core serves language models, not graph potentials & A\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ============================================================================
+\section{Related Work and Ecosystem Survey}
+\label{sec:eco}
+
+\subsection{MD Engines}
+
+OpenMM~8~\cite{eastman2024openmm8}, LAMMPS~\cite{thompson2022lammps} and
+NAMD~\cite{phillips2020namd} are the established peers of GROMACS; JAX-MD demonstrated
+differentiable MD on accelerator frameworks~\cite{schoenholz2021jaxmd}. In Rust the
+situation is early. Our survey of public repositories found one active biomolecular
+engine (\texttt{dynamics}, single author), one soft-matter engine and several abandoned
+projects; none implements domain decomposition, SIMD cluster kernels or free-energy
+methods. A port therefore cannot start from an existing Rust engine, and must port from
+GROMACS itself.
+
+\subsection{Reusable Rust Components}
+
+Table~\ref{tab:eco} records the outcome of the survey. Three findings constrain the
+specification. First, portable SIMD in the standard library is still unstable, so
+\crate{pulp} with runtime dispatch is used. Second, \crate{CubeCL} is the only Rust
+kernel layer that targets CUDA, HIP, Metal, Vulkan and WebGPU from one source; NVIDIA's
+Rust compilers (cuda-oxide, cutile) exist but describe themselves as an early-stage
+research project. Third, I/O crates cover XTC well and TPR only partially.
+
+\begin{table*}[t]
+\caption{Ecosystem survey: components evaluated, version inspected, and decision}
+\label{tab:eco}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{@{}P{2.1cm}P{2.6cm}P{1.9cm}LP{3.3cm}@{}}
+\toprule
+Area & Component & Version / licence & Finding & Decision\\
+\midrule
+GROMACS I/O & \crate{molly} & 0.7.0, MIT & Pure-Rust XTC reader and writer & Adopt behind \crate{gmx-io} trait\\
+ & \crate{minitpr} & 0.2.3, MIT/Apache & TPR topology only, read-only & Reference; full TPR is new work\\
+ & \crate{tng-rs}, \crate{chemfiles} & BSD-3 & New port of TNG; C++ multi-format library & Reference; test oracle\\
+Analysis & \crate{groan\_rs}, \crate{molar} & MIT; Artistic-2.0 & Selection and analysis libraries & API reference\\
+MD engines & \crate{dynamics}; \crate{lumol} & MIT; BSD-3 & Single-author; archived & Reference; rejected\\
+GPU kernels & \crate{CubeCL} & 0.12-pre, MIT/Apache & CUDA, HIP, Metal, SPIR-V, WGSL, CPU & Primary kernel backend\\
+ & cuda-oxide, cutile & 0.5, Apache-2.0 & NVIDIA only; early-stage research & Re-evaluate in Phase~5\\
+ & \crate{cudarc}, \crate{wgpu} & 0.19; 31.0 & Driver/cuFFT bindings; portable GPU & Adopt\\
+Numerics & \crate{pulp}, \crate{faer}, \crate{rustfft}, \crate{rayon} & MIT or MIT/Apache & Stable SIMD dispatch; linear algebra; FFT; thread pool & Adopt\\
+ & \texttt{std::simd} & nightly & Unstable feature gate & Excluded\\
+Communication & \crate{mpi} (rsmpi) & 0.8.2 & Bindings to system MPI~\cite{tronge2023rustopenmpi} & Adopt\\
+ML inference & \crate{ort} & 2.0-rc & ONNX Runtime with execution providers & Default potential backend\\
+ & Smiley Core & Apache-2.0 & CPU engine for GGUF language models & Language plane\\
+Agent & \crate{rmcp} & 3.16, Apache-2.0 & Official Rust MCP SDK~\cite{mcp2024spec} & Adopt\\
+Front ends & Tauri, React, Nivo, Ratatui & 2.13; 19; 0.99; 0.30 & Desktop shell, UI, charts, terminal UI & Adopt\\
+Visualization & Mol*~\cite{sehnal2021molstar} & MIT & Viewer of RCSB PDB, PDBe, AlphaFold DB; reads GRO, XTC, TRR & Primary viewer\\
+ & NGL~\cite{rose2018ngl}, 3Dmol.js~\cite{rego20153dmol} & MIT; BSD-3 & Smaller reader set; no XTC in 3Dmol.js & Rejected\\
+ & Molchanica & MIT & Rust-native, wgpu, plays XTC/TRR & Native-path reference\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{Learned Potentials and Agents}
+
+Equivariant message-passing potentials~\cite{batzner2022nequip,batatia2022mace} and their
+strictly local variant~\cite{musaelian2023allegro} underlie current pretrained models for
+organic chemistry~\cite{kovacs2025maceoff,anstine2025aimnet2} and universal models
+trained on very large datasets~\cite{wood2025uma,levine2025omol25,rhodes2025orbv3,
+zeng2025deepmdv3}. Coupling them to GROMACS is recent: the NNPot
+interface~\cite{mullender2026nnpot} and deep-potential integrations with a dedicated
+multi-GPU decomposition~\cite{hu2026deeppotgromacs,pennati2026multigpu}. Chemical language
+models learn from molecular strings~\cite{ross2022molformer,chithrananda2020chemberta}.
+Language-model agents have operated chemistry tools~\cite{bran2024chemcrow} and laboratory
+hardware~\cite{boiko2023coscientist}, and MDCrow automates MD workflows through tool
+calls~\cite{campbell2025mdcrow}. These systems wrap existing engines from outside; none
+gives the engine itself a typed, budgeted interface, which is what
+Section~\ref{sec:ai} specifies.
+
+\input{sec-math}
+\input{sec-arch}
+\input{sec-appendix}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

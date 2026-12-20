@@ -1,0 +1,1163 @@
+% ============================================================================
+% Verification: every DOI below was resolved against Crossref / doi.org (authors, title,
+% venue, year, volume, pages); arXiv entries against the arXiv API; Zenodo against the Zenodo API.
+% Exception: mcp2024spec is a web specification with no DOI and was NOT checked in this session.
+% Author lists ending in "and others" are deliberately truncated (very long lists).
+% Left out because no citable paper could be confirmed: CubeCL/Burn, Lumol, "MDAgent",
+% a GROMACS 2025-specific Zenodo source record (the 2026.3 record is given instead),
+% a 2023-2026 review dedicated to skin-permeation MD (the 2022 Prog. Lipid Res. review is the closest).
+% Hair-keratin MD literature is thin: only antunes2015keratin and hafner2023keratin (arXiv preprint) confirmed.
+% unimol2022 is cited as the chemRxiv preprint; its ICLR 2023 version was not verified.
+% Needs \usepackage{textcomp}-free LaTeX; accents are ASCII-safe.
+% ============================================================================
+
+% ---------------------------------------------------------------------------
+% 1. GROMACS core
+% ---------------------------------------------------------------------------
+@article{abraham2015gromacs,
+  author  = {Abraham, Mark James and Murtola, Teemu and Schulz, Roland and P{\'a}ll, Szil{\'a}rd and Smith, Jeremy C. and Hess, Berk and Lindahl, Erik},
+  title   = {{GROMACS}: High performance molecular simulations through multi-level parallelism from laptops to supercomputers},
+  journal = {SoftwareX},
+  volume  = {1--2},
+  pages   = {19--25},
+  year    = {2015},
+  doi     = {10.1016/j.softx.2015.06.001}
+}
+
+@article{pall2020heterogeneous,
+  author  = {P{\'a}ll, Szil{\'a}rd and Zhmurov, Artem and Bauer, Paul and Abraham, Mark and Lundborg, Magnus and Gray, Alan and Hess, Berk and Lindahl, Erik},
+  title   = {Heterogeneous parallelization and acceleration of molecular dynamics simulations in {GROMACS}},
+  journal = {The Journal of Chemical Physics},
+  volume  = {153},
+  number  = {13},
+  pages   = {134110},
+  year    = {2020},
+  doi     = {10.1063/5.0018516}
+}
+
+@article{pall2013flexible,
+  author  = {P{\'a}ll, Szil{\'a}rd and Hess, Berk},
+  title   = {A flexible algorithm for calculating pair interactions on {SIMD} architectures},
+  journal = {Computer Physics Communications},
+  volume  = {184},
+  number  = {12},
+  pages   = {2641--2650},
+  year    = {2013},
+  doi     = {10.1016/j.cpc.2013.06.003}
+}
+
+@article{hess2008gromacs4,
+  author  = {Hess, Berk and Kutzner, Carsten and van der Spoel, David and Lindahl, Erik},
+  title   = {{GROMACS} 4: Algorithms for Highly Efficient, Load-Balanced, and Scalable Molecular Simulation},
+  journal = {Journal of Chemical Theory and Computation},
+  volume  = {4},
+  number  = {3},
+  pages   = {435--447},
+  year    = {2008},
+  doi     = {10.1021/ct700301q}
+}
+
+@article{hess2008plincs,
+  author  = {Hess, Berk},
+  title   = {{P-LINCS}: A Parallel Linear Constraint Solver for Molecular Simulation},
+  journal = {Journal of Chemical Theory and Computation},
+  volume  = {4},
+  number  = {1},
+  pages   = {116--122},
+  year    = {2008},
+  doi     = {10.1021/ct700200b}
+}
+
+@article{hess1997lincs,
+  author  = {Hess, Berk and Bekker, Henk and Berendsen, Herman J. C. and Fraaije, Johannes G. E. M.},
+  title   = {{LINCS}: A linear constraint solver for molecular simulations},
+  journal = {Journal of Computational Chemistry},
+  volume  = {18},
+  number  = {12},
+  pages   = {1463--1472},
+  year    = {1997},
+  doi     = {10.1002/(SICI)1096-987X(199709)18:12<1463::AID-JCC4>3.0.CO;2-H}
+}
+
+@article{miyamoto1992settle,
+  author  = {Miyamoto, Shuichi and Kollman, Peter A.},
+  title   = {Settle: An analytical version of the {SHAKE} and {RATTLE} algorithm for rigid water models},
+  journal = {Journal of Computational Chemistry},
+  volume  = {13},
+  number  = {8},
+  pages   = {952--962},
+  year    = {1992},
+  doi     = {10.1002/jcc.540130805}
+}
+
+@article{essmann1995spme,
+  author  = {Essmann, Ulrich and Perera, Lalith and Berkowitz, Max L. and Darden, Tom and Lee, Hsing and Pedersen, Lee G.},
+  title   = {A smooth particle mesh {E}wald method},
+  journal = {The Journal of Chemical Physics},
+  volume  = {103},
+  number  = {19},
+  pages   = {8577--8593},
+  year    = {1995},
+  doi     = {10.1063/1.470117}
+}
+
+@article{darden1993pme,
+  author  = {Darden, Tom and York, Darrin and Pedersen, Lee},
+  title   = {Particle mesh {E}wald: An {$N\cdot\log(N)$} method for {E}wald sums in large systems},
+  journal = {The Journal of Chemical Physics},
+  volume  = {98},
+  number  = {12},
+  pages   = {10089--10092},
+  year    = {1993},
+  doi     = {10.1063/1.464397}
+}
+
+@article{bussi2007vrescale,
+  author  = {Bussi, Giovanni and Donadio, Davide and Parrinello, Michele},
+  title   = {Canonical sampling through velocity rescaling},
+  journal = {The Journal of Chemical Physics},
+  volume  = {126},
+  number  = {1},
+  pages   = {014101},
+  year    = {2007},
+  doi     = {10.1063/1.2408420}
+}
+
+@article{bernetti2020crescale,
+  author  = {Bernetti, Mattia and Bussi, Giovanni},
+  title   = {Pressure control using stochastic cell rescaling},
+  journal = {The Journal of Chemical Physics},
+  volume  = {153},
+  number  = {11},
+  pages   = {114107},
+  year    = {2020},
+  doi     = {10.1063/5.0020514}
+}
+
+@article{parrinello1981polymorphic,
+  author  = {Parrinello, M. and Rahman, A.},
+  title   = {Polymorphic transitions in single crystals: A new molecular dynamics method},
+  journal = {Journal of Applied Physics},
+  volume  = {52},
+  number  = {12},
+  pages   = {7182--7190},
+  year    = {1981},
+  doi     = {10.1063/1.328693}
+}
+
+@article{kutzner2019morebang,
+  author  = {Kutzner, Carsten and P{\'a}ll, Szil{\'a}rd and Fechner, Martin and Esztermann, Ansgar and de Groot, Bert L. and Grubm{\"u}ller, Helmut},
+  title   = {More bang for your buck: Improved use of {GPU} nodes for {GROMACS} 2018},
+  journal = {Journal of Computational Chemistry},
+  volume  = {40},
+  number  = {27},
+  pages   = {2418--2431},
+  year    = {2019},
+  doi     = {10.1002/jcc.26011}
+}
+
+@article{kutzner2022cloud,
+  author  = {Kutzner, Carsten and Kniep, Christian and Cherian, Austin and Nordstrom, Ludvig and Grubm{\"u}ller, Helmut and de Groot, Bert L. and Gapsys, Vytautas},
+  title   = {{GROMACS} in the Cloud: A Global Supercomputer to Speed Up Alchemical Drug Design},
+  journal = {Journal of Chemical Information and Modeling},
+  volume  = {62},
+  number  = {7},
+  pages   = {1691--1711},
+  year    = {2022},
+  doi     = {10.1021/acs.jcim.2c00044}
+}
+
+@inproceedings{salmon2011random123,
+  author    = {Salmon, John K. and Moraes, Mark A. and Dror, Ron O. and Shaw, David E.},
+  title     = {Parallel random numbers: As easy as 1, 2, 3},
+  booktitle = {Proceedings of 2011 International Conference for High Performance Computing, Networking, Storage and Analysis (SC '11)},
+  pages     = {1--12},
+  year      = {2011},
+  publisher = {ACM},
+  doi       = {10.1145/2063384.2063405}
+}
+% NOTE: Crossref records the title as "Parallel random numbers"; the subtitle "As easy as 1, 2, 3" is the commonly cited full title.
+
+@article{shaw2005neutral,
+  author  = {Shaw, David E.},
+  title   = {A fast, scalable method for the parallel evaluation of distance-limited pairwise particle interactions},
+  journal = {Journal of Computational Chemistry},
+  volume  = {26},
+  number  = {13},
+  pages   = {1318--1328},
+  year    = {2005},
+  doi     = {10.1002/jcc.20267}
+}
+
+@inproceedings{bowers2006desmond,
+  author    = {Bowers, Kevin J. and Chow, David E. and Xu, Huafeng and Dror, Ron O. and Eastwood, Michael P. and Gregersen, Brent A. and Klepeis, John L. and Kolossvary, Istvan and Moraes, Mark A. and Sacerdoti, Federico D. and Salmon, John K. and Shan, Yibing and Shaw, David E.},
+  title     = {Scalable Algorithms for Molecular Dynamics Simulations on Commodity Clusters},
+  booktitle = {Proceedings of the ACM/IEEE SC 2006 Conference (SC '06)},
+  year      = {2006},
+  publisher = {IEEE},
+  doi       = {10.1109/SC.2006.54}
+}
+
+@inproceedings{alekseenko2024sycl,
+  author    = {Alekseenko, Andrey and P{\'a}ll, Szil{\'a}rd and Lindahl, Erik},
+  title     = {{GROMACS} on {AMD} {GPU}-Based {HPC} Platforms: Using {SYCL} for Performance and Portability},
+  booktitle = {Proceedings of the Cray User Group (CUG '24)},
+  pages     = {71--84},
+  year      = {2024},
+  publisher = {ACM},
+  doi       = {10.1145/3725789.3725797},
+  note      = {arXiv:2405.01420}
+}
+
+@misc{gromacs2026zenodo,
+  author       = {Abraham, Mark and Alekseenko, Andrey and Andrews, Brian and Bauer, Paul and Bergh, Cathrine and Bird, Hugh and Briand, Eliane and Brown, Ania and Chen, Yiqi and Doijade, Mahesh and Fiorin, Giacomo and Fleischmann, Stefan and Gorelov, Sergey and Gouaillardet, Gilles and Gray, Alan and Jalalypour, Farzaneh and Johansson, Petter and Kutzner, Carsten and Lazarski, Gregory and Lemkul, Justin and Lundborg, Magnus and Maia, Julio and Merz, Pascal T. and Mileti{\'c}, Vedran and Morozov, Dmitry and M{\"u}llender, Lukas and P{\'a}ll, Szil{\'a}rd and Pasquadibisceglie, Andrea and Pellegrino, Michele and Piasentin, Nicola and Rapetti, Daniele and Sadiq, Muhammad Umair and Santuz, Hubert and Shirts, Michael and Shugaeva, Tatiana and Shvetsov, Alexey and Soproni, B{\'a}lint and Turner, Philip and Villa, Alessandra and Zhang, Yang and Hess, Berk and Lindahl, Erik},
+  title        = {{GROMACS} 2026.3 Source code},
+  howpublished = {Zenodo},
+  year         = {2026},
+  month        = jun,
+  version      = {v2026.3},
+  doi          = {10.5281/zenodo.20845217}
+}
+
+@article{mullender2026nnpot,
+  author  = {M{\"u}llender, Lukas and Hess, Berk and Lindahl, Erik},
+  title   = {Enabling Biomolecular Simulations with Neural Network Potentials in {GROMACS}},
+  journal = {Journal of Chemical Theory and Computation},
+  volume  = {22},
+  number  = {17},
+  pages   = {9134--9144},
+  year    = {2026},
+  doi     = {10.1021/acs.jctc.6c00808}
+}
+
+@misc{hu2026deeppotgromacs,
+  author        = {Hu, Andong and Pennati, Luca and Markidis, Stefano and Peng, Ivy},
+  title         = {Enabling {AI} Deep Potentials for Ab Initio-quality Molecular Dynamics Simulations in {GROMACS}},
+  year          = {2026},
+  eprint        = {2602.02234},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2602.02234}
+}
+
+@misc{pennati2026multigpu,
+  author        = {Pennati, Luca and Hu, Andong and Peng, Ivy and M{\"u}llender, Lukas and Markidis, Stefano},
+  title         = {Making Room for {AI}: Multi-{GPU} Molecular Dynamics with Deep Potentials in {GROMACS}},
+  year          = {2026},
+  eprint        = {2604.07276},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2604.07276}
+}
+
+% ---------------------------------------------------------------------------
+% 2. Numerical analysis foundations
+% ---------------------------------------------------------------------------
+@article{verlet1967computer,
+  author  = {Verlet, Loup},
+  title   = {Computer ``Experiments'' on Classical Fluids. {I}. Thermodynamical Properties of {L}ennard-{J}ones Molecules},
+  journal = {Physical Review},
+  volume  = {159},
+  number  = {1},
+  pages   = {98--103},
+  year    = {1967},
+  doi     = {10.1103/PhysRev.159.98}
+}
+
+@article{swope1982velocityverlet,
+  author  = {Swope, William C. and Andersen, Hans C. and Berens, Peter H. and Wilson, Kent R.},
+  title   = {A computer simulation method for the calculation of equilibrium constants for the formation of physical clusters of molecules: Application to small water clusters},
+  journal = {The Journal of Chemical Physics},
+  volume  = {76},
+  number  = {1},
+  pages   = {637--649},
+  year    = {1982},
+  doi     = {10.1063/1.442716}
+}
+
+@article{hairer2003geometric,
+  author  = {Hairer, Ernst and Lubich, Christian and Wanner, Gerhard},
+  title   = {Geometric numerical integration illustrated by the {S}t{\"o}rmer--{V}erlet method},
+  journal = {Acta Numerica},
+  volume  = {12},
+  pages   = {399--450},
+  year    = {2003},
+  doi     = {10.1017/S0962492902000144}
+}
+
+@article{tuckerman1992respa,
+  author  = {Tuckerman, M. and Berne, B. J. and Martyna, G. J.},
+  title   = {Reversible multiple time scale molecular dynamics},
+  journal = {The Journal of Chemical Physics},
+  volume  = {97},
+  number  = {3},
+  pages   = {1990--2001},
+  year    = {1992},
+  doi     = {10.1063/1.463137}
+}
+
+@article{kolafa1992cutoff,
+  author  = {Kolafa, Jiri and Perram, John W.},
+  title   = {Cutoff Errors in the {E}wald Summation Formulae for Point Charge Systems},
+  journal = {Molecular Simulation},
+  volume  = {9},
+  number  = {5},
+  pages   = {351--368},
+  year    = {1992},
+  doi     = {10.1080/08927029208049126}
+}
+
+@article{deserno1998mesh,
+  author  = {Deserno, Markus and Holm, Christian},
+  title   = {How to mesh up {E}wald sums. {I}. A theoretical and numerical comparison of various particle mesh routines},
+  journal = {The Journal of Chemical Physics},
+  volume  = {109},
+  number  = {18},
+  pages   = {7678--7693},
+  year    = {1998},
+  doi     = {10.1063/1.477414}
+}
+
+@book{higham2002accuracy,
+  author    = {Higham, Nicholas J.},
+  title     = {Accuracy and Stability of Numerical Algorithms},
+  edition   = {2nd},
+  publisher = {Society for Industrial and Applied Mathematics},
+  address   = {Philadelphia, PA},
+  year      = {2002},
+  doi       = {10.1137/1.9780898718027}
+}
+
+@inproceedings{demmel2013reproducible,
+  author    = {Demmel, James and Nguyen, Hong Diep},
+  title     = {Fast Reproducible Floating-Point Summation},
+  booktitle = {2013 IEEE 21st Symposium on Computer Arithmetic (ARITH)},
+  pages     = {163--172},
+  year      = {2013},
+  doi       = {10.1109/ARITH.2013.9}
+}
+
+@article{kahan1965summation,
+  author  = {Kahan, W.},
+  title   = {Pracniques: Further remarks on reducing truncation errors},
+  journal = {Communications of the ACM},
+  volume  = {8},
+  number  = {1},
+  pages   = {40},
+  year    = {1965},
+  doi     = {10.1145/363707.363723}
+}
+
+% ---------------------------------------------------------------------------
+% 3. Rust for HPC / scientific computing, safety, and C/C++-to-Rust translation
+% ---------------------------------------------------------------------------
+@article{jung2018rustbelt,
+  author  = {Jung, Ralf and Jourdan, Jacques-Henri and Krebbers, Robbert and Dreyer, Derek},
+  title   = {{RustBelt}: Securing the foundations of the {R}ust programming language},
+  journal = {Proceedings of the ACM on Programming Languages},
+  volume  = {2},
+  number  = {POPL},
+  pages   = {1--34},
+  year    = {2018},
+  doi     = {10.1145/3158154}
+}
+
+@article{jung2020stackedborrows,
+  author  = {Jung, Ralf and Dang, Hoang-Hai and Kang, Jeehoon and Dreyer, Derek},
+  title   = {Stacked borrows: An aliasing model for {R}ust},
+  journal = {Proceedings of the ACM on Programming Languages},
+  volume  = {4},
+  number  = {POPL},
+  pages   = {1--32},
+  year    = {2020},
+  doi     = {10.1145/3371109}
+}
+
+@article{villani2025treeborrows,
+  author  = {Villani, Neven and Hostert, Johannes and Dreyer, Derek and Jung, Ralf},
+  title   = {Tree Borrows},
+  journal = {Proceedings of the ACM on Programming Languages},
+  volume  = {9},
+  number  = {PLDI},
+  pages   = {1019--1042},
+  year    = {2025},
+  doi     = {10.1145/3735592}
+}
+
+@inproceedings{costanzo2021rustnbody,
+  author    = {Costanzo, Manuel and Rucci, Enzo and Naiouf, Marcelo and De Giusti, Armando},
+  title     = {Performance vs Programming Effort between {R}ust and {C} on Multicore Architectures: Case Study in {N}-Body},
+  booktitle = {2021 XLVII Latin American Computing Conference (CLEI)},
+  pages     = {1--10},
+  year      = {2021},
+  doi       = {10.1109/CLEI53233.2021.9640225},
+  note      = {arXiv:2107.11912}
+}
+
+@inproceedings{tronge2023rustopenmpi,
+  author    = {Tronge, Jake and Pritchard, Howard},
+  title     = {Embedding {R}ust within {O}pen {MPI}},
+  booktitle = {Proceedings of the SC '23 Workshops of the International Conference on High Performance Computing, Network, Storage, and Analysis},
+  pages     = {438--447},
+  year      = {2023},
+  publisher = {ACM},
+  doi       = {10.1145/3624062.3624112}
+}
+
+@misc{veytsman2024rewriterust,
+  author        = {Veytsman, Willow and Zhai, Shuang and Ding, Chen and Sefkow, Adam B.},
+  title         = {Rewrite it in {R}ust: A Computational Physics Case Study},
+  year          = {2024},
+  eprint        = {2410.19146},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2410.19146}
+}
+
+@misc{martins2025npbrust,
+  author        = {Martins, Eduardo M. and Fa{\'e}, Leonardo G. and Hoffmann, Renato B. and Bianchessi, Lucas S. and Griebler, Dalvan},
+  title         = {{NPB-Rust}: {NAS} Parallel Benchmarks in {R}ust},
+  year          = {2025},
+  eprint        = {2502.15536},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2502.15536}
+}
+
+@misc{lombardo2026rustsparse,
+  author        = {Lombardo, Luca and Durastante, Fabio},
+  title         = {Evaluating {R}ust for Sparse Matrix Kernels in Scientific Computing},
+  year          = {2026},
+  eprint        = {2606.19213},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2606.19213}
+}
+
+@article{emre2021saferrust,
+  author  = {Emre, Mehmet and Schroeder, Ryan and Dewey, Kyle and Hardekopf, Ben},
+  title   = {Translating {C} to safer {R}ust},
+  journal = {Proceedings of the ACM on Programming Languages},
+  volume  = {5},
+  number  = {OOPSLA},
+  pages   = {1--29},
+  year    = {2021},
+  doi     = {10.1145/3485498}
+}
+
+@inproceedings{yang2025vert,
+  author    = {Yang, Aidan Z. H. and Takashima, Yoshiki and Paulsen, Brandon and Dodds, Josiah and Kroening, Daniel},
+  title     = {{VERT}: Polyglot Verified Equivalent {R}ust Transpilation with Large Language Models},
+  booktitle = {2025 40th IEEE/ACM International Conference on Automated Software Engineering (ASE)},
+  pages     = {1453--1463},
+  year      = {2025},
+  doi       = {10.1109/ASE63991.2025.00123},
+  note      = {Preprint: arXiv:2404.18852}
+}
+
+@misc{shetty2024syzygy,
+  author        = {Shetty, Manish and Jain, Naman and Godbole, Adwait and Seshia, Sanjit A. and Sen, Koushik},
+  title         = {Syzygy: Dual Code-Test {C} to (safe) {R}ust Translation using {LLM}s and Dynamic Analysis},
+  year          = {2024},
+  eprint        = {2412.14234},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2412.14234}
+}
+
+@misc{zhou2025sactor,
+  author        = {Zhou, Tianyang and Zhang, Ziyi and Lin, Haowen and Jha, Somesh and Christodorescu, Mihai and Levchenko, Kirill and Chandrasekaran, Varun},
+  title         = {{SACTOR}: {LLM}-Driven Correct and Idiomatic {C} to {R}ust Translation with Static Analysis and {FFI}-Based Verification},
+  year          = {2025},
+  eprint        = {2503.12511},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2503.12511}
+}
+
+@misc{nitin2025c2saferrust,
+  author        = {Nitin, Vikram and Krishna, Rahul and do Valle, Luiz Lemos and Ray, Baishakhi},
+  title         = {{C2SaferRust}: Transforming {C} Projects into Safer {R}ust with NeuroSymbolic Techniques},
+  year          = {2025},
+  eprint        = {2501.14257},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2501.14257}
+}
+
+% ---------------------------------------------------------------------------
+% 4. Other MD engines
+% ---------------------------------------------------------------------------
+@article{eastman2024openmm8,
+  author  = {Eastman, Peter and Galvelis, Raimondas and Pel{\'a}ez, Ra{\'u}l P. and Abreu, Charlles R. A. and Farr, Stephen E. and Gallicchio, Emilio and Gorenko, Anton and Henry, Michael M. and Hu, Frank and Huang, Jing and Kr{\"a}mer, Andreas and Michel, Julien and Mitchell, Joshua A. and Pande, Vijay S. and Rodrigues, Jo{\~a}o P. G. L. M. and Rodriguez-Guerra, Jaime and Simmonett, Andrew C. and Singh, Sukrit and Swails, Jason and Turner, Philip and Wang, Yuanqing and Zhang, Ivy and Chodera, John D. and De Fabritiis, Gianni and Markland, Thomas E.},
+  title   = {{OpenMM} 8: Molecular Dynamics Simulation with Machine Learning Potentials},
+  journal = {The Journal of Physical Chemistry B},
+  volume  = {128},
+  number  = {1},
+  pages   = {109--116},
+  year    = {2024},
+  doi     = {10.1021/acs.jpcb.3c06662}
+}
+
+@article{thompson2022lammps,
+  author  = {Thompson, Aidan P. and Aktulga, H. Metin and Berger, Richard and Bolintineanu, Dan S. and Brown, W. Michael and Crozier, Paul S. and in 't Veld, Pieter J. and Kohlmeyer, Axel and Moore, Stan G. and Nguyen, Trung Dac and Shan, Ray and Stevens, Mark J. and Tranchida, Julien and Trott, Christian and Plimpton, Steven J.},
+  title   = {{LAMMPS} -- a flexible simulation tool for particle-based materials modeling at the atomic, meso, and continuum scales},
+  journal = {Computer Physics Communications},
+  volume  = {271},
+  pages   = {108171},
+  year    = {2022},
+  doi     = {10.1016/j.cpc.2021.108171}
+}
+
+@article{phillips2020namd,
+  author  = {Phillips, James C. and Hardy, David J. and Maia, Julio D. C. and Stone, John E. and Ribeiro, Jo{\~a}o V. and Bernardi, Rafael C. and Buch, Ronak and Fiorin, Giacomo and H{\'e}nin, J{\'e}r{\^o}me and Jiang, Wei and McGreevy, Ryan and Melo, Marcelo C. R. and Radak, Brian K. and Skeel, Robert D. and Singharoy, Abhishek and Wang, Yi and Roux, Beno{\^i}t and Aksimentiev, Aleksei and Luthey-Schulten, Zaida and Kal{\'e}, Laxmikant V. and Schulten, Klaus and Chipot, Christophe and Tajkhorshid, Emad},
+  title   = {Scalable molecular dynamics on {CPU} and {GPU} architectures with {NAMD}},
+  journal = {The Journal of Chemical Physics},
+  volume  = {153},
+  number  = {4},
+  pages   = {044130},
+  year    = {2020},
+  doi     = {10.1063/5.0014475}
+}
+
+@article{salomonferrer2013ambergpu,
+  author  = {Salomon-Ferrer, Romelia and G{\"o}tz, Andreas W. and Poole, Duncan and Le Grand, Scott and Walker, Ross C.},
+  title   = {Routine Microsecond Molecular Dynamics Simulations with {AMBER} on {GPU}s. 2. Explicit Solvent Particle Mesh {E}wald},
+  journal = {Journal of Chemical Theory and Computation},
+  volume  = {9},
+  number  = {9},
+  pages   = {3878--3888},
+  year    = {2013},
+  doi     = {10.1021/ct400314y}
+}
+
+@article{schoenholz2021jaxmd,
+  author  = {Schoenholz, Samuel S. and Cubuk, Ekin D.},
+  title   = {{JAX}, {M.D.}: A framework for differentiable physics},
+  journal = {Journal of Statistical Mechanics: Theory and Experiment},
+  volume  = {2021},
+  number  = {12},
+  pages   = {124016},
+  year    = {2021},
+  doi     = {10.1088/1742-5468/ac3ae9},
+  note    = {Originally in Advances in Neural Information Processing Systems 33 (NeurIPS 2020); arXiv:1912.04232}
+}
+
+@article{doerr2021torchmd,
+  author  = {Doerr, Stefan and Majewski, Maciej and P{\'e}rez, Adri{\`a} and Kr{\"a}mer, Andreas and Clementi, Cecilia and No{\'e}, Frank and Giorgino, Toni and De Fabritiis, Gianni},
+  title   = {{TorchMD}: A Deep Learning Framework for Molecular Simulations},
+  journal = {Journal of Chemical Theory and Computation},
+  volume  = {17},
+  number  = {4},
+  pages   = {2355--2363},
+  year    = {2021},
+  doi     = {10.1021/acs.jctc.0c01343}
+}
+
+% ---------------------------------------------------------------------------
+% 5. MLIPs and molecular foundation models
+% ---------------------------------------------------------------------------
+@inproceedings{batatia2022mace,
+  author    = {Batatia, Ilyes and Kov{\'a}cs, D{\'a}vid P{\'e}ter and Simm, Gregor N. C. and Ortner, Christoph and Cs{\'a}nyi, G{\'a}bor},
+  title     = {{MACE}: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields},
+  booktitle = {Advances in Neural Information Processing Systems 35 (NeurIPS 2022)},
+  pages     = {11423--11436},
+  year      = {2022},
+  note      = {arXiv:2206.07697}
+}
+
+@article{kovacs2025maceoff,
+  author  = {Kov{\'a}cs, D{\'a}vid P{\'e}ter and Moore, J. Harry and Browning, Nicholas J. and Batatia, Ilyes and Horton, Joshua T. and Pu, Yixuan and Kapil, Venkat and Witt, William C. and Magd{\u{a}}u, Ioan-Bogdan and Cole, Daniel J. and Cs{\'a}nyi, G{\'a}bor},
+  title   = {{MACE-OFF}: Short-Range Transferable Machine Learning Force Fields for Organic Molecules},
+  journal = {Journal of the American Chemical Society},
+  volume  = {147},
+  number  = {21},
+  pages   = {17598--17611},
+  year    = {2025},
+  doi     = {10.1021/jacs.4c07099}
+}
+
+@article{batatia2025foundation,
+  author  = {Batatia, Ilyes and Benner, Philipp and Chiang, Yuan and Elena, Alin M. and Kov{\'a}cs, D{\'a}vid P. and Riebesell, Janosh and others},
+  title   = {A foundation model for atomistic materials chemistry},
+  journal = {The Journal of Chemical Physics},
+  volume  = {163},
+  number  = {18},
+  pages   = {184110},
+  year    = {2025},
+  doi     = {10.1063/5.0297006},
+  note    = {MACE-MP-0; preprint arXiv:2401.00096}
+}
+
+@article{batzner2022nequip,
+  author  = {Batzner, Simon and Musaelian, Albert and Sun, Lixin and Geiger, Mario and Mailoa, Jonathan P. and Kornbluth, Mordechai and Molinari, Nicola and Smidt, Tess E. and Kozinsky, Boris},
+  title   = {{E(3)}-equivariant graph neural networks for data-efficient and accurate interatomic potentials},
+  journal = {Nature Communications},
+  volume  = {13},
+  pages   = {2453},
+  year    = {2022},
+  doi     = {10.1038/s41467-022-29939-5}
+}
+
+@article{musaelian2023allegro,
+  author  = {Musaelian, Albert and Batzner, Simon and Johansson, Anders and Sun, Lixin and Owen, Cameron J. and Kornbluth, Mordechai and Kozinsky, Boris},
+  title   = {Learning local equivariant representations for large-scale atomistic dynamics},
+  journal = {Nature Communications},
+  volume  = {14},
+  pages   = {579},
+  year    = {2023},
+  doi     = {10.1038/s41467-023-36329-y}
+}
+
+@article{anstine2025aimnet2,
+  author  = {Anstine, Dylan M. and Zubatyuk, Roman and Isayev, Olexandr},
+  title   = {{AIMNet2}: A neural network potential to meet your neutral, charged, organic, and elemental-organic needs},
+  journal = {Chemical Science},
+  volume  = {16},
+  number  = {23},
+  pages   = {10228--10244},
+  year    = {2025},
+  doi     = {10.1039/D4SC08572H}
+}
+
+@article{devereux2020ani2x,
+  author  = {Devereux, Christian and Smith, Justin S. and Huddleston, Kate K. and Barros, Kipton and Zubatyuk, Roman and Isayev, Olexandr and Roitberg, Adrian E.},
+  title   = {Extending the Applicability of the {ANI} Deep Learning Molecular Potential to Sulfur and Halogens},
+  journal = {Journal of Chemical Theory and Computation},
+  volume  = {16},
+  number  = {7},
+  pages   = {4192--4202},
+  year    = {2020},
+  doi     = {10.1021/acs.jctc.0c00121}
+}
+
+@misc{wood2025uma,
+  author        = {Wood, Brandon M. and Dzamba, Misko and Fu, Xiang and Gao, Meng and Shuaibi, Muhammed and Barroso-Luque, Luis and Abdelmaqsoud, Kareem and Gharakhanyan, Vahe and Kitchin, John R. and Levine, Daniel S. and Michel, Kyle and Sriram, Anuroop and Cohen, Taco and Das, Abhishek and Rizvi, Ammar and Sahoo, Sushree Jagriti and Ulissi, Zachary W. and Zitnick, C. Lawrence},
+  title         = {{UMA}: A Family of Universal Models for Atoms},
+  year          = {2025},
+  eprint        = {2506.23971},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2506.23971}
+}
+
+@misc{levine2025omol25,
+  author        = {Levine, Daniel S. and Shuaibi, Muhammed and Spotte-Smith, Evan Walter Clark and Taylor, Michael G. and Hasyim, Muhammad R. and Michel, Kyle and Batatia, Ilyes and Cs{\'a}nyi, G{\'a}bor and Dzamba, Misko and Eastman, Peter and Frey, Nathan C. and Fu, Xiang and Gharakhanyan, Vahe and Krishnapriyan, Aditi S. and Rackers, Joshua A. and Raja, Sanjeev and Rizvi, Ammar and Rosen, Andrew S. and Ulissi, Zachary and Vargas, Santiago and Zitnick, C. Lawrence and Blau, Samuel M. and Wood, Brandon M.},
+  title         = {The {O}pen {M}olecules 2025 ({OMol25}) Dataset, Evaluations, and Models},
+  year          = {2025},
+  eprint        = {2505.08762},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2505.08762}
+}
+
+@misc{rhodes2025orbv3,
+  author        = {Rhodes, Benjamin and Vandenhaute, Sander and {\v{S}}imkus, Vaidotas and Gin, James and Godwin, Jonathan and Duignan, Tim and Neumann, Mark},
+  title         = {{Orb-v3}: Atomistic simulation at scale},
+  year          = {2025},
+  eprint        = {2504.06231},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2504.06231}
+}
+
+@article{zeng2025deepmdv3,
+  author  = {Zeng, Jinzhe and Zhang, Duo and Peng, Anyang and Zhang, Xiangyu and He, Sensen and Wang, Yan and others},
+  title   = {{DeePMD-kit} v3: A Multiple-Backend Framework for Machine Learning Potentials},
+  journal = {Journal of Chemical Theory and Computation},
+  volume  = {21},
+  number  = {9},
+  pages   = {4375--4385},
+  year    = {2025},
+  doi     = {10.1021/acs.jctc.5c00340}
+}
+
+@article{zhang2024dpa2,
+  author  = {Zhang, Duo and Liu, Xinzijian and Zhang, Xiangyu and Zhang, Chengqian and Cai, Chun and Bi, Hangrui and others},
+  title   = {{DPA-2}: A large atomic model as a multi-task learner},
+  journal = {npj Computational Materials},
+  volume  = {10},
+  pages   = {293},
+  year    = {2024},
+  doi     = {10.1038/s41524-024-01493-2}
+}
+
+@misc{zhang2025dpa3,
+  author        = {Zhang, Duo and Peng, Anyang and Cai, Chun and Li, Wentao and Zhou, Yuanchang and Zeng, Jinzhe and Guo, Mingyu and Zhang, Chengqian and Li, Bowen and Jiang, Hong and Zhu, Tong and Jia, Weile and Zhang, Linfeng and Wang, Han},
+  title         = {A Graph Neural Network for the Era of Large Atomistic Models},
+  year          = {2025},
+  eprint        = {2506.01686},
+  archivePrefix = {arXiv},
+  note          = {DPA-3; arXiv:2506.01686}
+}
+
+@article{ross2022molformer,
+  author  = {Ross, Jerret and Belgodere, Brian and Chenthamarakshan, Vijil and Padhi, Inkit and Mroueh, Youssef and Das, Payel},
+  title   = {Large-scale chemical language representations capture molecular structure and properties},
+  journal = {Nature Machine Intelligence},
+  volume  = {4},
+  number  = {12},
+  pages   = {1256--1264},
+  year    = {2022},
+  doi     = {10.1038/s42256-022-00580-7}
+}
+
+@misc{chithrananda2020chemberta,
+  author        = {Chithrananda, Seyone and Grand, Gabriel and Ramsundar, Bharath},
+  title         = {{ChemBERTa}: Large-Scale Self-Supervised Pretraining for Molecular Property Prediction},
+  year          = {2020},
+  eprint        = {2010.09885},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2010.09885}
+}
+
+@misc{unimol2022,
+  author       = {Zhou, Gengmo and Gao, Zhifeng and Ding, Qiankun and Zheng, Hang and Xu, Hongteng and Wei, Zhewei and Zhang, Linfeng and Ke, Guolin},
+  title        = {{Uni-Mol}: A Universal {3D} Molecular Representation Learning Framework},
+  howpublished = {ChemRxiv preprint},
+  year         = {2022},
+  doi          = {10.26434/chemrxiv-2022-jjm0j}
+}
+
+% ---------------------------------------------------------------------------
+% 6. Agentic AI for science / MD
+% ---------------------------------------------------------------------------
+@article{bran2024chemcrow,
+  author  = {Bran, Andres M. and Cox, Sam and Schilter, Oliver and Baldassari, Carlo and White, Andrew D. and Schwaller, Philippe},
+  title   = {Augmenting large language models with chemistry tools},
+  journal = {Nature Machine Intelligence},
+  volume  = {6},
+  number  = {5},
+  pages   = {525--535},
+  year    = {2024},
+  doi     = {10.1038/s42256-024-00832-8}
+}
+
+@article{boiko2023coscientist,
+  author  = {Boiko, Daniil A. and MacKnight, Robert and Kline, Ben and Gomes, Gabe},
+  title   = {Autonomous chemical research with large language models},
+  journal = {Nature},
+  volume  = {624},
+  number  = {7992},
+  pages   = {570--578},
+  year    = {2023},
+  doi     = {10.1038/s41586-023-06792-0}
+}
+
+@misc{campbell2025mdcrow,
+  author        = {Campbell, Quintina and Cox, Sam and Medina, Jorge and Watterson, Brittany and White, Andrew D.},
+  title         = {{MDCrow}: Automating Molecular Dynamics Workflows with Large Language Models},
+  year          = {2025},
+  eprint        = {2502.09565},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2502.09565}
+}
+
+% NOT verified in this session (web spec, no DOI); check URL/date before use.
+@misc{mcp2024spec,
+  author       = {{Anthropic}},
+  title        = {Model Context Protocol Specification},
+  year         = {2024},
+  howpublished = {\url{https://modelcontextprotocol.io/specification}},
+  note         = {Open protocol specification, first released November 2024}
+}
+
+% ---------------------------------------------------------------------------
+% 7. Visualization and analysis
+% ---------------------------------------------------------------------------
+@article{sehnal2021molstar,
+  author  = {Sehnal, David and Bittrich, Sebastian and Deshpande, Mandar and Svobodov{\'a}, Radka and Berka, Karel and Bazgier, V{\'a}clav and Velankar, Sameer and Burley, Stephen K. and Ko{\v{c}}a, Jaroslav and Rose, Alexander S.},
+  title   = {{Mol*} {V}iewer: Modern web app for {3D} visualization and analysis of large biomolecular structures},
+  journal = {Nucleic Acids Research},
+  volume  = {49},
+  number  = {W1},
+  pages   = {W431--W437},
+  year    = {2021},
+  doi     = {10.1093/nar/gkab314}
+}
+
+@article{rose2018ngl,
+  author  = {Rose, Alexander S. and Bradley, Anthony R. and Valasatava, Yana and Duarte, Jose M. and Prli{\'c}, Andreas and Rose, Peter W.},
+  title   = {{NGL} viewer: Web-based molecular graphics for large complexes},
+  journal = {Bioinformatics},
+  volume  = {34},
+  number  = {21},
+  pages   = {3755--3758},
+  year    = {2018},
+  doi     = {10.1093/bioinformatics/bty419}
+}
+
+@article{rego20153dmol,
+  author  = {Rego, Nicholas and Koes, David},
+  title   = {{3Dmol.js}: Molecular visualization with {WebGL}},
+  journal = {Bioinformatics},
+  volume  = {31},
+  number  = {8},
+  pages   = {1322--1324},
+  year    = {2015},
+  doi     = {10.1093/bioinformatics/btu829}
+}
+
+@article{humphrey1996vmd,
+  author  = {Humphrey, William and Dalke, Andrew and Schulten, Klaus},
+  title   = {{VMD}: Visual molecular dynamics},
+  journal = {Journal of Molecular Graphics},
+  volume  = {14},
+  number  = {1},
+  pages   = {33--38},
+  year    = {1996},
+  doi     = {10.1016/0263-7855(96)00018-5}
+}
+
+@article{michaudagrawal2011mdanalysis,
+  author  = {Michaud-Agrawal, Naveen and Denning, Elizabeth J. and Woolf, Thomas B. and Beckstein, Oliver},
+  title   = {{MDAnalysis}: A toolkit for the analysis of molecular dynamics simulations},
+  journal = {Journal of Computational Chemistry},
+  volume  = {32},
+  number  = {10},
+  pages   = {2319--2327},
+  year    = {2011},
+  doi     = {10.1002/jcc.21787}
+}
+
+@inproceedings{gowers2016mdanalysis,
+  author    = {Gowers, Richard and Linke, Max and Barnoud, Jonathan and Reddy, Tyler and Melo, Manuel and Seyler, Sean and Doma{\'n}ski, Jan and Dotson, David and Buchoux, S{\'e}bastien and Kenney, Ian and Beckstein, Oliver},
+  title     = {{MDAnalysis}: A {P}ython Package for the Rapid Analysis of Molecular Dynamics Simulations},
+  booktitle = {Proceedings of the 15th Python in Science Conference},
+  pages     = {98--105},
+  year      = {2016},
+  doi       = {10.25080/Majora-629e541a-00e}
+}
+
+@article{tiemann2017mdsrv,
+  author  = {Tiemann, Johanna K. S. and Guix{\`a}-Gonz{\'a}lez, Ramon and Hildebrand, Peter W. and Rose, Alexander S.},
+  title   = {{MDsrv}: Viewing and sharing molecular dynamics simulations on the web},
+  journal = {Nature Methods},
+  volume  = {14},
+  number  = {12},
+  pages   = {1123--1124},
+  year    = {2017},
+  doi     = {10.1038/nmeth.4497}
+}
+
+% ---------------------------------------------------------------------------
+% 8. Healthcare applications (drug discovery, free energy)
+% ---------------------------------------------------------------------------
+@article{wang2015fep,
+  author  = {Wang, Lingle and Wu, Yujie and Deng, Yuqing and Kim, Byungchan and Pierce, Levi and Krilov, Goran and Lupyan, Dmitry and Robinson, Shaughnessy and Dahlgren, Markus K. and Greenwood, Jeremy and Romero, Donna L. and Masse, Craig and Knight, Jennifer L. and Steinbrecher, Thomas and Beuming, Thijs and Damm, Wolfgang and Harder, Ed and Sherman, Woody and Brewer, Mark and Wester, Ron and Murcko, Mark and Frye, Leah and Farid, Ramy and Lin, Teng and Mobley, David L. and Jorgensen, William L. and Berne, Bruce J. and Friesner, Richard A. and Abel, Robert},
+  title   = {Accurate and Reliable Prediction of Relative Ligand Binding Potency in Prospective Drug Discovery by Way of a Modern Free-Energy Calculation Protocol and Force Field},
+  journal = {Journal of the American Chemical Society},
+  volume  = {137},
+  number  = {7},
+  pages   = {2695--2703},
+  year    = {2015},
+  doi     = {10.1021/ja512751q}
+}
+
+@article{gapsys2020largescale,
+  author  = {Gapsys, Vytautas and P{\'e}rez-Benito, Laura and Aldeghi, Matteo and Seeliger, Daniel and van Vlijmen, Herman and Tresadern, Gary and de Groot, Bert L.},
+  title   = {Large scale relative protein ligand binding affinities using non-equilibrium alchemy},
+  journal = {Chemical Science},
+  volume  = {11},
+  number  = {4},
+  pages   = {1140--1152},
+  year    = {2020},
+  doi     = {10.1039/C9SC03754C}
+}
+
+@article{hollingsworth2018mdforall,
+  author  = {Hollingsworth, Scott A. and Dror, Ron O.},
+  title   = {Molecular Dynamics Simulation for All},
+  journal = {Neuron},
+  volume  = {99},
+  number  = {6},
+  pages   = {1129--1143},
+  year    = {2018},
+  doi     = {10.1016/j.neuron.2018.08.011}
+}
+
+@article{mey2020bestpractices,
+  author  = {Mey, Antonia S. J. S. and Allen, Bryce K. and Bruce Macdonald, Hannah E. and Chodera, John D. and Hahn, David F. and Kuhn, Maximilian and Michel, Julien and Mobley, David L. and Naden, Levi N. and Prasad, Samarjeet and Rizzi, Andrea and Scheen, Jenke and Shirts, Michael R. and Tresadern, Gary and Xu, Huafeng},
+  title   = {Best Practices for Alchemical Free Energy Calculations [{A}rticle v1.0]},
+  journal = {Living Journal of Computational Molecular Science},
+  volume  = {2},
+  number  = {1},
+  pages   = {18378},
+  year    = {2020},
+  doi     = {10.33011/livecoms.2.1.18378}
+}
+
+@article{yan2025mddrugdiscovery,
+  author  = {Yan, D. and Ma, Y. and Chen, X. and Deng, S. and Wang, Q.},
+  title   = {Molecular dynamics-driven drug discovery},
+  journal = {Physical Chemistry Chemical Physics},
+  volume  = {27},
+  number  = {24},
+  pages   = {12633--12651},
+  year    = {2025},
+  doi     = {10.1039/D5CP00380F}
+}
+
+@article{venable2019permeability,
+  author  = {Venable, Richard M. and Kr{\"a}mer, Andreas and Pastor, Richard W.},
+  title   = {Molecular Dynamics Simulations of Membrane Permeability},
+  journal = {Chemical Reviews},
+  volume  = {119},
+  number  = {9},
+  pages   = {5954--5997},
+  year    = {2019},
+  doi     = {10.1021/acs.chemrev.8b00486}
+}
+
+% ---------------------------------------------------------------------------
+% 9. Cosmetics / skin / formulation / hair / enhanced sampling
+% ---------------------------------------------------------------------------
+@article{gupta2016skinpermeation,
+  author  = {Gupta, Rakesh and Sridhar, D. B. and Rai, Beena},
+  title   = {Molecular Dynamics Simulation Study of Permeation of Molecules through Skin Lipid Bilayer},
+  journal = {The Journal of Physical Chemistry B},
+  volume  = {120},
+  number  = {34},
+  pages   = {8987--8996},
+  year    = {2016},
+  doi     = {10.1021/acs.jpcb.6b05451}
+}
+
+@article{lundborg2018skinbarrier,
+  author  = {Lundborg, Magnus and Narangifard, Ali and Wennberg, Christian L. and Lindahl, Erik and Daneholt, Bertil and Norl{\'e}n, Lars},
+  title   = {Human skin barrier structure and function analyzed by cryo-{EM} and molecular dynamics simulation},
+  journal = {Journal of Structural Biology},
+  volume  = {203},
+  number  = {2},
+  pages   = {149--161},
+  year    = {2018},
+  doi     = {10.1016/j.jsb.2018.04.005}
+}
+
+@article{lundborg2018permeability,
+  author  = {Lundborg, Magnus and Wennberg, Christian L. and Narangifard, Ali and Lindahl, Erik and Norl{\'e}n, Lars},
+  title   = {Predicting drug permeability through skin using molecular dynamics simulation},
+  journal = {Journal of Controlled Release},
+  volume  = {283},
+  pages   = {269--279},
+  year    = {2018},
+  doi     = {10.1016/j.jconrel.2018.05.026}
+}
+
+@article{lundborg2022skinawh,
+  author  = {Lundborg, Magnus and Wennberg, Christian and Lidmar, Jack and Hess, Berk and Lindahl, Erik and Norl{\'e}n, Lars},
+  title   = {Skin permeability prediction with {MD} simulation sampling spatial and alchemical reaction coordinates},
+  journal = {Biophysical Journal},
+  volume  = {121},
+  number  = {20},
+  pages   = {3837--3849},
+  year    = {2022},
+  doi     = {10.1016/j.bpj.2022.09.009}
+}
+
+@article{wennberg2023enhancers,
+  author  = {Wennberg, Christian and Lundborg, Magnus and Lindahl, Erik and Norl{\'e}n, Lars},
+  title   = {Understanding Drug Skin Permeation Enhancers Using Molecular Dynamics Simulations},
+  journal = {Journal of Chemical Information and Modeling},
+  volume  = {63},
+  number  = {15},
+  pages   = {4900--4911},
+  year    = {2023},
+  doi     = {10.1021/acs.jcim.3c00625}
+}
+
+@article{wang2018scmodels,
+  author  = {Wang, Eric and Klauda, Jeffery B.},
+  title   = {Models for the \textit{Stratum Corneum} Lipid Matrix: Effects of Ceramide Concentration, Ceramide Hydroxylation, and Free Fatty Acid Protonation},
+  journal = {The Journal of Physical Chemistry B},
+  volume  = {122},
+  number  = {50},
+  pages   = {11996--12008},
+  year    = {2018},
+  doi     = {10.1021/acs.jpcb.8b06188}
+}
+
+@article{wang2019lpp,
+  author  = {Wang, Eric and Klauda, Jeffery B.},
+  title   = {Molecular Structure of the Long Periodicity Phase in the Stratum Corneum},
+  journal = {Journal of the American Chemical Society},
+  volume  = {141},
+  number  = {42},
+  pages   = {16930--16943},
+  year    = {2019},
+  doi     = {10.1021/jacs.9b08995}
+}
+
+@article{shamaprasad2022skinreview,
+  author  = {Shamaprasad, Parashara and Frame, Chloe O. and Moore, Timothy C. and Yang, Alexander and Iacovella, Christopher R. and Bouwstra, Joke A. and Bunge, Annette L. and McCabe, Clare},
+  title   = {Using molecular simulation to understand the skin barrier},
+  journal = {Progress in Lipid Research},
+  volume  = {88},
+  pages   = {101184},
+  year    = {2022},
+  doi     = {10.1016/j.plipres.2022.101184}
+}
+
+@article{radhakrishnan2025scmodel,
+  author  = {Radhakrishnan, Navaneethan and Kaul, Sunil C. and Wadhwa, Renu and Yang, Lee-Wei and Sundar, Durai},
+  title   = {Establishing a General Atomistic Model for the Stratum Corneum Lipid Matrix Based on Experimental Data for Skin Permeation Studies},
+  journal = {International Journal of Molecular Sciences},
+  volume  = {26},
+  number  = {2},
+  pages   = {674},
+  year    = {2025},
+  doi     = {10.3390/ijms26020674}
+}
+
+@article{reuter2025ceramides,
+  author  = {Reuter, Moritz and Joseph, Edwin and Lian, Guoping and Lunter, Dominique J.},
+  title   = {Presence of Different Ceramide Species Modulates Barrier Function and Structure of Stratum Corneum Lipid Membranes: Insights from Molecular Dynamics Simulations},
+  journal = {Molecular Pharmaceutics},
+  volume  = {22},
+  number  = {7},
+  pages   = {4280--4292},
+  year    = {2025},
+  doi     = {10.1021/acs.molpharmaceut.5c00580}
+}
+
+@article{thomas2025dermal,
+  author  = {Thomas, Rinto and Prabhakar, Praveen Ranganath and Tobias, Douglas J. and von Domaros, Michael},
+  title   = {Insights into Dermal Permeation of Skin Oil Oxidation Products from Enhanced Sampling Molecular Dynamics Simulation},
+  journal = {The Journal of Physical Chemistry B},
+  volume  = {129},
+  number  = {6},
+  pages   = {1784--1794},
+  year    = {2025},
+  doi     = {10.1021/acs.jpcb.4c08090}
+}
+
+@article{souza2021martini3,
+  author  = {Souza, Paulo C. T. and Alessandri, Riccardo and Barnoud, Jonathan and Thallmair, Sebastian and Faustino, Ignacio and Gr{\"u}newald, Fabian and Patmanidis, Ilias and Abdizadeh, Haleh and Bruininks, Bart M. H. and Wassenaar, Tsjerk A. and Kroon, Peter C. and Melcr, Josef and Nieto, Vincent and Corradi, Valentina and Khan, Hanif M. and Doma{\'n}ski, Jan and Javanainen, Matti and Martinez-Seara, Hector and Reuter, Nathalie and Best, Robert B. and Vattulainen, Ilpo and Monticelli, Luca and Periole, Xavier and Tieleman, D. Peter and de Vries, Alex H. and Marrink, Siewert J.},
+  title   = {Martini 3: A general purpose force field for coarse-grained molecular dynamics},
+  journal = {Nature Methods},
+  volume  = {18},
+  number  = {4},
+  pages   = {382--388},
+  year    = {2021},
+  doi     = {10.1038/s41592-021-01098-3}
+}
+
+@article{song2020sles,
+  author  = {Song, Yeonho and Lee, Ji Hye and Jung, Inkeun and Seo, Bohyun and Hwang, Hyonseok},
+  title   = {Molecular Dynamics Simulations of Micelle Properties and Behaviors of Sodium Lauryl Ether Sulfate Penetrating Ceramide and Phospholipid Bilayers},
+  journal = {The Journal of Physical Chemistry B},
+  volume  = {124},
+  number  = {28},
+  pages   = {5919--5929},
+  year    = {2020},
+  doi     = {10.1021/acs.jpcb.0c02856}
+}
+
+@article{wand2020wormlike,
+  author  = {Wand, Charlie R. and Panoukidou, Maria and Del Regno, Annalaura and Anderson, Richard L. and Carbone, Paola},
+  title   = {The Relationship between Wormlike Micelle Scission Free Energy and Micellar Composition: The Case of Sodium Lauryl Ether Sulfate and Cocamidopropyl Betaine},
+  journal = {Langmuir},
+  volume  = {36},
+  number  = {41},
+  pages   = {12288--12298},
+  year    = {2020},
+  doi     = {10.1021/acs.langmuir.0c02210}
+}
+
+@article{coscia2023shearing,
+  author  = {Coscia, Benjamin J. and Shelley, John C. and Browning, Andrea R. and Sanders, Jeffrey M. and Chaudret, Robin and Rozot, Roger and L{\'e}onforte, Fabien and Halls, Mathew D. and Luengo, Gustavo S.},
+  title   = {Shearing friction behaviour of synthetic polymers compared to a functionalized polysaccharide on biomimetic surfaces: Models for the prediction of performance of eco-designed formulations},
+  journal = {Physical Chemistry Chemical Physics},
+  volume  = {25},
+  number  = {3},
+  pages   = {1768--1780},
+  year    = {2023},
+  doi     = {10.1039/D2CP05465E}
+}
+% (Schrodinger / L'Oreal hair-surface formulation modelling study.)
+
+@article{antunes2015keratin,
+  author  = {Antunes, Egipto and Cruz, C{\'e}lia F. and Azoia, Nuno G. and Cavaco-Paulo, Artur},
+  title   = {The effects of solvent composition on the affinity of a peptide towards hair keratin: Experimental and molecular dynamics data},
+  journal = {RSC Advances},
+  volume  = {5},
+  number  = {16},
+  pages   = {12365--12371},
+  year    = {2015},
+  doi     = {10.1039/C4RA13901A}
+}
+
+@misc{hafner2023keratin,
+  author        = {Hafner, Ren{\'e} and Wolfgramm, Nils and Klein, Peter and Urbassek, Herbert M.},
+  title         = {Adsorption of Diclofenac and {PFBS} on Hair Keratin Dimer},
+  year          = {2023},
+  eprint        = {2310.11411},
+  archivePrefix = {arXiv},
+  note          = {arXiv:2310.11411}
+}
+
+@article{vasudevan2025hyaluronic,
+  author  = {Vasudevan, Saranya and Chattaraj, Sandipan and Enrico, Alessandro and Pasqualini, Francesco Silvio},
+  title   = {Molecular Dynamics Simulation of Structural Assembly and Hydration of Hyaluronic Acid in Salt Aqueous Buffer},
+  journal = {Langmuir},
+  volume  = {41},
+  number  = {6},
+  pages   = {3852--3864},
+  year    = {2025},
+  doi     = {10.1021/acs.langmuir.4c03966}
+}
+
+@article{lindahl2014awh,
+  author  = {Lindahl, V. and Lidmar, J. and Hess, B.},
+  title   = {Accelerated weight histogram method for exploring free energy landscapes},
+  journal = {The Journal of Chemical Physics},
+  volume  = {141},
+  number  = {4},
+  pages   = {044110},
+  year    = {2014},
+  doi     = {10.1063/1.4890371}
+}
+
+@article{lundborg2021awhalchemical,
+  author  = {Lundborg, M. and Lidmar, J. and Hess, B.},
+  title   = {The accelerated weight histogram method for alchemical free energy calculations},
+  journal = {The Journal of Chemical Physics},
+  volume  = {154},
+  number  = {20},
+  pages   = {204103},
+  year    = {2021},
+  doi     = {10.1063/5.0044352}
+}
+
+% ============================================================================
+% Caveats for the caller (84 entries total):
+% - salmon2011random123: Crossref lists only "Parallel random numbers"; subtitle added from common usage.
+% - mey2020bestpractices: pages field (18378) is the article id from the DOI; Crossref gives no page. Last author surname is spelled "Xu, Haufeng" in Crossref (typo there); corrected to Huafeng.
+% - bowers2006desmond: no page range given (Crossref shows only "43").
+% - yan2025mddrugdiscovery: only author initials were retrievable.
+% - batatia2025foundation, zeng2025deepmdv3, zhang2024dpa2: author lists truncated with "and others".
+% - batatia2022mace: NeurIPS proceedings have no publisher DOI of record; pages from Crossref-registered proceedings volume.
+% - mcp2024spec: unverified web reference (see note above).
+% ============================================================================
+% ---------------------------------------------------------------------------
+% Added by the authors (classical references)
+% ---------------------------------------------------------------------------
+@article{bernstein1966analysis,
+  author  = {Bernstein, A. J.},
+  title   = {Analysis of Programs for Parallel Processing},
+  journal = {IEEE Transactions on Electronic Computers},
+  volume  = {EC-15},
+  number  = {5},
+  pages   = {757--763},
+  year    = {1966},
+  doi     = {10.1109/PGEC.1966.264565}
+}
+
+@inproceedings{amdahl1967validity,
+  author    = {Amdahl, Gene M.},
+  title     = {Validity of the single processor approach to achieving large scale computing capabilities},
+  booktitle = {Proceedings of the AFIPS Spring Joint Computer Conference},
+  pages     = {483--485},
+  year      = {1967},
+  doi       = {10.1145/1465482.1465560}
+}
+
+@article{schuirmann1987comparison,
+  author  = {Schuirmann, Donald J.},
+  title   = {A comparison of the two one-sided tests procedure and the power approach for assessing the equivalence of average bioavailability},
+  journal = {Journal of Pharmacokinetics and Biopharmaceutics},
+  volume  = {15},
+  number  = {6},
+  pages   = {657--680},
+  year    = {1987},
+  doi     = {10.1007/BF01068419}
+}

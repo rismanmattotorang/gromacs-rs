@@ -1,0 +1,549 @@
+% ============================================================================
+\section{System Architecture}
+\label{sec:arch}
+
+\subsection{Layers}
+
+\grs{} is a Cargo workspace of twenty-seven crates and two applications arranged in
+seven layers (Fig.~\ref{fig:arch}). A crate may depend only on its own or lower layers.
+Layers L0--L2 form the engine and contain no network code, no asynchronous runtime and no
+user interface, so that the part of the system that must match GROMACS numerically is
+also the part with the smallest dependency surface.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\def\W{17.4}
+\newcommand{\band}[4]{% y, id, title, fill
+  \fill[#4] (0,#1) rectangle (\W,#1+0.78);
+  \draw[gInk,line width=0.35pt] (0,#1) rectangle (\W,#1+0.78);
+  \node[anchor=west,lab] at (0.08,#1+0.39) {#2};
+  \node[anchor=west,font=\scriptsize,text=gInk] at (0.62,#1+0.39) {#3};}
+\band{5.4}{L6}{Clients}{gPaper}
+\band{4.5}{L5}{Control}{gTeal!10}
+\band{3.6}{L4}{Intelligence}{gAmber!14}
+\band{2.7}{L3}{Workflows}{gPaper}
+\band{1.8}{L2}{Engine}{gInk!10}
+\band{0.9}{L1}{Kernels}{gInk!16}
+\band{0.0}{L0}{Substrate}{gInk!22}
+\newcommand{\cb}[4]{\node[box,minimum height=0.5cm,minimum width=#3cm] at (#1,#2+0.39) {#4};}
+% L6
+\cb{4.6}{5.4}{2.9}{\crate{gmx-studio} (Tauri, React, Nivo, Mol*)}
+\cb{8.2}{5.4}{2.2}{\crate{gmx-tui} (Ratatui)}
+\cb{11.0}{5.4}{2.0}{\crate{gmx-cli}}
+\cb{13.4}{5.4}{1.9}{\crate{gmx-py}}
+\cb{15.9}{5.4}{2.4}{external MCP agents}
+% L5
+\cb{6.2}{4.5}{6.0}{\crate{gmx-control}: jobs, events, artefacts, provenance}
+\cb{13.3}{4.5}{6.4}{\crate{gmx-agent}: typed tools, policy, budget}
+% L4
+\cb{6.2}{3.6}{6.0}{\crate{gmx-smiley}: language and chemical-language models}
+\cb{13.3}{3.6}{6.4}{\crate{gmx-ml}: interatomic potentials, NNP/MM, ML-DD}
+% L3
+\cb{4.6}{2.7}{2.9}{\crate{gmx-prep}}
+\cb{8.9}{2.7}{3.6}{\crate{gmx-analysis}}
+\cb{14.2}{2.7}{4.6}{\crate{gmx-workflows} + domain packs}
+% L2
+\cb{4.4}{1.8}{2.5}{\crate{gmx-runtime}}
+\cb{7.2}{1.8}{2.5}{\crate{gmx-integrate}}
+\cb{10.0}{1.8}{2.5}{\crate{gmx-forces}}
+\cb{12.8}{1.8}{2.5}{\crate{gmx-domdec}}
+\cb{15.6}{1.8}{2.5}{\crate{gmx-comm}}
+% L1
+\cb{4.4}{0.9}{2.5}{\crate{gmx-nbnxm}}
+\cb{7.2}{0.9}{2.5}{\crate{gmx-pme}}
+\cb{10.0}{0.9}{2.5}{\crate{gmx-bonded}}
+\cb{12.8}{0.9}{2.5}{\crate{gmx-constraints}}
+\cb{15.6}{0.9}{2.5}{\crate{gmx-fft}}
+% L0
+\cb{3.6}{0.0}{1.9}{\crate{gmx-core}}
+\cb{5.75}{0.0}{2.1}{\crate{gmx-topology}}
+\cb{7.8}{0.0}{1.6}{\crate{gmx-io}}
+\cb{9.85}{0.0}{2.1}{\crate{gmx-simd}$^{\dagger}$}
+\cb{12.1}{0.0}{2.1}{\crate{gmx-accel}$^{\dagger}$}
+\cb{14.35}{0.0}{2.1}{\crate{gmx-kernel}$^{\dagger}$}
+\cb{16.3}{0.0}{1.5}{\crate{gmx-ffi}$^{\dagger}$}
+% side brace
+\draw[gRed,line width=0.6pt] (\W+0.18,0.0) -- (\W+0.3,0.0) -- (\W+0.3,2.58) -- (\W+0.18,2.58);
+\node[rotate=90,font=\tiny,text=gRed] at (\W+0.5,1.29) {numerical contract};
+\end{tikzpicture}
+\caption{Layered architecture of \grs{}. Dependencies point downwards only. Crates marked
+$\dagger$ (and \crate{gmx-comm}) are the only ones permitted to contain \texttt{unsafe}
+code. Layers L0--L2 carry the numerical contract with GROMACS and have no network or UI
+dependencies.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{What Is Ported and What Stays}
+
+Proposition~\ref{prop:ffi} permits a language boundary at whole-kernel granularity, which
+turns ``keep the best C/C++ components'' into a list (Table~\ref{tab:partition}). The
+criterion for staying foreign is that a component is vendor-supplied, maintained by
+another community, or tuned beyond what a first Rust version can match; the criterion
+for porting is that a component parses untrusted input, encodes concurrency, or is
+duplicated per GPU dialect.
+
+\begin{table}[t]
+\caption{Port/keep partition}
+\label{tab:partition}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}P{2.7cm}L@{}}
+\toprule
+\multicolumn{2}{@{}l}{\textbf{Rewritten in Rust}}\\
+\midrule
+File formats, parsers & Untrusted input; highest safety value\\
+Pair search, lists, kernels & One kernel source replaces four dialects\\
+PME, bonded, constraints & Pure computation with reference tests\\
+Integrators, coupling & Structure fixed by Prop.~\ref{prop:symplectic}\\
+Domain decomposition & Ownership model fits halo buffers\\
+Step orchestration & Task graph (Theorem~\ref{thm:taskgraph})\\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{Kept foreign, behind traits}}\\
+\midrule
+cuFFT, cuFFTMp, rocFFT, heFFTe, oneMKL & Vendor-tuned; no Rust equivalent\\
+FFTW, MKL (CPU FFT) & Optional; \crate{rustfft} is the default\\
+MPI implementations & Site-specific; never reimplemented\\
+PLUMED, Colvars & Community code with own input languages\\
+libtorch, ONNX Runtime & Model runtimes\\
+SIMD non-bonded kernels & \emph{Temporary}: C++ until Rust reaches $0.97\times$\\
+C++ GROMACS & Permanent test oracle; never shipped\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{The Step as a Task Graph}
+
+GROMACS orders the step by hand. \grs{} compiles one static graph per combination of
+step kind, search step and workload (Fig.~\ref{fig:step}). Each task declares the
+resources it borrows; Theorem~\ref{thm:taskgraph} then guarantees that any schedule the
+runtime chooses yields the same state up to the summation order fixed by
+Proposition~\ref{prop:repro}. The simulator is built from the element vocabulary of
+the upstream modular simulator (propagators, thermostats, barostats, trajectory
+elements, signallers), which becomes the only simulator; legacy-only modes such as test
+particle insertion are separate runners over the same elements.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3.2mm and 3mm, every node/.style={box,minimum height=4.6mm}]
+\node (search) [fill=gAmber!18,minimum width=2.4cm] {pair search\\[-1pt]{\tiny every \texttt{nstlist} steps}};
+\node (x) [right=of search,minimum width=2.1cm] {coordinates\\[-1pt]{\tiny halo, upload}};
+\node (nb) [below=5mm of search,xshift=-2mm,fill=gInk!12,minimum width=1.75cm] {non-bonded};
+\node (pme) [right=of nb,fill=gInk!12,minimum width=1.75cm] {PME\\[-1pt]{\tiny spread, FFT, gather}};
+\node (bond) [right=of pme,fill=gInk!12,minimum width=1.35cm] {bonded};
+\node (spec) [right=of bond,fill=gGreen!18,minimum width=1.5cm] {providers\\[-1pt]{\tiny pull, AWH, ML}};
+\node (red) [below=5mm of pme,xshift=10mm,minimum width=3.2cm] {force reduction, virial};
+\node (upd) [below=of red,minimum width=3.2cm] {update, constraints, coupling};
+\node (out) [below=of upd,minimum width=3.2cm,fill=gPaper] {energies, trajectory, checkpoint};
+\draw[flow] (search) -- (x);
+\draw[flow] (search.south) -- ++(0,-2mm) -| (nb.north);
+\foreach \n in {nb,pme,bond,spec} {\draw[flow] (x.south) -- ++(0,-2.2mm) -| (\n.north);}
+\foreach \n in {nb,pme,bond,spec} {\draw[flow] (\n.south) -- ++(0,-2.2mm) -| (red.north);}
+\draw[flow] (red) -- (upd);
+\draw[flow] (upd) -- (out);
+\draw[dflow] (upd.west) -- ++(-2.35,0) |- (search.west);
+\node[draw=none,fill=none,note,anchor=west] at ($(spec.south east)+(-0.75,-0.36)$) {each writes its own $\vect{f}_k$};
+\node[draw=none,fill=none,note,anchor=north west] at ($(upd.west)+(-2.3,-0.05)$) {next step};
+\end{tikzpicture}
+\caption{Task graph of one MD step. The four force tasks read the same coordinates and
+write disjoint buffers, so they do not conflict and may overlap on CPU threads and
+device streams; every conflicting pair is ordered by an edge.}
+\label{fig:step}
+\end{figure}
+
+\subsection{Data Model}
+
+State is plain data in aligned structure-of-arrays slabs with single-precision positions,
+velocities and forces; a \texttt{Precision} policy names the floating-point type of each
+role and has presets for mixed and double builds, replacing the global compile-time
+switch of GROMACS. Physical quantities are newtypes in debug builds. Forces enter through
+one trait, \texttt{ForceProvider}, whose \texttt{requirements()} method declares atoms,
+halo, cadence and device residence so that the planner can place the provider in the
+graph; pulling, AWH~\cite{lindahl2014awh}, electric fields, density fitting and learned
+potentials all implement it. Constraints follow LINCS and
+P-LINCS~\cite{hess1997lincs,hess2008plincs} and SETTLE~\cite{miyamoto1992settle};
+coupling follows the stochastic velocity- and cell-rescaling
+schemes~\cite{bussi2007vrescale,bernetti2020crescale}. Domain decomposition keeps the
+eighth-shell method that GROMACS documents~\cite{hess2008gromacs4,bowers2006desmond}.
+
+% ============================================================================
+\section{Hardware Acceleration}
+\label{sec:accel}
+
+The design goal names CPUs, GPUs, TPUs and ``XPUs''. A specification must say which
+workload runs on which device, because the device classes differ in kind: a GPU executes
+programs we write, whereas a tensor accelerator executes a fixed network graph. We define
+four capability classes.
+
+\begin{itemize}
+\item \textbf{K (kernel).} Programmable, with device-resident state and a vendor FFT:
+CPU SIMD, NVIDIA through CUDA, AMD through HIP.
+\item \textbf{P (portable kernel).} Programmable through Vulkan, Metal or WebGPU compute;
+no vendor FFT, so PME uses VkFFT or the host.
+\item \textbf{I (inference).} Executes neural-network graphs only: TPUs, NPUs and any
+ONNX Runtime execution provider.
+\item \textbf{H (host).} Orchestration, pair search and I/O; every CPU.
+\end{itemize}
+
+Fig.~\ref{fig:caps} maps tasks to classes. The honest reading of the goal is this: a TPU
+can serve \grs{} by evaluating a learned potential or a language model, and it cannot run
+a cluster pair kernel, because no public toolchain compiles one for it. ``XPU'' support
+means that the planner assigns every task to the best class present and degrades
+K~$\to$~P~$\to$~CPU without user action.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.22cm,y=0.42cm]
+\foreach \c/\t/\s in {1/CPU/SIMD, 2/GPU/CUDA{,} HIP, 3/GPU/Vulkan{,} Metal, 4/TPU{,} NPU/ONNX providers}
+  {\node[font=\scriptsize\bfseries,text=gInk,align=center] at (\c+1.45,1.35) {\t};
+   \node[font=\tiny,text=gGrey] at (\c+1.45,0.55) {\s};}
+\foreach \c/\k in {1/K, 2/K, 3/P, 4/I}
+  {\node[font=\tiny\bfseries,text=white,fill=gTeal,rounded corners=1pt,inner sep=1.3pt] at (\c+1.45,2.25) {class \k};}
+\def\full#1#2{\fill[gInk] (#1+1.45,-#2) circle (2.1pt);}
+\def\half#1#2{\draw[gInk,line width=0.4pt] (#1+1.45,-#2) circle (2.1pt);
+              \begin{scope}\clip (#1+1.45,-#2) circle (2.1pt); \fill[gInk] (#1+1.2,-#2-1) rectangle (#1+1.45,-#2+1);\end{scope}}
+\def\none#1#2{\draw[gGrey!70,line width=0.4pt] (#1+1.45,-#2) circle (2.1pt);}
+\foreach \r/\t in {1/Non-bonded kernel, 2/PME, 3/Bonded{,} update{,} constraints, 4/Pair search{,} decomposition,
+                   5/Learned potential, 6/Language model (Smiley Core)}
+  {\node[anchor=east,font=\scriptsize] at (1.95,-\r) {\t};
+   \draw[gGrey!30,line width=0.25pt] (2.0,-\r-0.5) -- (5.95,-\r-0.5);}
+\full11 \full21 \full31 \none41
+\full12 \full22 \half32 \none42
+\full13 \full23 \full33 \none43
+\full14 \half24 \none34 \none44
+\full15 \full25 \half35 \full45
+\full16 \none26 \none36 \none46
+\begin{scope}[shift={(0.2,-7.25)}]
+\full{-1.1}{0}\node[anchor=west,font=\tiny] at (0.5,0) {supported};
+\half{0.25}{0}\node[anchor=west,font=\tiny] at (1.85,0) {partial};
+\none{1.4}{0}\node[anchor=west,font=\tiny] at (3.0,0) {not available};
+\end{scope}
+\end{tikzpicture}
+\caption{Capability classes. Partial entries: PME on class~P lacks a vendor FFT; GPUs
+prune pair lists but do not build them; learned potentials on class~P depend on provider
+support. Smiley Core is CPU-only at the inspected commit.}
+\label{fig:caps}
+\end{figure}
+
+Kernels are written once in the restricted Rust subset accepted by CubeCL and lowered to
+PTX, HIP, SPIR-V, WGSL or Metal; host-side driver calls and cuFFT go through
+\crate{cudarc}. This removes the fourfold duplication found in the audit. Two escape
+hatches keep performance risk bounded: the CPU path calls the upstream SIMD kernels
+through FFI until the Rust kernels reach $0.97\times$, and a hand-written vendor kernel is
+admitted for any GPU kernel that is more than $5\%$ slower in Rust, under a tracking issue
+with an expiry date. Double precision is CPU-only in the first version.
+
+% ============================================================================
+\section{AI Integration}
+\label{sec:ai}
+
+\subsection{Two Model Planes}
+
+Reading the Smiley source settles a question the draft left implicit. Smiley Core is a
+Rust inference engine of roughly $30$~k lines with a single dependency; it memory-maps
+GGUF weights, runs decoder-only language-model architectures on CPU with AVX2 kernels,
+and serves an OpenAI-compatible HTTP interface on the loopback address. It is an engine
+for \emph{language} models. A message-passing interatomic potential is a different
+object: a graph network evaluated every step on device-resident coordinates, with
+forces obtained by differentiation. \grs{} therefore has two planes
+(Fig.~\ref{fig:ai}).
+
+\emph{Language plane} (\crate{gmx-smiley}). Smiley Core hosts (i) the general model that
+plans, diagnoses and explains on behalf of the user and (ii) chemical language models in
+the decoder-only family, converted to GGUF, for molecule generation and string-based
+property prompts. Encoder-only chemical
+models~\cite{chithrananda2020chemberta,ross2022molformer} are not servable by the engine
+as inspected; we list an embeddings endpoint and schema-constrained decoding as requested
+extensions and do not assume them. The engine is used as a local service by default and
+may be linked in process. Because inference shares host cores with the simulation, the
+planner reserves cores for it explicitly.
+
+\emph{Potential plane} (\crate{gmx-ml}). A potential implements a trait with a
+\texttt{ModelSpec} that declares elements, cut-off $r_m$, number of message-passing
+layers $T$, charge awareness, precision and licence. Backends are ONNX Runtime (default),
+libtorch for compatibility with the upstream NNPot dictionary interface, and a remote
+backend for class-I hardware. Three modes are specified: pure learned-potential MD,
+NNP/MM with link atoms as upstream, and $\Delta$-learning corrections.
+Proposition~\ref{prop:halo} fixes the decomposition halo at $Tr_m$ with reverse force
+communication. A model is a bundle identified by a BLAKE3 hash that is written into run
+provenance; an element or charge outside the declared domain is a typed error, never a
+silent fall-back.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+% clients
+\node[lay,fill=gPaper,minimum width=3.0cm,minimum height=4.3cm] (cl) at (1.5,2.15) {};
+\node[lab,anchor=north] at (cl.north) {Clients};
+\node[box,minimum width=2.5cm] (studio) at (1.5,3.35) {Studio (web, desktop)};
+\node[box,minimum width=2.5cm] (tui) at (1.5,2.65) {Terminal console};
+\node[box,minimum width=2.5cm] (cli) at (1.5,1.95) {CLI, Python};
+\node[box,minimum width=2.5cm] (ext) at (1.5,1.25) {External MCP agent};
+\node[note] at (1.5,0.45) {no client-only\\functionality};
+% control
+\node[lay,fill=gTeal!10,minimum width=5.0cm,minimum height=4.3cm] (ct) at (6.6,2.15) {};
+\node[lab,anchor=north] at (ct.north) {Control plane};
+\node[box,minimum width=4.4cm] (api) at (6.6,3.35) {HTTP, event stream, MCP endpoint};
+\node[box,minimum width=2.05cm,fill=gAmber!16] (schema) at (5.42,2.55) {schema\\validation};
+\node[box,minimum width=2.05cm,fill=gAmber!16] (policy) at (7.78,2.55) {policy, budget\\(Prop.~\ref{prop:budget})};
+\node[box,minimum width=4.4cm] (jobs) at (6.6,1.7) {job store, artefacts, provenance};
+\node[box,minimum width=4.4cm] (tools) at (6.6,1.0) {typed tools: prepare, plan, submit, fork};
+\node[note] at (6.6,0.4) {no free-form command execution};
+% language plane
+\node[lay,fill=gAmber!12,minimum width=6.0cm,minimum height=1.95cm] (lp) at (14.2,3.33) {};
+\node[lab,anchor=north west] at (lp.north west) {Language plane};
+\node[box,minimum width=2.3cm] (smiley) at (12.75,3.05) {Smiley Core\\{\tiny CPU, GGUF, chat API}};
+\node[box,minimum width=2.6cm] (lm) at (15.7,3.45) {general model};
+\node[box,minimum width=2.6cm] (clm) at (15.7,2.75) {chemical language model};
+% potential plane + engine
+\node[lay,fill=gInk!10,minimum width=6.0cm,minimum height=2.15cm] (pp) at (14.2,1.07) {};
+\node[lab,anchor=north west] at (pp.north west) {Potential plane and engine};
+\node[box,minimum width=2.3cm] (eng) at (12.75,0.75) {engine\\{\tiny task graph, kernels}};
+\node[box,minimum width=2.6cm] (ml) at (15.7,1.1) {\crate{gmx-ml}\\{\tiny ONNX, torch, remote}};
+\node[box,minimum width=2.6cm] (dev) at (15.7,0.35) {devices: classes K, P, I};
+% edges
+\draw[flow] (cl.east |- api.west) -- node[note,above] {requests} (api.west);
+\draw[flow] (api.east) -- ++(0.9,0) node[note,above right,xshift=-1mm] {prompt} -- (smiley.west |- api.east);
+\draw[flow,gRed] (smiley.west |- policy.east) -- (policy.east);
+\draw[gRed,line width=0.45pt] (smiley.south west) ++(0.3,0) -- ++(0,0) ;
+\draw[gRed,line width=0.45pt] ($(smiley.west)+(0,-0.3)$) -- (smiley.west |- policy.east);
+\node[note,text=gRed,anchor=south] at (10.4,2.55) {proposed tool call\\(untrusted)};
+\draw[flow] (schema) -- (policy);
+\draw[flow] (policy.south) -- (policy.south |- jobs.north);
+\draw[flow] (jobs) -- (tools);
+\draw[flow] (tools.east) -- ++(0.9,0) |- ($(eng.west)+(0,-0.12)$);
+\draw[dflow] ($(eng.west)+(0,0.12)$) -- ++(-1.0,0) |- (jobs.east);
+\node[note,anchor=south] at (10.4,1.7) {events: energies,\\timings, warnings};
+\draw[flow] (eng.east) -- ++(0.25,0) |- (ml.west);
+\draw[flow] (ml) -- (dev);
+\draw[flow] (smiley.east) -- ++(0.25,0) |- (lm.west);
+\draw[flow] (smiley.east) -- ++(0.25,0) |- (clm.west);
+\end{tikzpicture}
+\caption{AI integration. Language models propose; the control plane validates each
+proposal against a schema, a policy and a budget before a typed tool touches the engine.
+Learned potentials live inside the engine and never pass through the language plane.}
+\label{fig:ai}
+\end{figure*}
+
+\subsection{The Agent Interface}
+
+The agent surface is a closed set of typed tools exposed through the Model Context
+Protocol~\cite{mcp2024spec} and mirrored over HTTP: system preparation, topology
+validation, run planning with a cost estimate, submission, status, checkpoint, fork,
+parameter modification at a checkpoint, analysis, comparison against a reference, model
+registration and workflow start. Four properties are normative.
+
+\begin{itemize}
+\item \textbf{Typed.} Inputs and outputs are Rust types with generated JSON Schema; the
+run-parameter file converts to and from a typed configuration with errors an automated
+caller can act on.
+\item \textbf{Untrusted proposer.} Text produced by a model is input like any other file:
+validated, policy-checked, then admitted against the budget of
+Proposition~\ref{prop:budget}.
+\item \textbf{Closed.} No tool runs free-form commands or code.
+\item \textbf{Accountable.} Runs are content-addressed; each output carries provenance
+(inputs, hashes, versions, hardware, seeds) and a declared determinism class: bitwise,
+statistical or none.
+\end{itemize}
+
+This differs from agent systems that drive an MD engine through generated scripts and
+shell access~\cite{campbell2025mdcrow,bran2024chemcrow}: the interface is part of the
+engine's contract, and the bound on what an agent can consume is an invariant, not a
+prompt instruction.
+
+% ============================================================================
+\section{Control Plane, Front Ends and Visualization}
+\label{sec:control}
+
+One daemon, \crate{gmx-control}, owns jobs, events, artefacts and budgets and exposes
+them over HTTP with a server-sent event stream. Every client is a consumer of that
+interface, and the specification forbids functionality that exists in one client only.
+
+\emph{Studio.} A React application rendered in a Tauri~2 shell on the desktop and served
+unchanged to browsers. Charts use Nivo: line and stream charts for energies, temperature,
+pressure and per-task step time; heat maps for scaling sweeps, free-energy overlap
+matrices and the validation history; bullet and bump charts for budgets and tool-call
+timelines. The desktop build adds file dialogs, a supervisor for the local daemon and
+notifications, and nothing else.
+
+\emph{Terminal console.} A Ratatui application for login nodes and SSH sessions: job
+table, sparklines, device gauges, log tail, checkpoint and cancel actions, fed by the same
+event stream.
+
+\emph{Visualization.} We select Mol*~\cite{sehnal2021molstar} for the web and desktop
+webview. It is the viewer of the RCSB PDB, PDBe and the AlphaFold database, is MIT
+licensed, and its source tree contains readers for GRO, TOP, XTC, TRR, DCD, PSF and PRMTOP
+files. It is embedded directly as a plugin, without a wrapper package, and fed by a
+trajectory provider that requests frames from the daemon, following the remote-trajectory
+pattern established by MDsrv~\cite{tiemann2017mdsrv}. NGL~\cite{rose2018ngl} and
+3Dmol.js~\cite{rego20153dmol} were evaluated and not selected; the latter has no XTC
+parser. For a native path we defer a \crate{wgpu} renderer to the last phase and take
+Molchanica, a Rust viewer that plays XTC and TRR, as the reference design. Existing tools
+such as VMD~\cite{humphrey1996vmd} keep working because file compatibility is a contract.
+The interactive frame rate on a $10^5$-atom trajectory is a quantity to be measured.
+
+% ============================================================================
+\section{Domain Packs: Healthcare and Cosmetics}
+\label{sec:domains}
+
+A domain pack is a set of declarative workflows, parameter templates, analysis recipes
+and reference observables; it contains no engine code. Table~\ref{tab:domains} lists the
+eight workflows of the first two packs with the observable that decides whether a run
+is accepted.
+
+In healthcare the anchor is alchemical free energy. Relative binding free energies are
+predictive at scale~\cite{wang2015fep,gapsys2020largescale}, have community best
+practices~\cite{mey2020bestpractices}, and GROMACS has been run for them across global
+cloud capacity~\cite{kutzner2022cloud}; membrane permeation has an established
+simulation methodology~\cite{venable2019permeability}.
+
+In cosmetics the anchor is the skin barrier. Atomistic models of the stratum corneum
+lipid matrix~\cite{wang2018scmodels,shamaprasad2022skinreview} support permeability
+prediction from the potential of mean force along the bilayer
+normal~\cite{gupta2016skinpermeation,lundborg2018permeability}, including with AWH
+sampling in GROMACS~\cite{lundborg2022skinawh} and for permeation
+enhancers~\cite{wennberg2023enhancers}. Formulation questions map to surfactant
+self-assembly, for instance sodium lauryl ether sulfate micelles and their interaction
+with lipid bilayers~\cite{song2020sles,wand2020wormlike}, usually at coarse-grained
+resolution~\cite{souza2021martini3}; hair and skin actives map to peptide--keratin
+affinity~\cite{antunes2015keratin}, polymer behaviour on hair-like
+surfaces~\cite{coscia2023shearing} and hyaluronic-acid hydration~\cite{vasudevan2025hyaluronic}.
+The literature on hair keratin simulation is thin, and pack~B4 is accordingly scoped as
+exploratory.
+
+\begin{table*}[t]
+\caption{Domain workflows and their acceptance observables}
+\label{tab:domains}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{@{}clP{5.1cm}LP{3.6cm}@{}}
+\toprule
+ID & Domain & Workflow & Method in \grs{} & Acceptance observable\\
+\midrule
+H1 & Healthcare & Protein--ligand relative binding free energy & Hybrid topology, $\lambda$ windows, soft-core, MBAR & $\Delta\Delta G$ per edge\\
+H2 & & Membrane protein in a lipid bilayer & Semi-isotropic NPT, PME & Area per lipid, thickness, order parameters\\
+H3 & & Hydration free energy of drug-like molecules & Thermodynamic integration and MBAR & $\Delta G_{\mathrm{hyd}}$\\
+H4 & & Ligand refinement with a learned potential & NNP/MM with link atoms & Ligand torsion distribution, energy drift\\
+\midrule
+B1 & Cosmetics & Skin-barrier permeation of an active & Stratum corneum bilayer; umbrella sampling or AWH along the normal & PMF; permeability (solubility--diffusion model)\\
+B2 & & Surfactant self-assembly & Martini~3 or atomistic micellisation & Aggregation number, micelle shape\\
+B3 & & Emulsion interface with emulsifier & Oil--water slab & Interfacial tension from the pressure tensor\\
+B4 & & Hair and skin biopolymers with an active & Keratin or hyaluronic-acid oligomer; pulling or alchemical & Binding free energy, hydration, radius of gyration\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+% ============================================================================
+\section{Validation Methodology}
+\label{sec:validation}
+
+The port is oracle-driven: the pinned C++ GROMACS build decides whether Rust code is
+right. Each port unit of at most about two thousand upstream lines passes through
+extraction, a one-page behavioural contract, translation, three kinds of test and a
+benchmark before independent review. The tests are (i) upstream reference data converted
+from XML, (ii) differential tests that call the C++ implementation through FFI on
+randomised inputs, and (iii) property tests for the invariants of
+Section~\ref{sec:math} together with Newton's third law and translation, rotation and
+periodic-image invariance. Differential testing through FFI is also the verification
+strategy of recent translation systems~\cite{zhou2025sactor,yang2025vert}.
+
+Comparisons fall into six tolerance classes (Fig.~\ref{fig:tol},
+Table~\ref{tab:tol}). The classes follow from the mathematics: Proposition~\ref{prop:rng}
+and the file formats admit bitwise checks; Corollary~\ref{cor:listindep} and
+Proposition~\ref{prop:sum} bound single-step differences;
+Proposition~\ref{prop:gronwall} limits trajectory comparison to a calibrated horizon;
+Proposition~\ref{prop:bonferroni} dictates how observables are judged. No tolerance is set
+tighter than the variation of the oracle against itself, which Phase~3 measures.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.92cm,y=0.62cm]
+\foreach \i/\w/\c/\t/\s in {
+ 0/8.4/gInk!26/T0 bitwise/files{,} RNG streams{,} grids,
+ 1/7.2/gInk!19/T1--T2 single step/forces{,} energies{,} virial,
+ 2/6.0/gTeal!22/T3 short trajectory/inside divergence envelope,
+ 3/4.8/gAmber!26/T4 equivalence tests/observables{,} $\ge5$ seeds,
+ 4/3.6/gGreen!26/C8 physical validation/27 upstream systems}
+ {\fill[\c] (-\w/2,\i) rectangle (\w/2,\i+0.86);
+  \draw[gInk,line width=0.3pt] (-\w/2,\i) rectangle (\w/2,\i+0.86);
+  \node[font=\scriptsize\bfseries,text=gInk] at (0,\i+0.58) {\t};
+  \node[font=\tiny,text=gInk] at (0,\i+0.22) {\s};}
+\draw[flow] (-4.45,0.1) -- node[note,rotate=90,above] {longer runs, weaker claim} (-4.45,4.8);
+\end{tikzpicture}
+\caption{Validation ladder. Lower rungs are exact and cheap and run on every commit;
+upper rungs are statistical and run nightly or per release.}
+\label{fig:tol}
+\end{figure}
+
+\begin{table}[t]
+\caption{Tolerance classes (starting values, recalibrated in Phase~3)}
+\label{tab:tol}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}lP{2.7cm}L@{}}
+\toprule
+Class & Quantity & Criterion\\
+\midrule
+T0 & File payloads, integer topology, RNG streams, grid sizes & Bitwise equal\\
+T1 & Per-atom forces, one step & Relative RMS $\le10^{-5}$ vs.\ C++ mixed precision\\
+T2 & Energy terms, virial, pressure & Relative $\le10^{-6}$; $\le10^{-4}$ for PME mesh\\
+T3 & Short deterministic trajectory & Inside C++ self-divergence envelope\\
+T4 & Statistical observables & Two one-sided tests, level $0.05/m$\\
+T5 & NVE energy drift & $\le$ C++ drift $+10\%$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Performance is measured on the public benchmark systems used for GROMACS hardware
+studies~\cite{kutzner2019morebang}: a membrane protein of about $82$~k atoms, a ribosome
+of about $2$~M and a peptide system of about $12$~M, plus kernel microbenchmarks. The
+first measurement is taken on GROMACS alone: its cycle accounting yields the parity share
+$p$ of Proposition~\ref{prop:amdahl}, which decides whether any target above parity is
+meaningful. Agent behaviour has its own tests: zero-shot set-up from tool schemas,
+recovery from injected failures, refusal of over-budget, path-escaping and
+prompt-injected requests, and reproduction of a run from its provenance record.
+
+% ============================================================================
+\section{Risks and Limitations}
+\label{sec:risks}
+
+\emph{Immature GPU toolchain.} CubeCL is pre-1.0 and its kernel language is restricted.
+The device trait, the vendor-kernel hatch and the CPU reference path contain the risk;
+the choice is re-benchmarked when the GPU phase starts.
+
+\emph{Numerical drift from assisted translation.} Large language models produce plausible
+code that can be subtly wrong. Mandatory differential tests, the design rules of
+Section~\ref{sec:math} and the physical-validation suite are the defence, with human
+sign-off on physics and on every \texttt{unsafe} block.
+
+\emph{Effort.} The baseline is $757$~k lines without tests. The roadmap defers the
+analysis tools and selection language, which interoperate through files in the meantime.
+A complete TPR reader and writer is new work.
+
+\emph{What this report does not establish.} It contains no \grs{} measurement. The share
+$p$, the Lyapunov-type constant $\Lambda$, tolerance margins, FFI call cost, viewer frame
+rate, the exportability of specific potentials to ONNX and the availability of class-I
+providers on given hardware are all open, and the roadmap schedules their measurement
+before the decisions that depend on them. Propositions~\ref{prop:pairlist}--\ref{prop:budget}
+hold under their stated assumptions; in particular Proposition~\ref{prop:symplectic}
+concerns exact arithmetic and Proposition~\ref{prop:pairlist} a displacement bound that
+GROMACS satisfies only probabilistically.
+
+\emph{Licensing.} \grs{} is a derivative of LGPL-2.1 code and keeps that licence for
+ported files. Model weights and some force fields carry their own terms; packs ship fetch
+recipes where redistribution is not allowed.
+
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+We have specified a Rust port of GROMACS in which the architecture follows from an audit
+of the source and from proofs, and in which every unproved quantity is named and
+scheduled for measurement. The proofs did real work: they relaxed one requirement
+(pair-list equality), tightened three (both Threefry variants, accumulator precision,
+halo width), and replaced two that were wrong (the throughput target and the statistical
+test). The resulting system keeps vendor libraries and community plug-ins foreign at
+whole-kernel granularity, writes each GPU kernel once, schedules the step as a graph
+whose race freedom the compiler checks, serves language models locally through Smiley
+Core while evaluating learned potentials inside the engine, and exposes one control
+interface to web, desktop, terminal and agent clients. Phases~0 and~1 are complete: the
+oracle harness exists and both Threefry streams and the periodic-boundary code agree
+with it bit for bit (Appendix~\ref{app:roadmap}). The next step is Phase~2, files and
+topology; $p$ is measured in Phase~4.
