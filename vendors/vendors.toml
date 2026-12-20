@@ -1,0 +1,131 @@
+# Pinned reference sources. Fetch with `cargo xtask vendors fetch [name ...]` (default: gromacs).
+# Roles and licences: see README.md. Nothing here is built into gromacs-rs by default.
+
+[[vendor]]
+name = "RustFFT"
+url = "https://github.com/ejmahler/RustFFT.git"
+commit = "02ef21d4cd6333e77b4e17957ac1695ffa80d119"
+
+[[vendor]]
+name = "chemfiles.rs"
+url = "https://github.com/chemfiles/chemfiles.rs.git"
+commit = "11854748c3a30a178c2eee58dc418df2994f4c85"
+
+[[vendor]]
+name = "cubecl"
+url = "https://github.com/tracel-ai/cubecl.git"
+commit = "dc5195f5714d1d3a408cb8fe42f6e8f187a007a1"
+
+[[vendor]]
+name = "cuda-rust"
+url = "https://github.com/NVIDIA/cuda-rust.git"
+commit = "42786cc8aaf83bbaa2dafc9eedb1a82eb366f88e"
+
+[[vendor]]
+name = "cudarc"
+url = "https://github.com/coreylowman/cudarc.git"
+commit = "ec1cac71dab29498240704a9e4a264fbbec19495"
+
+[[vendor]]
+name = "dynamics"
+url = "https://github.com/David-OConnor/dynamics.git"
+commit = "254e5081edc3a55ce3d53a341e5c0cb4a3d1af89"
+
+[[vendor]]
+name = "faer-rs"
+url = "https://github.com/sarah-quinones/faer-rs.git"
+commit = "0ecd846dc223752fd41e3ea95253b52532156c01"
+
+[[vendor]]
+name = "groan_rs"
+url = "https://github.com/Ladme/groan_rs.git"
+commit = "41715c41d72b1dbe76997b232af02c8045890f85"
+
+[[vendor]]
+name = "gromacs"
+url = "https://gitlab.com/gromacs/gromacs.git"
+commit = "ee69e67062ba1b032ab17983e38c2e8109bd6d77"
+branch = "release-2027"
+required = true
+
+[[vendor]]
+name = "minitpr"
+url = "https://github.com/Ladme/minitpr.git"
+commit = "bd030c78dc61245cbaa20ebc4b4383b09606be66"
+
+[[vendor]]
+name = "molar"
+url = "https://github.com/yesint/molar.git"
+commit = "6b95e2bbe3d3e9494fc5931159b26f416222e2b7"
+
+[[vendor]]
+name = "molchanica"
+url = "https://github.com/David-OConnor/molchanica.git"
+commit = "555f61ec05c09cf439c0af4bca8f526f85ad3e59"
+
+[[vendor]]
+name = "molly"
+url = "https://github.com/ma3ke/molly.git"
+commit = "da06147efe4a4c7f30df2fba9c979431b093f9f7"
+
+[[vendor]]
+name = "molstar"
+url = "https://github.com/molstar/molstar.git"
+commit = "1e6fa68aaaf1c21d86a60fe18ef029024cadf560"
+
+[[vendor]]
+name = "nivo"
+url = "https://github.com/plouc/nivo.git"
+commit = "0dae2c32052a573f9f1d66ec1b453b572119b265"
+
+[[vendor]]
+name = "ort"
+url = "https://github.com/pykeio/ort.git"
+commit = "bcf76e3867ad665d165b0abe93f80d88fb30d28e"
+
+[[vendor]]
+name = "pulp"
+url = "https://github.com/sarah-quinones/pulp.git"
+commit = "601de0c071ba32df3fd7ff33fc4218c9bd712aba"
+
+[[vendor]]
+name = "ratatui"
+url = "https://github.com/ratatui/ratatui.git"
+commit = "87dd4e3b853bd2edc622112243c00deae1f47590"
+
+[[vendor]]
+name = "rayon"
+url = "https://github.com/rayon-rs/rayon.git"
+commit = "599425d4a4c64714632817f48496dbc53f656a90"
+
+[[vendor]]
+name = "rsmpi"
+url = "https://github.com/rsmpi/rsmpi.git"
+commit = "0c71d34992929239f9ac90343e55ed4a84a69610"
+
+[[vendor]]
+name = "rust-sdk"
+url = "https://github.com/modelcontextprotocol/rust-sdk.git"
+commit = "eff3ff9ac8a94f40bf803140ba2fe25e0912fb46"
+
+[[vendor]]
+name = "smiley"
+url = "git@gitlab.com:risman.adnan/smiley.git"
+commit = "60cb890e35b3776c3b10eec2473d64d473e208a8"
+private = true
+
+[[vendor]]
+name = "tauri"
+url = "https://github.com/tauri-apps/tauri.git"
+commit = "edad2989b721ac75f11c73a6a5447f5299915899"
+
+[[vendor]]
+name = "tng-rs"
+url = "https://github.com/chem-william/tng-rs.git"
+commit = "3867948afb9d1effdb4739ca8bb3412ae12312a6"
+
+[[vendor]]
+name = "wgpu"
+url = "https://github.com/gfx-rs/wgpu.git"
+commit = "cf742e1dc3c66830644fee5e7ce2b97712ecc64a"
+

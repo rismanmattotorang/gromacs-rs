@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Fast gate: no C++ needed. Differential tests are skipped (the oracle is absent).
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: check-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Foundation gate without oracle
+        run: cargo xtask validate F0 --no-oracle
+
+  # Full gate: build the pinned C++ GROMACS (cached) and run the differential tests.
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show
+      - name: Build tools
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            vendors/gromacs
+          key: oracle-${{ runner.os }}-${{ hashFiles('vendors/vendors.toml', 'xtask/src/oracle.rs', 'rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Fetch pinned GROMACS
+        run: cargo xtask vendors fetch
+      - name: Build oracle
+        run: cargo xtask oracle build
+      - name: Foundation gate with oracle (T0 differential tests)
+        run: cargo xtask validate F0

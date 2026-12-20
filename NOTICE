@@ -1,0 +1,15 @@
+gromacs-rs
+Copyright 2026 Gaussian R&D Team and contributors.
+
+gromacs-rs is a Rust port of GROMACS (https://www.gromacs.org). Files translated from
+GROMACS keep the upstream copyright header and are listed in PORTING.toml with the
+upstream file and commit they derive from. GROMACS is copyright The GROMACS Authors and
+the GROMACS development teams, and is distributed under the GNU Lesser General Public
+License, version 2.1 or later; so is gromacs-rs (see LICENSE).
+
+tests/refdata/ holds reference data files copied unchanged from the GROMACS test suite
+(LGPL-2.1-or-later).
+
+gromacs-rs is not affiliated with or endorsed by the GROMACS project. "GROMACS" is a
+name of that project; results produced with gromacs-rs must not be reported as GROMACS
+results.

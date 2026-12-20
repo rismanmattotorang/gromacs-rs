@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! Build of the pinned C++ GROMACS used as the differential-test oracle (ADR 0004).
+
+use crate::util::{Ctx, Res, capture, run};
+use crate::vendors;
+
+/// CMake options of the strict oracle. Floating-point contraction is off so that scalar
+/// C++ arithmetic is IEEE-strict and comparable bit for bit with Rust, which never
+/// contracts. Everything optional is off: the oracle is a library of reference
+/// functions, not a production engine.
+const CMAKE_OPTIONS: [&str; 18] = [
+    "-GNinja",
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DGMX_GPU=OFF",
+    "-DGMX_MPI=OFF",
+    "-DGMX_THREAD_MPI=ON",
+    "-DGMX_OPENMP=OFF",
+    "-DGMX_FFT_LIBRARY=fftpack",
+    "-DBUILD_TESTING=OFF",
+    "-DGMX_HWLOC=OFF",
+    "-DGMX_USE_COLVARS=NONE",
+    "-DGMX_USE_PLUMED=OFF",
+    "-DGMXAPI=OFF",
+    "-DGMX_PYTHON_PACKAGE=OFF",
+    "-DGMX_INSTALL_NBLIB_API=OFF",
+    "-DBUILD_SHARED_LIBS=ON",
+    "-DGMX_DOUBLE=OFF",
+    "-DCMAKE_CXX_FLAGS=-ffp-contract=off",
+    "-DCMAKE_C_FLAGS=-ffp-contract=off",
+];
+
+fn source_commit(ctx: &Ctx) -> Option<String> {
+    capture(&ctx.oracle_src(), "git", &["rev-parse", "HEAD"]).ok().map(|s| s.trim().to_owned())
+}
+
+/// Configure and build `libgromacs` and the `gmx` binary from the pinned source.
+pub(crate) fn build(ctx: &Ctx) -> Res {
+    let src = ctx.oracle_src();
+    if !src.join("CMakeLists.txt").exists() {
+        return Err(format!("{} not found: run `cargo xtask vendors fetch` first", src.display()));
+    }
+    let pinned = vendors::gromacs_commit(ctx)?;
+    match source_commit(ctx) {
+        Some(head) if head == pinned => {}
+        Some(head) => {
+            return Err(format!("oracle source is at {head}, but vendors.toml pins {pinned}"));
+        }
+        None => println!("warning: cannot read the commit of {}; assuming {pinned}", src.display()),
+    }
+    let build = ctx.oracle_build();
+    std::fs::create_dir_all(&build).map_err(|e| format!("{}: {e}", build.display()))?;
+    let src_arg = src.to_string_lossy();
+    let mut args: Vec<&str> = vec!["-S", &src_arg, "-B", "."];
+    args.extend(CMAKE_OPTIONS);
+    run(&build, "cmake", &args, &[])?;
+    run(&build, "ninja", &["libgromacs", "gmx"], &[])?;
+    status(ctx).map(|_| ())
+}
+
+/// Print the oracle state; `Ok(true)` if the library is built from the pinned commit.
+pub(crate) fn status(ctx: &Ctx) -> Res<bool> {
+    let build = ctx.oracle_build();
+    let lib = ["lib/libgromacs.dylib", "lib/libgromacs.so"]
+        .iter()
+        .map(|l| build.join(l))
+        .find(|p| p.exists());
+    let pinned = vendors::gromacs_commit(ctx)?;
+    let head = source_commit(ctx);
+    println!("oracle source : {}", ctx.oracle_src().display());
+    println!("pinned commit : {pinned}");
+    println!("source commit : {}", head.as_deref().unwrap_or("(absent)"));
+    println!(
+        "library       : {}",
+        lib.as_ref().map_or_else(|| "(not built)".to_owned(), |p| p.display().to_string())
+    );
+    let strict = std::fs::read_to_string(build.join("CMakeCache.txt")).is_ok_and(|c| {
+        c.lines().any(|l| l.starts_with("CMAKE_CXX_FLAGS:") && l.contains("-ffp-contract=off"))
+    });
+    println!("strict FP     : {}", if strict { "yes (-ffp-contract=off)" } else { "NO" });
+    Ok(lib.is_some() && strict && head.as_deref() == Some(pinned.as_str()))
+}

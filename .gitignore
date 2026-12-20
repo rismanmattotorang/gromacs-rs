@@ -1,0 +1,20 @@
+/target/
+**/target/
+# Reference sources are fetched, not committed: `cargo xtask vendors fetch`
+/vendors/*
+!/vendors/README.md
+!/vendors/vendors.toml
+# Third-party porting tools are cloned, not committed
+/tools/rust-anything/
+/tools/.install/
+# Local binaries and OS noise
+/tectonic
+.DS_Store
+# LaTeX build products
+/paper/*.aux
+/paper/*.log
+/paper/*.out
+/paper/*.bbl
+/paper/*.blg
+# Local Claude settings
+.claude/settings.local.json
