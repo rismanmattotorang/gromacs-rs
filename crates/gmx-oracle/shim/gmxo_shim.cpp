@@ -37,6 +37,9 @@
 #include "gromacs/mdlib/constr.h"
 #include "gromacs/mdlib/gmx_omp_nthreads.h"
 #include "gromacs/mdlib/settle.h"
+#include "gromacs/mdlib/shake.h"
+#include "gromacs/gmxlib/nrnb.h"
+#include "gromacs/topology/idef.h"
 #include "gromacs/mdlib/update.h"
 #include "gromacs/mdtypes/group.h"
 #include "gromacs/mdtypes/inputrec.h"
@@ -1809,6 +1812,82 @@ int gmxo_update_md(int natoms, float dt, int64_t step, int etc, int epc, int nst
         std::memcpy(v, state.v.data(), 3 * sizeof(float) * natoms);
         std::memcpy(xprime, update.xp()->data(), 3 * sizeof(float) * natoms);
         return 0;
+    }
+    catch (const std::exception&)
+    {
+        return -1;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+} // extern "C"
+
+// ---------------------------------------------------------------------------------
+// SHAKE
+// ---------------------------------------------------------------------------------
+
+extern "C" {
+
+/*! constrain_shake. iatoms: ncon entries `type, i, j`; dA, dB: ntypes constraint lengths;
+ *  sblock: nblocks + 1 boundaries in constraints. sor3: omega, delta, gamma (in and out).
+ *  econq: 0 positions, 1 velocities. v may be null. lagr receives ncon multipliers.
+ *  Returns 1 when constrained, 0 when SHAKE failed, negative on an exception.
+ */
+int gmxo_shake(int ncon, const int* iatoms, int ntypes, const float* dA, const float* dB, int nblocks, const int* sblock, int natoms, const float* invmass, float shakeTol, int fep, double deltaT, int sor, float* sor3, int pbcType, const float* box9, const float* x, float* prime, float lambda, float* dvdl, float invdt, float* v, int calcVir, float* vir9, int econq, float* lagr)
+{
+    try
+    {
+        gmx_ffparams_t ffparams;
+        ffparams.iparams.resize(ntypes);
+        ffparams.functype.resize(ntypes, InteractionFunction::Constraints);
+        for (int i = 0; i < ntypes; i++)
+        {
+            ffparams.iparams[i].constr.dA = dA[i];
+            ffparams.iparams[i].constr.dB = dB[i];
+        }
+        InteractionDefinitions idef(ffparams);
+        idef.il[InteractionFunction::Constraints].iatoms.assign(iatoms, iatoms + 3 * ncon);
+
+        gmx::shakedata shaked;
+        shaked.omega = sor3[0];
+        shaked.delta = sor3[1];
+        shaked.gamma = sor3[2];
+        shaked.sblock.clear();
+        for (int i = 0; i <= nblocks; i++)
+        {
+            shaked.sblock.push_back(3 * sblock[i]);
+        }
+        shaked.scaled_lagrange_multiplier.assign(ncon, 0);
+
+        t_inputrec ir;
+        ir.shake_tol = shakeTol;
+        ir.efep      = fep ? FreeEnergyPerturbationType::Yes : FreeEnergyPerturbationType::No;
+        ir.delta_t   = deltaT;
+        ir.bShakeSOR = sor != 0;
+
+        t_pbc pbc;
+        if (pbcType >= 0)
+        {
+            set_pbc(&pbc, static_cast<PbcType>(pbcType), asMatrix(box9));
+        }
+        t_nrnb nrnb;
+        tensor vir;
+        std::memcpy(vir, vir9, sizeof(vir));
+        const auto xr     = gmx::constArrayRefFromArray(reinterpret_cast<const gmx::RVec*>(x), natoms);
+        const auto primer = gmx::arrayRefFromArray(reinterpret_cast<gmx::RVec*>(prime), natoms);
+        const auto vr = v ? gmx::arrayRefFromArray(reinterpret_cast<gmx::RVec*>(v), natoms) : gmx::ArrayRef<gmx::RVec>();
+        const bool ok = gmx::constrain_shake(nullptr, &shaked, gmx::constArrayRefFromArray(invmass, natoms), idef, ir, xr, primer, primer,
+                                             pbcType >= 0 ? &pbc : nullptr, &nrnb, lambda, dvdl, invdt, vr, calcVir != 0, vir, false,
+                                             econq == 0 ? gmx::ConstraintVariable::Positions : gmx::ConstraintVariable::Velocities);
+        std::memcpy(vir9, vir, sizeof(vir));
+        std::memcpy(lagr, shaked.scaled_lagrange_multiplier.data(), sizeof(float) * ncon);
+        sor3[0] = shaked.omega;
+        sor3[1] = shaked.delta;
+        sor3[2] = shaked.gamma;
+        return ok ? 1 : 0;
     }
     catch (const std::exception&)
     {

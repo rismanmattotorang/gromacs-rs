@@ -407,4 +407,33 @@ unsafe extern "C" {
         xprime: *mut f32,
     ) -> c_int;
     pub(crate) fn gmxo_simd_update_kind() -> c_int;
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gmxo_shake(
+        ncon: c_int,
+        iatoms: *const c_int,
+        ntypes: c_int,
+        d_a: *const f32,
+        d_b: *const f32,
+        nblocks: c_int,
+        sblock: *const c_int,
+        natoms: c_int,
+        invmass: *const f32,
+        shake_tol: f32,
+        fep: c_int,
+        delta_t: f64,
+        sor: c_int,
+        sor3: *mut f32,
+        pbc_type: c_int,
+        box9: *const f32,
+        x: *const f32,
+        prime: *mut f32,
+        lambda: f32,
+        dvdl: *mut f32,
+        invdt: f32,
+        v: *mut f32,
+        calc_vir: c_int,
+        vir9: *mut f32,
+        econq: c_int,
+        lagr: *mut f32,
+    ) -> c_int;
 }

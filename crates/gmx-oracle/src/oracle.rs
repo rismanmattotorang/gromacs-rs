@@ -1981,3 +1981,148 @@ pub fn simd_update_kind() -> i32 {
     // SAFETY: no arguments, returns a compile-time constant of the shim.
     unsafe { ffi::gmxo_simd_update_kind() }
 }
+
+/// Input of [`shake`].
+#[derive(Debug, Clone)]
+pub struct ShakeIn<'a> {
+    /// Constraints `type, i, j`.
+    pub iatoms: &'a [i32],
+    /// Constraint lengths `(dA, dB)` per type.
+    pub lengths: &'a [(f32, f32)],
+    /// Block boundaries in constraints, from 0 to the number of constraints.
+    pub sblock: &'a [i32],
+    /// Inverse masses.
+    pub invmass: &'a [f32],
+    /// `shake_tol`.
+    pub shake_tol: f32,
+    /// Free-energy perturbation on.
+    pub fep: bool,
+    /// `delta_t`.
+    pub delta_t: f64,
+    /// `bShakeSOR`.
+    pub sor: bool,
+    /// ω, δ, γ of the over-relaxation.
+    pub sor_state: [f32; 3],
+    /// Periodic boundary conditions, or none.
+    pub pbc: Option<(PbcType, &'a Matrix3)>,
+    /// λ.
+    pub lambda: f32,
+    /// dH/dλ before the call.
+    pub dvdl: f32,
+    /// 1/Δt.
+    pub invdt: f32,
+    /// Constrain velocities (RATTLE) instead of positions.
+    pub velocities: bool,
+}
+
+/// What `constrain_shake` produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShakeOut {
+    /// Whether SHAKE succeeded.
+    pub ok: bool,
+    /// The constrained array.
+    pub prime: Vec<RVec>,
+    /// Corrected velocities, when given.
+    pub v: Option<Vec<RVec>>,
+    /// The virial tensor after the call.
+    pub vir: Matrix3,
+    /// dH/dλ after the call.
+    pub dvdl: f32,
+    /// ω, δ, γ after the call.
+    pub sor_state: [f32; 3],
+    /// Lagrange multipliers.
+    pub lagr: Vec<f32>,
+}
+
+/// `constrain_shake` of the reference.
+///
+/// # Errors
+/// [`GmxError::Api`] for lists, blocks or arrays that do not fit together.
+pub fn shake(
+    p: &ShakeIn<'_>,
+    x: &[RVec],
+    prime: &[RVec],
+    v: Option<&[RVec]>,
+    vir: Option<Matrix3>,
+) -> GmxResult<ShakeOut> {
+    let _serial = serial();
+    let api = |m: &str| GmxError::Api(m.to_owned());
+    let n = x.len();
+    let ncon = p.iatoms.len() / 3;
+    if prime.len() != n
+        || p.invmass.len() != n
+        || v.is_some_and(|v| v.len() != n)
+        || !p.iatoms.len().is_multiple_of(3)
+    {
+        return Err(api("inconsistent array lengths"));
+    }
+    if p.iatoms.chunks_exact(3).any(|e| {
+        e[0] < 0
+            || e[0] as usize >= p.lengths.len()
+            || e[1..].iter().any(|&a| a < 0 || a as usize >= n)
+    }) {
+        return Err(api("constraint type or atom out of range"));
+    }
+    if p.sblock.len() < 2
+        || p.sblock[0] != 0
+        || p.sblock.windows(2).any(|w| w[0] > w[1])
+        || p.sblock.last().is_some_and(|&l| l as usize != ncon)
+    {
+        return Err(api("bad block boundaries"));
+    }
+    let (pbc_type, b) = match p.pbc {
+        Some((t, b)) => {
+            set_pbc(t, None, false, b)?;
+            (t as c_int, *b)
+        }
+        None => (-1, [[0.0; 3]; 3]),
+    };
+    let c = |v: usize| c_int::try_from(v).map_err(|_| api("too many entries"));
+    let d_a: Vec<f32> = p.lengths.iter().map(|l| l.0).collect();
+    let d_b: Vec<f32> = p.lengths.iter().map(|l| l.1).collect();
+    let mut out_prime = prime.to_vec();
+    let mut vv = v.map(<[RVec]>::to_vec);
+    let mut tensor = vir.unwrap_or([[0.0; 3]; 3]);
+    let mut sor_state = p.sor_state;
+    let mut dvdl = p.dvdl;
+    let mut lagr = vec![0.0f32; ncon];
+    // SAFETY: per-atom arrays hold `n` entries, the list whole entries with types below
+    // `lengths.len()` and atoms below `n`, the block boundaries are non-decreasing from
+    // 0 to `ncon` (all checked above); `lagr` holds `ncon` floats, `sor_state` three,
+    // the tensor nine. The velocity pointer is null or `n` vectors. No path of
+    // `constrain_shake` exits for these inputs.
+    let rc = unsafe {
+        ffi::gmxo_shake(
+            c(ncon)?,
+            p.iatoms.as_ptr(),
+            c(p.lengths.len())?,
+            d_a.as_ptr(),
+            d_b.as_ptr(),
+            c(p.sblock.len() - 1)?,
+            p.sblock.as_ptr(),
+            c(n)?,
+            p.invmass.as_ptr(),
+            p.shake_tol,
+            c_int::from(p.fep),
+            p.delta_t,
+            c_int::from(p.sor),
+            sor_state.as_mut_ptr(),
+            pbc_type,
+            box_ptr(&b),
+            x.as_ptr().cast(),
+            out_prime.as_mut_ptr().cast(),
+            p.lambda,
+            &mut dvdl,
+            p.invdt,
+            vv.as_mut().map_or(std::ptr::null_mut(), |v| v.as_mut_ptr().cast()),
+            c_int::from(vir.is_some()),
+            tensor.as_mut_ptr().cast(),
+            c_int::from(p.velocities),
+            lagr.as_mut_ptr(),
+        )
+    };
+    if rc < 0 {
+        return Err(api("constrain_shake failed in GROMACS"));
+    }
+    Ok(ShakeOut { ok: rc == 1, prime: out_prime, v: vv, vir: tensor, dvdl, sor_state, lagr })
+}

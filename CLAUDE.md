@@ -21,7 +21,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-topology L0    interaction functions, parameters, atoms, molecule types, mtop
                gmx-io       L0    XDR, XTC, TRR, GRO, TPR reader (Phase 2 in progress)
                gmx-bonded   L1    scalar bonded kernels (Phase 3 in progress)
-               gmx-constraints L1 SETTLE (scalar path)
+               gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE
                gmx-integrate L2   leap-frog update (integrator md)
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata

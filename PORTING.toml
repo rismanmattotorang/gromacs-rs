@@ -315,3 +315,12 @@ status = "verified"
 tests = ["crates/gmx-integrate/tests/properties.rs", "crates/gmx-oracle/tests/differential_update.rs"]
 note = "integrator md only, one thread. Not ported: box deformation flow (AccelerationType::BoxDeformation), finish_update, velocity Verlet, SD, BD, the kinetic-energy state. The SIMD kernel is reproduced with a scalar fused multiply-add; verified against a reference build with fused SIMD (ARM Neon) only, the unfused and no-SIMD variants are untested against a reference. do_per_step is from mdlib/stat.h. Not benchmarked"
 
+[[item]]
+rust = "crates/gmx-constraints/src/shake.rs"
+upstream = ["src/gromacs/mdlib/shake.cpp"]
+symbols = ["cshake", "crattle", "vec_shakef", "bshakef", "constrain_shake", "shakedata"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-constraints/tests/shake.rs", "crates/gmx-oracle/tests/differential_shake.rs"]
+note = "blocks are an input: make_shake_sblock_serial / make_shake_sblock_dd are not ported. No mutation check yet, not reviewed, not benchmarked. Virial and dH/dlambda are accumulated in single precision as upstream"
+
