@@ -8,7 +8,9 @@
 //!   bit-exact with GROMACS in both directions;
 //! * [`xtc`]: XTC trajectory frames and files;
 //! * [`gro`]: GRO structure files and trajectories;
-//! * [`trr`]: TRR trajectory frames and files, single and double precision.
+//! * [`trr`]: TRR trajectory frames and files, single and double precision;
+//! * [`tpr`]: the run input file reader (topology, coordinates, simulation parameters),
+//!   file versions 58 to 140.
 //!
 //! Everything works on byte buffers in memory; opening, seeking and file locking belong
 //! to the frame-level readers and writers that come next.
@@ -16,6 +18,7 @@
 
 pub mod ctext;
 pub mod gro;
+pub mod tpr;
 pub mod trr;
 pub mod xdr;
 pub mod xdr3d;

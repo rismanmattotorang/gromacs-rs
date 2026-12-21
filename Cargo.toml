@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gmx-core", "crates/gmx-io", "crates/gmx-oracle", "crates/gmx-testkit", "xtask"]
+members = ["crates/gmx-core", "crates/gmx-io", "crates/gmx-topology", "crates/gmx-oracle", "crates/gmx-testkit", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ authors = ["Gaussian R&D Team"]
 [workspace.dependencies]
 gmx-core = { path = "crates/gmx-core", version = "0.1.0" }
 gmx-io = { path = "crates/gmx-io", version = "0.1.0" }
+gmx-topology = { path = "crates/gmx-topology", version = "0.1.0" }
 gmx-testkit = { path = "crates/gmx-testkit" }
 
 [workspace.lints.rust]
@@ -31,6 +32,9 @@ dbg_macro = "deny"
 undocumented_unsafe_blocks = "deny"
 # Loops over the three dimensions index several arrays at once and mirror upstream.
 needless_range_loop = "allow"
+# Version windows and interaction-list strides are written as upstream writes them.
+manual_range_contains = "allow"
+chunks_exact_to_as_chunks = "allow"
 
 [profile.release]
 opt-level = 3

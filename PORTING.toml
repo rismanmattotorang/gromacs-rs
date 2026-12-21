@@ -179,3 +179,101 @@ tests = [
 ]
 note = "atoms as plain names (no t_atoms/symtab yet); write_hconf_mtop comes with gmx-topology; C text parsing in ctext.rs"
 
+[[item]]
+rust = "crates/gmx-topology/src/ifunc.rs"
+upstream = ["src/gromacs/topology/include/gromacs/topology/ifunc.h"]
+symbols = ["InteractionFunction", "interaction_function", "InteractionFunctionCategory", "IS_RESTRAINT_TYPE", "NRAL", "NRFP"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-topology/src/ifunc.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "enumeration and table generated from the header; all 95 rows compared with the oracle"
+
+[[item]]
+rust = "crates/gmx-topology/src/idef.rs"
+upstream = ["src/gromacs/topology/include/gromacs/topology/idef.h"]
+symbols = ["t_iparams", "InteractionList", "InteractionLists", "CmapGrid", "extractILists"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-topology/src/idef.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "the union t_iparams is an enum; union_cells() gives the C image the oracle is compared with"
+
+[[item]]
+rust = "crates/gmx-topology/src/atoms.rs"
+upstream = ["src/gromacs/topology/include/gromacs/topology/atoms.h", "src/gromacs/fileio/tpxio.cpp"]
+symbols = ["t_atom", "t_resinfo", "t_atoms", "ParticleType", "atomicnumber_to_element"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "PDB-only fields (t_pdbinfo, chain ids) come with the PDB reader"
+
+[[item]]
+rust = "crates/gmx-topology/src/mtop.rs"
+upstream = ["src/gromacs/topology/topology.cpp", "src/gromacs/topology/include/gromacs/topology/topology.h"]
+symbols = [
+    "gmx_mtop_t", "gmx_mtop_t::finalize", "gmx_mtop_t::buildMolblockIndices", "gmx_mtop_maxresnr",
+    "gmx_moltype_t", "gmx_molblock_t", "gmx_ffparams_t", "SimulationGroups", "MoleculeBlockIndices",
+    "gmx_mtop_ftype_count",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/tpr.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "names are owned strings; GMX_MAXRESRENUM is an argument of finalize, not an environment read"
+
+[[item]]
+rust = "crates/gmx-io/src/tpr.rs"
+upstream = ["src/gromacs/fileio/tpxio.cpp"]
+symbols = [
+    "do_tpxheader", "readTpxHeader", "read_tpx_state", "readTpxBody", "do_tpx_body",
+    "do_tpx_state_first", "do_tpx_state_second", "do_tpx_ir", "do_tpx_finalize",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/tpr.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "reading only; versions 58..140; side effects of upstream's reserialisation mirrored (findings F-15)"
+
+[[item]]
+rust = "crates/gmx-io/src/tpr/version.rs"
+upstream = ["src/gromacs/fileio/tpxio.cpp"]
+symbols = ["tpxv", "TpxGeneration", "tpx_version", "tpx_generation", "ftupd"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "version constants generated from the upstream enumeration"
+
+[[item]]
+rust = "crates/gmx-io/src/tpr/serializer.rs"
+upstream = [
+    "src/gromacs/serialization/inmemoryserializer.cpp",
+    "src/gromacs/fileio/xdr_serializer.cpp",
+]
+symbols = ["InMemoryDeserializer", "XdrSerializer"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/src/tpr/serializer.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "reading side of both encodings; counts are checked against the remaining data"
+
+[[item]]
+rust = "crates/gmx-io/src/tpr/topology.rs"
+upstream = ["src/gromacs/fileio/tpxio.cpp"]
+symbols = [
+    "do_mtop", "do_symtab", "do_symstr", "do_ffparams", "do_iparams", "do_harm", "do_ilists", "do_ilist",
+    "add_settle_atoms", "do_atoms", "do_atom", "do_resinfo", "do_moltype", "do_block", "doListOfLists",
+    "do_molblock", "do_groups", "do_grps", "do_atomtypes", "do_cmap", "set_disres_npair",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/tpr.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "26 files of versions 73, 110, 111, 129, 140; branches for other old versions are transcribed but have no test file"
+
+[[item]]
+rust = "crates/gmx-io/src/tpr/inputrec.rs"
+upstream = ["src/gromacs/fileio/tpxio.cpp", "src/gromacs/serialization/keyvaluetreeserializer.cpp"]
+symbols = [
+    "do_inputrec", "do_fepvals", "do_simtempvals", "do_expandedvals", "do_imd", "do_legacy_efield",
+    "deserializeKeyValueTree",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/tpr.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "do_pull, do_rot, do_swapcoords_tpx and AwhParams are not ported: such files give NotImplemented; enumerations kept as integers"
+

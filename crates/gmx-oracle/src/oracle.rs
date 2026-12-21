@@ -1470,3 +1470,49 @@ pub fn gro_write(path: &std::path::Path, conf: &OracleConf) -> GmxResult<()> {
     }
     Ok(())
 }
+
+/// Fetches the dump the shim made last; `size` is what the dumping call returned.
+fn take_dump(size: i64, what: &str) -> GmxResult<Vec<u8>> {
+    let n =
+        usize::try_from(size).map_err(|_| GmxError::FileIo(format!("{what} failed in GROMACS")))?;
+    let mut buf = vec![0u8; n];
+    // SAFETY: `buf` holds `n` bytes, the size the shim reported for its dump.
+    let copied = unsafe { ffi::gmxo_out_copy(buf.as_mut_ptr().cast(), n) };
+    if copied != size {
+        return Err(api("the shim's dump changed size"));
+    }
+    Ok(buf)
+}
+
+/// The table `interaction_function` as a canonical dump: the count, then per function
+/// name, long name, atom count, A and B parameter counts, category flags and
+/// `IS_RESTRAINT_TYPE`. Integers are native 32-bit, strings a length and the bytes.
+///
+/// # Errors
+/// [`GmxError::Api`] if the shim misbehaves.
+pub fn ifunc_dump() -> GmxResult<Vec<u8>> {
+    let _guard = serial();
+    // SAFETY: no arguments; the shim fills its own buffer.
+    let size = unsafe { ffi::gmxo_ifunc_dump() };
+    take_dump(size, "the interaction function dump")
+}
+
+/// `read_tpx_state` as a canonical dump of everything read (see the shim for the item
+/// order); with `with_ir` false the simulation parameters are not read.
+///
+/// # Safety
+/// The file must be a run input file GROMACS reads without a fatal error: a damaged
+/// file makes GROMACS abort the process or read out of bounds.
+///
+/// # Errors
+/// [`GmxError::Api`] if the file does not exist, [`GmxError::FileIo`] if GROMACS threw.
+pub unsafe fn tpr_dump(path: &std::path::Path, with_ir: bool) -> GmxResult<Vec<u8>> {
+    if !path.is_file() {
+        return Err(api("no such file (GROMACS would abort)"));
+    }
+    let cpath = c_path(path)?;
+    let _guard = serial();
+    // SAFETY: a NUL-terminated path; the caller guarantees a well-formed file.
+    let size = unsafe { ffi::gmxo_tpr_dump(cpath.as_ptr(), c_int::from(with_ir)) };
+    take_dump(size, "read_tpx_state")
+}

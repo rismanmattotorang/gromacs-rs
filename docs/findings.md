@@ -71,3 +71,13 @@ reader. It found the oracle guard one too wide at an extent of exactly 2^30 − 
 necessary elsewhere, and corrected three statements above. The first version of the port
 also turned "fewer atoms in the file than the caller expects" into an error, which
 upstream accepts; that is restored.
+
+## Phase 2b/2c: topology and run input files (2026-12-21)
+
+| # | Where | What upstream does | What gromacs-rs does | Test |
+|---|---|---|---|---|
+| F-15 | `readTpxBody` (`tpxio.cpp`) | After reading the parameters, the body is serialised again in the *current* format (to keep it for checkpoints). The writing pass runs the same `do_inputrec` and changes the object it writes: `tpxFileVersion` becomes the current version (140) whatever the file was; `andersen_seed`, `useTwinRange` and `bAdress` are reset by the `else` branches for removed features; the window `lambda_start_n`/`lambda_stop_n` is derived again from `lambda_neighbors`. So `ir.tpxFileVersion` never tells the version of the file that was read, and `useTwinRange` computed three lines earlier is always false. | the same values, set in one documented function (`reserialisation_effects`); the file version is in the header | `differential_tpr.rs` (files of versions 73, 110, 111) |
+| F-16 | `do_fepvals`, versions ≥ 79 | The array of seven `separate_dvdl` flags is written inside the loop over the seven components: 49 booleans instead of 7. | read the same way | `differential_tpr.rs` (`nonanol-fep`, `nonanol-expanded`, `dhdl.tpr`) |
+| F-17 | `do_tpxheader`, `do_mtop`, … on damaged files | Counts from the file size allocations and loops unchecked (`snew(atoms->atom, nr)`, `resize(numTypes)`), symbol indices go through `gmx_fatal`, a function type outside the enumeration indexes `interaction_function` out of bounds. | every count is checked against the bytes that are left before allocating; all failures are `InvalidInput` or `FileIo` | `tpr.rs::random_damage_never_panics` (16,000 damaged files), `damaged_headers_are_errors` |
+| F-18 | `gmx_mtop_t::finalize` | Reads the environment variable `GMX_MAXRESRENUM` with `sscanf` inside a data-structure method. | the value is an argument of `Mtop::finalize`; the reader passes `None` | `differential_tpr.rs` (derived block indices) |
+

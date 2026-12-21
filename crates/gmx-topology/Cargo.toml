@@ -1,0 +1,21 @@
+[package]
+name = "gmx-topology"
+description = "gromacs-rs topology data model: interaction functions, parameters, atoms, molecule types and the molecular topology"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 0
+
+[dependencies]
+gmx-core.workspace = true
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true

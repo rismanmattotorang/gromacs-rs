@@ -18,7 +18,8 @@ it is normative. `paper/gromacs-rs.pdf` holds the proofs behind the design rules
 ```
 crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-core     L0    errors, units, math, Threefry RNG, PBC, reproducible sum
-               gmx-io       L0    XDR, XTC, TRR (Phase 2a in progress)
+               gmx-topology L0    interaction functions, parameters, atoms, molecule types, mtop
+               gmx-io       L0    XDR, XTC, TRR, GRO, TPR reader (Phase 2 in progress)
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata
 apps/        gmx-studio (Tauri 2 + React + Nivo + Mol*), gmx-tui (Ratatui)   [not started]
@@ -32,11 +33,13 @@ paper/       technical report (LaTeX; build with tectonic)
 PORTING.toml ledger of every ported file → upstream file, symbols, tolerance, tests
 ```
 
-Current state (2026-12-21): **Phases 0 and 1 are done** (SPECS §15); **Phase 2a is in
-progress**. Threefry, the distributions and all of `pbc.cpp` that needs no topology are
-bit-exact against the oracle, and so are the XDR primitives and the XTC coordinate codec
-(`xdr3dfcoord`), XTC frames and TRR frames. Next units: GRO/G96, PDB, EDR, index files,
-checkpoint. `docs/parity.md` says what exists.
+Current state (2026-12-21): **Phases 0 and 1 are done** (SPECS §15); **Phase 2 is in
+progress**. Bit-exact against the oracle: Threefry, the distributions, all of `pbc.cpp`
+that needs no topology, XDR, the XTC codec, XTC/TRR/GRO files, the topology data model
+(`gmx-topology`) and the run input file **reader** (`gmx-io::tpr`, versions 58–140).
+Not started: TPR writing, pull/AWH/rotation/swap parameters, G96, PDB, EDR, index files,
+checkpoint, and all of 2d (`grompp`, `pdb2gmx`). `docs/parity.md` says what exists;
+`docs/phase3-plan.md` is the plan for the reference engine.
 
 ## Commands
 

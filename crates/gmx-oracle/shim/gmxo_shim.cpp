@@ -14,9 +14,18 @@
 #include <cstring>
 
 #include <limits>
+#include <string>
 #include <vector>
 
 #include "gromacs/fileio/groio.h"
+#include "gromacs/fileio/tpxio.h"
+#include "gromacs/mdtypes/inputrec.h"
+#include "gromacs/mdtypes/md_enums.h"
+#include "gromacs/mdtypes/multipletimestepping.h"
+#include "gromacs/mdtypes/state.h"
+#include "gromacs/topology/ifunc.h"
+#include "gromacs/topology/topology.h"
+#include "gromacs/utility/keyvaluetree.h"
 #include "gromacs/fileio/trrio.h"
 #include "gromacs/fileio/xdrf.h"
 #include "gromacs/fileio/xtcio.h"
@@ -873,3 +882,577 @@ int gmxo_gro_write(const char* path, const char* title, int natoms, const int* r
 
 } // extern "C"
 
+// ---------------------------------------------------------------------------------
+// Canonical dumps: a flat stream of labelled native-endian items that the Rust side
+// rebuilds from its own data structures and compares byte for byte.
+// ---------------------------------------------------------------------------------
+
+namespace
+{
+
+std::vector<char> g_out;
+
+void putRaw(const void* p, std::size_t n)
+{
+    const char* c = static_cast<const char*>(p);
+    g_out.insert(g_out.end(), c, c + n);
+}
+void putI(int v)
+{
+    putRaw(&v, sizeof(v));
+}
+void putL(std::int64_t v)
+{
+    putRaw(&v, sizeof(v));
+}
+void putF(float v)
+{
+    putRaw(&v, sizeof(v));
+}
+void putD(double v)
+{
+    putRaw(&v, sizeof(v));
+}
+void putS(const char* s)
+{
+    const int n = static_cast<int>(std::strlen(s));
+    putI(n);
+    putRaw(s, n);
+}
+//! A label: marks the start of a section, to locate a difference.
+void label(const char* s)
+{
+    putI(-0x4c41424c);
+    putS(s);
+}
+void putIA(const int* a, std::size_t n)
+{
+    putI(static_cast<int>(n));
+    putRaw(a, n * sizeof(int));
+}
+void putFA(const float* a, std::size_t n)
+{
+    putI(static_cast<int>(n));
+    putRaw(a, n * sizeof(float));
+}
+void putRvecs(gmx::ArrayRef<const gmx::RVec> a)
+{
+    putI(static_cast<int>(a.size()));
+    for (const gmx::RVec& v : a)
+    {
+        putF(v[0]);
+        putF(v[1]);
+        putF(v[2]);
+    }
+}
+void putMatrix(const matrix m)
+{
+    putRaw(m, sizeof(matrix));
+}
+
+void putIlists(const InteractionLists& il)
+{
+    for (const auto ftype : gmx::EnumerationWrapper<InteractionFunction>{})
+    {
+        putIA(il[ftype].iatoms.data(), il[ftype].iatoms.size());
+    }
+}
+
+void putKvtObject(const gmx::KeyValueTreeObject& obj);
+
+void putKvtValue(const gmx::KeyValueTreeValue& v)
+{
+    if (v.isObject())
+    {
+        putI('O');
+        putKvtObject(v.asObject());
+    }
+    else if (v.isArray())
+    {
+        putI('A');
+        putI(static_cast<int>(v.asArray().values().size()));
+        for (const auto& item : v.asArray().values())
+        {
+            putKvtValue(item);
+        }
+    }
+    else if (v.isType<std::string>())
+    {
+        putI('s');
+        putS(v.cast<std::string>().c_str());
+    }
+    else if (v.isType<bool>())
+    {
+        putI('b');
+        putI(v.cast<bool>() ? 1 : 0);
+    }
+    else if (v.isType<char>())
+    {
+        putI('c');
+        putI(static_cast<signed char>(v.cast<char>()));
+    }
+    else if (v.isType<unsigned char>())
+    {
+        putI('u');
+        putI(v.cast<unsigned char>());
+    }
+    else if (v.isType<int>())
+    {
+        putI('i');
+        putI(v.cast<int>());
+    }
+    else if (v.isType<std::int64_t>())
+    {
+        putI('l');
+        putL(v.cast<std::int64_t>());
+    }
+    else if (v.isType<float>())
+    {
+        putI('f');
+        putF(v.cast<float>());
+    }
+    else if (v.isType<double>())
+    {
+        putI('d');
+        putD(v.cast<double>());
+    }
+    else
+    {
+        putI('?');
+    }
+}
+
+void putKvtObject(const gmx::KeyValueTreeObject& obj)
+{
+    putI(static_cast<int>(obj.properties().size()));
+    for (const auto& prop : obj.properties())
+    {
+        putS(prop.key().c_str());
+        putKvtValue(prop.value());
+    }
+}
+
+void putMtop(gmx_mtop_t& mtop)
+{
+    label("mtop");
+    putS(*mtop.name);
+    putI(mtop.natoms);
+    label("ffparams");
+    const gmx_ffparams_t& ff = mtop.ffparams;
+    putI(ff.atnr);
+    putI(ff.numTypes());
+    putD(ff.reppow);
+    putF(ff.fudgeQQ);
+    for (int i = 0; i < ff.numTypes(); i++)
+    {
+        static_assert(sizeof(t_iparams) == 48, "the union image is twelve 4-byte cells");
+        putI(static_cast<int>(ff.functype[i]));
+        putRaw(&ff.iparams[i], sizeof(t_iparams));
+    }
+    label("cmap");
+    putI(static_cast<int>(mtop.ffparams.cmapGrids.size()));
+    for (auto& grid : mtop.ffparams.cmapGrids)
+    {
+        putI(static_cast<int>(grid.extent(0)));
+        for (std::array<real, 4>& e : grid)
+        {
+            putRaw(e.data(), 4 * sizeof(real));
+        }
+    }
+    putI(static_cast<int>(mtop.moltype.size()));
+    for (const gmx_moltype_t& molt : mtop.moltype)
+    {
+        label("moltype");
+        putS(*molt.name);
+        const t_atoms& atoms = molt.atoms;
+        putI(atoms.nr);
+        putI(atoms.nres);
+        for (int i = 0; i < atoms.nr; i++)
+        {
+            const t_atom& a = atoms.atom[i];
+            putF(a.m);
+            putF(a.q);
+            putF(a.mB);
+            putF(a.qB);
+            putI(a.type);
+            putI(a.typeB);
+            putI(static_cast<int>(a.ptype));
+            putI(a.resind);
+            putI(a.atomnumber);
+            putS(a.elem);
+            putS(*atoms.atomname[i]);
+            putS(*atoms.atomtype[i]);
+            putS(*atoms.atomtypeB[i]);
+        }
+        for (int r = 0; r < atoms.nres; r++)
+        {
+            putS(*atoms.resinfo[r].name);
+            putI(atoms.resinfo[r].nr);
+            putI(atoms.resinfo[r].ic);
+        }
+        label("ilist");
+        putIlists(molt.ilist);
+        label("excls");
+        putIA(molt.excls.listRangesView().data(), molt.excls.listRangesView().size());
+        putIA(molt.excls.elementsView().data(), molt.excls.elementsView().size());
+    }
+    label("molblock");
+    putI(static_cast<int>(mtop.molblock.size()));
+    for (const gmx_molblock_t& molb : mtop.molblock)
+    {
+        putI(molb.type);
+        putI(molb.nmol);
+        putRvecs(molb.posres_xA);
+        putRvecs(molb.posres_xB);
+    }
+    label("intermolecular");
+    putI(mtop.bIntermolecularInteractions ? 1 : 0);
+    if (mtop.bIntermolecularInteractions)
+    {
+        putIlists(*mtop.intermolecular_ilist);
+    }
+    label("groups");
+    for (const auto g : gmx::keysOf(mtop.groups.groups))
+    {
+        putIA(mtop.groups.groups[g].data(), mtop.groups.groups[g].size());
+    }
+    putI(static_cast<int>(mtop.groups.groupNames.size()));
+    for (char** name : mtop.groups.groupNames)
+    {
+        putS(*name);
+    }
+    for (const auto g : gmx::keysOf(mtop.groups.groupNumbers))
+    {
+        putI(static_cast<int>(mtop.groups.groupNumbers[g].size()));
+        putRaw(mtop.groups.groupNumbers[g].data(), mtop.groups.groupNumbers[g].size());
+    }
+    putIA(mtop.intermolecularExclusionGroup.data(), mtop.intermolecularExclusionGroup.size());
+    label("derived");
+    putI(mtop.maxResiduesPerMoleculeToTriggerRenumber());
+    putI(mtop.maxResNumberNotRenumbered());
+    for (const MoleculeBlockIndices& m : mtop.moleculeBlockIndices)
+    {
+        putI(m.numAtomsPerMolecule);
+        putI(m.globalAtomStart);
+        putI(m.globalAtomEnd);
+        putI(m.globalResidueStart);
+        putI(m.residueNumberStart);
+        putI(m.moleculeIndexStart);
+    }
+}
+
+void putInputrec(const t_inputrec& ir)
+{
+    label("ir");
+    putI(ir.tpxFileVersion);
+    putI(static_cast<int>(ir.eI));
+    putL(ir.nsteps);
+    putL(ir.init_step);
+    putI(ir.simulation_part);
+    putI(ir.useMts ? 1 : 0);
+    putI(static_cast<int>(ir.mtsLevels.size()));
+    for (const auto& l : ir.mtsLevels)
+    {
+        putI(static_cast<int>(l.forceGroups.to_ulong()));
+        putI(l.stepFactor);
+    }
+    putF(ir.massRepartitionFactor);
+    putI(static_cast<int>(ir.ensembleTemperatureSetting));
+    putF(ir.ensembleTemperature);
+    putI(static_cast<int>(ir.cutoff_scheme));
+    putI(ir.nstlist);
+    putF(ir.rtpi);
+    putI(ir.nstcomm);
+    putI(static_cast<int>(ir.comm_mode));
+    putI(ir.nstcgsteep);
+    putI(ir.nbfgscorr);
+    putD(ir.init_t);
+    putD(ir.delta_t);
+    putF(ir.verletbuf_tol);
+    putF(ir.verletBufferPressureTolerance);
+    putF(ir.rlist);
+    putI(ir.useTwinRange ? 1 : 0);
+    label("ir-nonbonded");
+    putI(static_cast<int>(ir.coulombtype));
+    putI(static_cast<int>(ir.coulomb_modifier));
+    putF(ir.rcoulomb_switch);
+    putF(ir.rcoulomb);
+    putI(static_cast<int>(ir.vdwtype));
+    putI(static_cast<int>(ir.vdw_modifier));
+    putF(ir.rvdw_switch);
+    putF(ir.rvdw);
+    putI(static_cast<int>(ir.eDispCorr));
+    putF(ir.epsilon_r);
+    putF(ir.epsilon_rf);
+    putF(ir.tabext);
+    putI(ir.implicit_solvent ? 1 : 0);
+    putF(ir.fourier_spacing);
+    putI(ir.nkx);
+    putI(ir.nky);
+    putI(ir.nkz);
+    putI(ir.pme_order);
+    putF(ir.ewald_rtol);
+    putF(ir.ewald_rtol_lj);
+    putI(static_cast<int>(ir.ewald_geometry));
+    putF(ir.epsilon_surface);
+    putI(static_cast<int>(ir.ljpme_combination_rule));
+    label("ir-coupling");
+    putI(ir.bContinuation ? 1 : 0);
+    putI(static_cast<int>(ir.etc));
+    putI(ir.bPrintNHChains ? 1 : 0);
+    putI(ir.nsttcouple);
+    putI(static_cast<int>(ir.pressureCouplingOptions.epc));
+    putI(static_cast<int>(ir.pressureCouplingOptions.epct));
+    putI(ir.pressureCouplingOptions.nstpcouple);
+    putF(ir.pressureCouplingOptions.tau_p);
+    putMatrix(ir.pressureCouplingOptions.ref_p);
+    putMatrix(ir.pressureCouplingOptions.compress);
+    putI(static_cast<int>(ir.pressureCouplingOptions.refcoord_scaling));
+    putRvecs(ir.posresCom);
+    putRvecs(ir.posresComB);
+    putI(ir.andersen_seed);
+    putF(ir.shake_tol);
+    label("ir-fep");
+    putI(static_cast<int>(ir.efep));
+    const t_lambda& f = *ir.fepvals;
+    putI(f.init_fep_state);
+    putD(f.init_lambda_without_states);
+    putD(f.delta_lambda);
+    putI(f.n_lambda);
+    for (const auto g : gmx::keysOf(f.all_lambda))
+    {
+        putI(static_cast<int>(f.all_lambda[g].size()));
+        putRaw(f.all_lambda[g].data(), f.all_lambda[g].size() * sizeof(double));
+        putI(f.separate_dvdl[g] ? 1 : 0);
+    }
+    putF(f.sc_alpha);
+    putI(f.sc_power);
+    putF(f.sc_r_power);
+    putF(f.sc_sigma);
+    putF(f.sc_sigma_min);
+    putI(f.bScCoul ? 1 : 0);
+    putI(f.nstdhdl);
+    putI(static_cast<int>(f.separate_dhdl_file));
+    putI(static_cast<int>(f.dhdl_derivatives));
+    putI(f.dh_hist_size);
+    putD(f.dh_hist_spacing);
+    putI(static_cast<int>(f.edHdLPrintEnergy));
+    putI(static_cast<int>(f.softcoreFunction));
+    putF(f.scGapsysScaleLinpointLJ);
+    putF(f.scGapsysScaleLinpointQ);
+    putF(f.scGapsysSigmaLJ);
+    putI(f.lambda_neighbors);
+    putI(f.lambda_start_n);
+    putI(f.lambda_stop_n);
+    label("ir-simtemp");
+    putI(ir.bSimTemp ? 1 : 0);
+    if (ir.bSimTemp)
+    {
+        const t_simtemp& s = *ir.simtempvals;
+        putI(static_cast<int>(s.eSimTempScale));
+        putF(s.simtemp_high);
+        putF(s.simtemp_low);
+        putFA(s.temperatures.data(), s.temperatures.size());
+    }
+    label("ir-expanded");
+    putI(ir.bExpanded ? 1 : 0);
+    if (ir.bExpanded)
+    {
+        const t_expanded& e = *ir.expandedvals;
+        putFA(e.initLambdaWeights.data(), e.initLambdaWeights.size());
+        putI(e.nstexpanded);
+        putI(static_cast<int>(e.elmcmove));
+        putI(static_cast<int>(e.elamstats));
+        putI(e.lmc_repeats);
+        putI(e.gibbsdeltalam);
+        putI(e.lmc_forced_nstart);
+        putI(e.lmc_seed);
+        putF(e.mc_temp);
+        putI(e.bSymmetrizedTMatrix ? 1 : 0);
+        putI(e.nstTij);
+        putI(e.minvarmin);
+        putI(e.c_range);
+        putF(e.wl_scale);
+        putF(e.wl_ratio);
+        putF(e.init_wl_delta);
+        putI(e.bWLoneovert ? 1 : 0);
+        putI(static_cast<int>(e.elmceq));
+        putI(e.equil_steps);
+        putI(e.equil_samples);
+        putI(e.equil_n_at_lam);
+        putF(e.equil_wl_delta);
+        putF(e.equil_ratio);
+        putFA(e.initLambdaCounts.data(), e.initLambdaCounts.size());
+        putFA(e.initWlHistogramCounts.data(), e.initWlHistogramCounts.size());
+    }
+    label("ir-restraints");
+    putI(static_cast<int>(ir.eDisre));
+    putI(static_cast<int>(ir.eDisreWeighting));
+    putI(ir.bDisreMixed ? 1 : 0);
+    putF(ir.dr_fc);
+    putF(ir.dr_tau);
+    putI(ir.nstdisreout);
+    putF(ir.orires_fc);
+    putF(ir.orires_tau);
+    putI(ir.nstorireout);
+    putF(ir.em_stepsize);
+    putF(ir.em_tol);
+    putI(ir.bShakeSOR ? 1 : 0);
+    putI(ir.niter);
+    putF(ir.fc_stepsize);
+    putI(static_cast<int>(ir.eConstrAlg));
+    putI(ir.nProjOrder);
+    putF(ir.LincsWarnAngle);
+    putI(ir.nLincsIter);
+    putF(ir.bd_fric);
+    putL(ir.ld_seed);
+    putMatrix(ir.deform);
+    putF(ir.cos_accel);
+    putI(ir.userint1);
+    putI(ir.userint2);
+    putI(ir.userint3);
+    putI(ir.userint4);
+    putF(ir.userreal1);
+    putF(ir.userreal2);
+    putF(ir.userreal3);
+    putF(ir.userreal4);
+    putI(ir.bAdress ? 1 : 0);
+    putI(ir.bPull ? 1 : 0);
+    putI(ir.bDoAwh ? 1 : 0);
+    putI(ir.bRot ? 1 : 0);
+    putI(ir.bIMD ? 1 : 0);
+    if (ir.bIMD)
+    {
+        putIA(ir.imd->ind, ir.imd->nat);
+    }
+    label("ir-opts");
+    const t_grpopts& o = ir.opts;
+    putI(o.ngtc);
+    putI(o.nhchainlength);
+    putI(o.ngfrz);
+    putI(o.ngener);
+    putFA(o.nrdf, o.ngtc);
+    putFA(o.ref_t, o.ngtc);
+    putFA(o.tau_t, o.ngtc);
+    putIA(reinterpret_cast<const int*>(o.nFreeze), 3 * static_cast<std::size_t>(o.ngfrz));
+    putRvecs(o.acceleration);
+    putIA(o.egp_flags, static_cast<std::size_t>(o.ngener) * o.ngener);
+    for (int i = 0; i < o.ngtc; i++)
+    {
+        putI(static_cast<int>(o.annealing[i]));
+        putI(o.anneal_npoints[i]);
+        putFA(o.anneal_time[i], o.anneal_npoints[i]);
+        putFA(o.anneal_temp[i], o.anneal_npoints[i]);
+    }
+    putI(o.ngQM);
+    putI(ir.useConstantAcceleration ? 1 : 0);
+    label("ir-walls");
+    putI(ir.nwall);
+    putI(static_cast<int>(ir.wall_type));
+    putF(ir.wall_r_linpot);
+    putI(ir.wall_atomtype[0]);
+    putI(ir.wall_atomtype[1]);
+    putF(ir.wall_density[0]);
+    putF(ir.wall_density[1]);
+    putF(ir.wall_ewald_zfac);
+    putI(static_cast<int>(ir.eSwapCoords));
+    putI(ir.bQMMM ? 1 : 0);
+    label("ir-params");
+    putKvtObject(*ir.params);
+    label("ir-internal");
+    putKvtObject(*ir.internalParameters);
+    label("ir-pbc");
+    putI(static_cast<int>(ir.pbcType));
+    putI(ir.bPeriodicMols ? 1 : 0);
+}
+
+} // namespace
+
+extern "C" {
+
+//! Copies the last dump into \p buf of \p cap bytes; returns its size.
+std::int64_t gmxo_out_copy(char* buf, std::size_t cap)
+{
+    if (buf != nullptr && cap >= g_out.size())
+    {
+        std::memcpy(buf, g_out.data(), g_out.size());
+    }
+    return static_cast<std::int64_t>(g_out.size());
+}
+
+//! The table interaction_function as a dump. Returns its size.
+std::int64_t gmxo_ifunc_dump()
+{
+    g_out.clear();
+    putI(static_cast<int>(InteractionFunction::Count));
+    for (const auto ftype : gmx::EnumerationWrapper<InteractionFunction>{})
+    {
+        const t_interaction_function& f = interaction_function[ftype];
+        putS(f.name);
+        putS(f.longname);
+        putI(f.nratoms);
+        putI(f.nrfpA);
+        putI(f.nrfpB);
+        putI(static_cast<int>(f.categories));
+        putI(IS_RESTRAINT_TYPE(ftype) ? 1 : 0);
+    }
+    return static_cast<std::int64_t>(g_out.size());
+}
+
+/*! read_tpx_state as a dump; with \p withIr 0 the parameters are not read.
+ * Returns the size of the dump, or a negative number if GROMACS threw.
+ * The file must be one GROMACS reads without a fatal error. */
+std::int64_t gmxo_tpr_dump(const char* path, int withIr)
+{
+    g_out.clear();
+    try
+    {
+        const TpxFileHeader h = readTpxHeader(path, true);
+        label("header");
+        putI(h.natoms);
+        putI(h.ngtc);
+        putI(h.fep_state);
+        putF(h.lambda);
+        putI(h.bIr ? 1 : 0);
+        putI(h.bTop ? 1 : 0);
+        putI(h.bX ? 1 : 0);
+        putI(h.bV ? 1 : 0);
+        putI(h.bF ? 1 : 0);
+        putI(h.bBox ? 1 : 0);
+        putI(h.fileVersion);
+        putI(h.fileGeneration);
+        putI(h.isDouble ? 1 : 0);
+        putL(h.sizeOfTprBody);
+        t_inputrec ir;
+        t_state    state;
+        gmx_mtop_t mtop;
+        read_tpx_state(path, withIr != 0 ? &ir : nullptr, &state, &mtop);
+        label("state");
+        putMatrix(state.box);
+        putMatrix(state.box_rel);
+        putMatrix(state.boxv);
+        putI(state.hasEntry(StateEntry::X) ? 1 : 0);
+        putI(state.hasEntry(StateEntry::V) ? 1 : 0);
+        if (state.hasEntry(StateEntry::X))
+        {
+            putRvecs(state.x);
+        }
+        if (state.hasEntry(StateEntry::V))
+        {
+            putRvecs(state.v);
+        }
+        putMtop(mtop);
+        if (withIr != 0)
+        {
+            putInputrec(ir);
+        }
+        label("end");
+        return static_cast<std::int64_t>(g_out.size());
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+} // extern "C"

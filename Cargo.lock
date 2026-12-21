@@ -37,6 +37,7 @@ version = "0.1.0"
 dependencies = [
  "gmx-core",
  "gmx-testkit",
+ "gmx-topology",
 ]
 
 [[package]]
@@ -47,6 +48,7 @@ dependencies = [
  "gmx-core",
  "gmx-io",
  "gmx-testkit",
+ "gmx-topology",
 ]
 
 [[package]]
@@ -54,6 +56,14 @@ name = "gmx-testkit"
 version = "0.1.0"
 dependencies = [
  "gmx-core",
+]
+
+[[package]]
+name = "gmx-topology"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-testkit",
 ]
 
 [[package]]

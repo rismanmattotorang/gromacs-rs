@@ -317,4 +317,7 @@ unsafe extern "C" {
         v: *const f32,
         box9: *const f32,
     ) -> c_int;
+    pub(crate) fn gmxo_out_copy(buf: *mut c_char, cap: usize) -> i64;
+    pub(crate) fn gmxo_ifunc_dump() -> i64;
+    pub(crate) fn gmxo_tpr_dump(path: *const c_char, with_ir: c_int) -> i64;
 }

@@ -13,6 +13,7 @@ layer = 0
 
 [dependencies]
 gmx-core.workspace = true
+gmx-topology.workspace = true
 
 [dev-dependencies]
 gmx-testkit.workspace = true
