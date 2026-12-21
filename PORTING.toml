@@ -291,3 +291,15 @@ status = "verified"
 tests = ["crates/gmx-bonded/tests/properties.rs", "crates/gmx-oracle/tests/differential_bonded.rs"]
 note = "scalar flavours only (no SIMD); 26 function types. Not ported: restrangles, restrdihs, cbtdihs (restcbt.cpp), cmap_dihs, tabulated bonds/angles/dihedrals. Equality is per machine: both sides call the platform libm. Not benchmarked"
 
+[[item]]
+rust = "crates/gmx-constraints/src/settle.rs"
+upstream = ["src/gromacs/mdlib/settle.cpp"]
+symbols = [
+    "settleParameters", "initializeProjectionMatrix", "SettleData", "SettleData::setConstraints",
+    "getSettleTopologyData", "settleTemplate", "csettle", "settle_proj", "invertMatrix",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-constraints/tests/properties.rs", "crates/gmx-oracle/tests/differential_settle.rs"]
+note = "scalar path only (the reference is run with GMX_DISABLE_SIMD_KERNELS); invertMatrix is from src/gromacs/math/invertmatrix.cpp. from_mtop (getSettleTopologyData) has property tests only, no differential test. One call sums the virial over all its waters in single precision, as one upstream thread does. Not benchmarked"
+

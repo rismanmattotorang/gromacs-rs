@@ -1,0 +1,22 @@
+[package]
+name = "gmx-constraints"
+description = "gromacs-rs constraint algorithms: SETTLE"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 1
+
+[dependencies]
+gmx-core.workspace = true
+gmx-topology.workspace = true
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true

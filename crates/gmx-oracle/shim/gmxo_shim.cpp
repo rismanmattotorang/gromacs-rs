@@ -33,6 +33,10 @@
 #include "gromacs/topology/atoms.h"
 #include "gromacs/topology/symtab.h"
 #include "gromacs/listed_forces/bonded.h"
+#include "gromacs/math/paddedvector.h"
+#include "gromacs/mdlib/constr.h"
+#include "gromacs/mdlib/settle.h"
+#include "gromacs/utility/smalloc.h"
 #include "gromacs/utility/vec.h"
 #include "gromacs/pbcutil/ishift.h"
 #include "gromacs/pbcutil/pbc.h"
@@ -1530,6 +1534,139 @@ int gmxo_bonded(int ftype, int nbonds, const int* iatoms, const uint32_t* iparam
                 f[3 * i + d] = f4[4 * i + d];
             }
         }
+        return 0;
+    }
+    catch (const std::exception&)
+    {
+        return -1;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+} // extern "C"
+
+// ---------------------------------------------------------------------------------
+// SETTLE
+// ---------------------------------------------------------------------------------
+
+namespace
+{
+
+//! A topology with one water molecule type, which is all SettleData reads.
+void fillWaterTopology(gmx_mtop_t* mtop, float mO, float mH, float dOH, float dHH)
+{
+    mtop->moltype.resize(1);
+    gmx_moltype_t& molt = mtop->moltype[0];
+    molt.atoms.nr       = 3;
+    snew(molt.atoms.atom, 3);
+    for (int i = 0; i < 3; i++)
+    {
+        molt.atoms.atom[i].m  = i == 0 ? mO : mH;
+        molt.atoms.atom[i].mB = molt.atoms.atom[i].m;
+    }
+    molt.ilist[InteractionFunction::SETTLE].iatoms = { 0, 0, 1, 2 };
+    mtop->ffparams.iparams.resize(1);
+    mtop->ffparams.iparams[0].settle.doh = dOH;
+    mtop->ffparams.iparams[0].settle.dhh = dHH;
+}
+
+void putSettleParameters(const gmx::SettleParameters& p, float* out)
+{
+    const float v[13] = { p.mO, p.mH, p.wh, p.dOH, p.dHH, p.ra, p.rb, p.rc, p.irc2, p.imO, p.imH, p.invdOH, p.invdHH };
+    std::memcpy(out, v, sizeof(v));
+    std::memcpy(out + 13, p.invmat, 9 * sizeof(float));
+}
+
+} // namespace
+
+extern "C" {
+
+/*! csettle on the scalar path (GMX_DISABLE_SIMD_KERNELS is set while SettleData is made).
+ *
+ *  iatoms: nsettle entries `type, O, H, H`. masses / invmasses: natoms each. pbcType < 0:
+ *  null t_pbc. v may be null. vir9 is added to when calcVirial. params22x2 receives the
+ *  mass-weighted and the unit-mass parameters (13 scalars and the 3x3 matrix each).
+ *  Returns 0, 1 when bErrorHasOccurred, negative on an exception.
+ */
+int gmxo_settle(float dOH, float dHH, int nsettle, const int* iatoms, int natoms, const float* masses, const float* invmasses, int numHomeAtoms, int pbcType, const float* box9, const float* x, float* xprime, float invdt, float* v, int calcVirial, float* vir9, float* params22x2)
+{
+    try
+    {
+        gmx_mtop_t mtop;
+        fillWaterTopology(&mtop, masses[iatoms[1]], masses[iatoms[2]], dOH, dHH);
+        setenv("GMX_DISABLE_SIMD_KERNELS", "1", 1);
+        gmx::SettleData settled(mtop);
+        unsetenv("GMX_DISABLE_SIMD_KERNELS");
+        InteractionList il;
+        il.iatoms.assign(iatoms, iatoms + 4 * nsettle);
+        settled.setConstraints(il, numHomeAtoms, gmx::constArrayRefFromArray(masses, natoms), gmx::constArrayRefFromArray(invmasses, natoms));
+        putSettleParameters(settled.parametersMassWeighted(), params22x2);
+        putSettleParameters(settled.parametersAllMasses1(), params22x2 + 22);
+
+        gmx::PaddedVector<gmx::RVec> xp(natoms), xpp(natoms), vp(v ? natoms : 0);
+        std::memcpy(xp.data(), x, 3 * sizeof(float) * natoms);
+        std::memcpy(xpp.data(), xprime, 3 * sizeof(float) * natoms);
+        if (v)
+        {
+            std::memcpy(vp.data(), v, 3 * sizeof(float) * natoms);
+        }
+        t_pbc pbc;
+        if (pbcType >= 0)
+        {
+            set_pbc(&pbc, static_cast<PbcType>(pbcType), asMatrix(box9));
+        }
+        tensor vir;
+        std::memcpy(vir, vir9, sizeof(vir));
+        bool error = false;
+        gmx::csettle(settled, 1, 0, pbcType >= 0 ? &pbc : nullptr, xp.constArrayRefWithPadding(), xpp.arrayRefWithPadding(), invdt,
+                     v ? vp.arrayRefWithPadding() : gmx::ArrayRefWithPadding<gmx::RVec>(), calcVirial != 0, vir, &error);
+        std::memcpy(xprime, xpp.data(), 3 * sizeof(float) * natoms);
+        if (v)
+        {
+            std::memcpy(v, vp.data(), 3 * sizeof(float) * natoms);
+        }
+        std::memcpy(vir9, vir, sizeof(vir));
+        return error ? 1 : 0;
+    }
+    catch (const std::exception&)
+    {
+        return -1;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+/*! settle_proj. forForce selects ConstraintVariable::Force, otherwise Velocities.
+ *  derp (3 * natoms) is corrected in place; vir9 is added to.
+ */
+int gmxo_settle_proj(float dOH, float dHH, int nsettle, const int* iatoms, int natoms, const float* masses, const float* invmasses, int forForce, int pbcType, const float* box9, const float* x, const float* der, float* derp, int calcvirAtomEnd, float* vir9)
+{
+    try
+    {
+        gmx_mtop_t mtop;
+        fillWaterTopology(&mtop, masses[iatoms[1]], masses[iatoms[2]], dOH, dHH);
+        gmx::SettleData settled(mtop);
+        InteractionList il;
+        il.iatoms.assign(iatoms, iatoms + 4 * nsettle);
+        settled.setConstraints(il, natoms, gmx::constArrayRefFromArray(masses, natoms), gmx::constArrayRefFromArray(invmasses, natoms));
+        t_pbc pbc;
+        if (pbcType >= 0)
+        {
+            set_pbc(&pbc, static_cast<PbcType>(pbcType), asMatrix(box9));
+        }
+        tensor vir;
+        std::memcpy(vir, vir9, sizeof(vir));
+        std::vector<gmx::RVec> derCopy(natoms);
+        std::memcpy(derCopy.data(), der, 3 * sizeof(float) * natoms);
+        gmx::settle_proj(settled, forForce ? gmx::ConstraintVariable::Force : gmx::ConstraintVariable::Velocities, nsettle, iatoms, pbcType >= 0 ? &pbc : nullptr,
+                         gmx::arrayRefFromArray(reinterpret_cast<const gmx::RVec*>(x), natoms), derCopy,
+                         gmx::arrayRefFromArray(reinterpret_cast<gmx::RVec*>(derp), natoms), calcvirAtomEnd, vir);
+        std::memcpy(vir9, vir, sizeof(vir));
         return 0;
     }
     catch (const std::exception&)

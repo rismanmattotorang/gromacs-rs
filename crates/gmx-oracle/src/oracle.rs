@@ -1652,3 +1652,193 @@ pub fn bonded(
         _ => Err(api("calculateSimpleBond failed in GROMACS")),
     }
 }
+
+/// What `csettle` produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettleOut {
+    /// Constrained positions.
+    pub xprime: Vec<RVec>,
+    /// Corrected velocities, when velocities were given.
+    pub v: Option<Vec<RVec>>,
+    /// The virial tensor after the call.
+    pub vir: Matrix3,
+    /// `bErrorHasOccurred`.
+    pub error: bool,
+    /// Mass-weighted parameters: 13 scalars in the order of `SettleParameters`, then the
+    /// 3×3 matrix.
+    pub params_mass_weighted: [f32; 22],
+    /// The same for unit masses.
+    pub params_all_masses1: [f32; 22],
+}
+
+/// Checks a SETTLE set-up the reference can run without exiting or throwing: a list of
+/// whole entries with atoms in range, positive finite masses and distances with
+/// `d_hh < 2 d_oh`, equal hydrogen masses in the first water.
+fn check_settle(
+    d_oh: f32,
+    d_hh: f32,
+    iatoms: &[i32],
+    natoms: usize,
+    masses: &[f32],
+    invmasses: &[f32],
+    pbc: Option<(PbcType, &Matrix3)>,
+) -> GmxResult<(c_int, Matrix3)> {
+    let api = |m: &str| GmxError::Api(m.to_owned());
+    if iatoms.is_empty() || !iatoms.len().is_multiple_of(4) {
+        return Err(api("SETTLE list must hold whole, and at least one, entries"));
+    }
+    if masses.len() != natoms || invmasses.len() != natoms {
+        return Err(api("inconsistent array lengths"));
+    }
+    if iatoms.chunks_exact(4).any(|e| e[1..].iter().any(|&a| a < 0 || a as usize >= natoms)) {
+        return Err(api("atom index out of range"));
+    }
+    let ok = |v: f32| v.is_finite() && v > 0.0;
+    if !(ok(d_oh) && ok(d_hh) && d_hh < 2.0 * d_oh)
+        || !masses.iter().chain(invmasses).all(|&m| ok(m))
+    {
+        return Err(api("masses and distances must be positive and finite"));
+    }
+    if masses[iatoms[2] as usize] != masses[iatoms[3] as usize] {
+        return Err(api("hydrogen masses differ"));
+    }
+    match pbc {
+        Some((t, b)) => {
+            set_pbc(t, None, false, b)?;
+            Ok((t as c_int, *b))
+        }
+        None => Ok((-1, [[0.0; 3]; 3])),
+    }
+}
+
+/// `csettle` on the scalar path for the waters of `iatoms` (`type, O, H, H` each).
+///
+/// # Errors
+/// [`GmxError::Api`] for a set-up the reference cannot run (see the checks in the source).
+#[allow(clippy::too_many_arguments)]
+pub fn settle(
+    d_oh: f32,
+    d_hh: f32,
+    iatoms: &[i32],
+    masses: &[f32],
+    invmasses: &[f32],
+    num_home_atoms: usize,
+    pbc: Option<(PbcType, &Matrix3)>,
+    x: &[RVec],
+    xprime: &[RVec],
+    invdt: f32,
+    v: Option<&[RVec]>,
+    vir: Option<Matrix3>,
+) -> GmxResult<SettleOut> {
+    let _serial = serial();
+    let api = |m: &str| GmxError::Api(m.to_owned());
+    let natoms = x.len();
+    if xprime.len() != natoms || v.is_some_and(|v| v.len() != natoms) {
+        return Err(api("inconsistent array lengths"));
+    }
+    let (pbc_type, b) = check_settle(d_oh, d_hh, iatoms, natoms, masses, invmasses, pbc)?;
+    let n = |v: usize| c_int::try_from(v).map_err(|_| api("too many entries"));
+    let mut xp = xprime.to_vec();
+    let mut vv = v.map(<[RVec]>::to_vec);
+    let mut tensor = vir.unwrap_or([[0.0; 3]; 3]);
+    let mut params = [0.0f32; 44];
+    // SAFETY: all arrays hold `natoms` entries (checked above), `iatoms` holds whole
+    // entries with atom indices below `natoms`, `tensor` nine floats, `params` 44, `b`
+    // nine. `check_settle` rules out the inputs on which the reference exits (a matrix
+    // that cannot be inverted) or throws (unequal hydrogen masses). The velocity pointer
+    // is null or a buffer of `natoms` vectors.
+    let rc = unsafe {
+        ffi::gmxo_settle(
+            d_oh,
+            d_hh,
+            n(iatoms.len() / 4)?,
+            iatoms.as_ptr(),
+            n(natoms)?,
+            masses.as_ptr(),
+            invmasses.as_ptr(),
+            n(num_home_atoms)?,
+            pbc_type,
+            box_ptr(&b),
+            x.as_ptr().cast(),
+            xp.as_mut_ptr().cast(),
+            invdt,
+            vv.as_mut().map_or(std::ptr::null_mut(), |v| v.as_mut_ptr().cast()),
+            c_int::from(vir.is_some()),
+            tensor.as_mut_ptr().cast(),
+            params.as_mut_ptr(),
+        )
+    };
+    if rc < 0 {
+        return Err(api("csettle failed in GROMACS"));
+    }
+    let mut mw = [0.0f32; 22];
+    let mut m1 = [0.0f32; 22];
+    mw.copy_from_slice(&params[..22]);
+    m1.copy_from_slice(&params[22..]);
+    Ok(SettleOut {
+        xprime: xp,
+        v: vv,
+        vir: tensor,
+        error: rc == 1,
+        params_mass_weighted: mw,
+        params_all_masses1: m1,
+    })
+}
+
+/// `settle_proj`: returns the corrected derivative and the virial tensor after the call.
+/// `derp0` is the array the correction is subtracted from.
+///
+/// # Errors
+/// As [`settle`].
+#[allow(clippy::too_many_arguments)]
+pub fn settle_proj(
+    d_oh: f32,
+    d_hh: f32,
+    iatoms: &[i32],
+    masses: &[f32],
+    invmasses: &[f32],
+    for_force: bool,
+    pbc: Option<(PbcType, &Matrix3)>,
+    x: &[RVec],
+    der: &[RVec],
+    derp0: &[RVec],
+    calcvir_atom_end: usize,
+    vir: Matrix3,
+) -> GmxResult<(Vec<RVec>, Matrix3)> {
+    let _serial = serial();
+    let api = |m: &str| GmxError::Api(m.to_owned());
+    let natoms = x.len();
+    if der.len() != natoms || derp0.len() != natoms {
+        return Err(api("inconsistent array lengths"));
+    }
+    let (pbc_type, b) = check_settle(d_oh, d_hh, iatoms, natoms, masses, invmasses, pbc)?;
+    let n = |v: usize| c_int::try_from(v).map_err(|_| api("too many entries"));
+    let mut derp = derp0.to_vec();
+    let mut tensor = vir;
+    // SAFETY: as in `settle`: every array holds `natoms` entries, the list holds whole
+    // entries with indices in range, the tensor nine floats, and `check_settle` rules
+    // out the inputs on which the reference exits or throws.
+    let rc = unsafe {
+        ffi::gmxo_settle_proj(
+            d_oh,
+            d_hh,
+            n(iatoms.len() / 4)?,
+            iatoms.as_ptr(),
+            n(natoms)?,
+            masses.as_ptr(),
+            invmasses.as_ptr(),
+            c_int::from(for_force),
+            pbc_type,
+            box_ptr(&b),
+            x.as_ptr().cast(),
+            der.as_ptr().cast(),
+            derp.as_mut_ptr().cast(),
+            n(calcvir_atom_end)?,
+            tensor.as_mut_ptr().cast(),
+        )
+    };
+    if rc != 0 {
+        return Err(api("settle_proj failed in GROMACS"));
+    }
+    Ok((derp, tensor))
+}

@@ -34,6 +34,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gmx-constraints"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-testkit",
+ "gmx-topology",
+]
+
+[[package]]
 name = "gmx-core"
 version = "0.1.0"
 dependencies = [
@@ -55,6 +64,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "gmx-bonded",
+ "gmx-constraints",
  "gmx-core",
  "gmx-io",
  "gmx-testkit",

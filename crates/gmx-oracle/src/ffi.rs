@@ -339,4 +339,42 @@ unsafe extern "C" {
         flavor: c_int,
         energy: *mut f32,
     ) -> c_int;
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gmxo_settle(
+        d_oh: f32,
+        d_hh: f32,
+        nsettle: c_int,
+        iatoms: *const c_int,
+        natoms: c_int,
+        masses: *const f32,
+        invmasses: *const f32,
+        num_home_atoms: c_int,
+        pbc_type: c_int,
+        box9: *const f32,
+        x: *const f32,
+        xprime: *mut f32,
+        invdt: f32,
+        v: *mut f32,
+        calc_virial: c_int,
+        vir9: *mut f32,
+        params22x2: *mut f32,
+    ) -> c_int;
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gmxo_settle_proj(
+        d_oh: f32,
+        d_hh: f32,
+        nsettle: c_int,
+        iatoms: *const c_int,
+        natoms: c_int,
+        masses: *const f32,
+        invmasses: *const f32,
+        for_force: c_int,
+        pbc_type: c_int,
+        box9: *const f32,
+        x: *const f32,
+        der: *const f32,
+        derp: *mut f32,
+        calcvir_atom_end: c_int,
+        vir9: *mut f32,
+    ) -> c_int;
 }
