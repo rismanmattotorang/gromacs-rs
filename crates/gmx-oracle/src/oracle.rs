@@ -733,3 +733,570 @@ pub fn shift_index_to_x_dim(shift_index: i32) -> i32 {
     // SAFETY: plain value call.
     unsafe { ffi::gmxo_shift_index_to_x_dim(shift_index) }
 }
+
+// ---------------------------------------------------------------------------
+// XDR primitives and compressed coordinates.
+
+fn xdr_status(rc: c_int, what: &str) -> GmxResult<bool> {
+    match rc {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err(GmxError::Internal(format!("gmx-oracle shim failure {rc} in {what}"))),
+    }
+}
+
+/// The bytes GROMACS writes for `xdr_int(i)`, `xdr_float(f)`, `xdr_double(d)`,
+/// `xdr_int64(l)`, `xdr_string(s)`, `xdr_opaque(opaque)` and `xdr_vector(vec)` of
+/// floats, in this order.
+///
+/// # Errors
+/// [`GmxError::Api`] if `s` contains a NUL byte or a length exceeds `u32`.
+pub fn xdr_primitives(
+    i: i32,
+    f: f32,
+    d: f64,
+    l: i64,
+    s: &[u8],
+    opaque: &[u8],
+    vec: &[f32],
+) -> GmxResult<Vec<u8>> {
+    let s = std::ffi::CString::new(s).map_err(|_| api("string must not contain NUL"))?;
+    let n_opaque = u32::try_from(opaque.len()).map_err(|_| api("opaque data too long"))?;
+    let n_vec = u32::try_from(vec.len()).map_err(|_| api("vector too long"))?;
+    let mut out = vec![0u8; 64 + s.as_bytes().len() + opaque.len() + 4 * vec.len()];
+    let mut len = 0usize;
+    // SAFETY: `s` is NUL-terminated; `opaque` and `vec` hold the stated numbers of
+    // elements; the shim writes at most `out.len()` bytes and reports the count.
+    let rc = unsafe {
+        ffi::gmxo_xdr_primitives(
+            i,
+            f,
+            d,
+            l,
+            s.as_ptr(),
+            opaque.as_ptr(),
+            n_opaque,
+            vec.as_ptr(),
+            n_vec,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut len,
+        )
+    };
+    if !xdr_status(rc, "xdr_primitives")? {
+        return Err(GmxError::Internal("GROMACS failed to write XDR primitives".to_owned()));
+    }
+    out.truncate(len);
+    Ok(out)
+}
+
+/// XTC magic numbers GROMACS accepts.
+pub const XTC_MAGICS: [i32; 2] = [1995, 2023];
+const XTC_1995_MAX_NATOMS: usize = 298_261_617;
+/// Copy of `magicints` from libxdrf.cpp (entries 9 to 72), kept apart from the port's.
+const XTC_MAGICINTS: [i64; 64] = [
+    8, 10, 12, 16, 20, 25, 32, 40, 50, 64, 80, 101, 128, 161, 203, 256, 322, 406, 512, 645, 812,
+    1024, 1290, 1625, 2048, 2580, 3250, 4096, 5060, 6501, 8192, 10321, 13003, 16384, 20642, 26007,
+    32768, 41285, 52015, 65536, 82570, 104_031, 131_072, 165_140, 208_063, 262_144, 330_280,
+    416_127, 524_287, 660_561, 832_255, 1_048_576, 1_321_122, 1_664_510, 2_097_152, 2_642_245,
+    3_329_021, 4_194_304, 5_284_491, 6_658_042, 8_388_607, 10_568_983, 13_316_085, 16_777_216,
+];
+
+/// True if `xdr3dfcoord` has defined behaviour when encoding `x`. Written independently
+/// of the port, in `f64` and `i64`. The conditions:
+///
+/// * every scaled coordinate fits an `int`, and neither the extent of the frame nor a
+///   sum of neighbour differences overflows;
+/// * the extent plus one is below 2^30 (from there `sizeOfInt` reports 32 bits and
+///   `receiveBits` shifts by 32);
+/// * the starting size index (the first table entry not below the smallest neighbour
+///   distance) is at most 64: from 65 GROMACS reads past the end of the table;
+/// * the `int` expression `dx^2 + dy^2 + dz^2 >= smaller^2` cannot overflow. It is
+///   evaluated only inside a run of close atoms. Either the starting entry is at most
+///   8192 (index 39), which bounds every difference in a run by 26007 and `smaller` by
+///   20642; or no two consecutive atoms are ever close enough to start a run, whatever
+///   the size index (at most eight entries above the start) may become.
+fn xtc_encode_is_defined(x: &[RVec], precision: f32) -> bool {
+    const MAX_ABSOLUTE_INT: f32 = 2_147_483_520.0;
+    if x.len() <= 9 {
+        return true;
+    }
+    let mut ints: Vec<[i64; 3]> = Vec::with_capacity(x.len());
+    let mut lo = [i64::MAX; 3];
+    let mut hi = [i64::MIN; 3];
+    let mut mindiff = i64::MAX;
+    let mut old = [0i64; 3];
+    for (atom, xi) in x.iter().enumerate() {
+        let mut cur = [0i64; 3];
+        for d in 0..3 {
+            let half = if xi[d] >= 0.0 { 0.5 } else { -0.5 };
+            let lf = (f64::from(xi[d] * precision) + half) as f32;
+            if lf.is_nan() || lf.abs() > MAX_ABSOLUTE_INT {
+                return false;
+            }
+            cur[d] = i64::from(lf as i32);
+            lo[d] = lo[d].min(cur[d]);
+            hi[d] = hi[d].max(cur[d]);
+        }
+        let diff: i64 = (0..3).map(|d| (old[d] - cur[d]).abs()).sum();
+        // Upstream sums in `int`; a sum that overflows is undefined.
+        if diff > i64::from(i32::MAX) {
+            return false;
+        }
+        if atom > 0 {
+            mindiff = mindiff.min(diff);
+        }
+        old = cur;
+        ints.push(cur);
+    }
+    if !(0..3)
+        .all(|d| (hi[d] as f32 - lo[d] as f32) < MAX_ABSOLUTE_INT && hi[d] - lo[d] + 1 < (1 << 30))
+    {
+        return false;
+    }
+    let Some(start) = XTC_MAGICINTS.iter().position(|m| *m >= mindiff) else {
+        return false; // index 73: beyond the table
+    };
+    if start + 9 > 64 {
+        return false; // reads magicints[73]
+    }
+    if mindiff <= 8192 {
+        return true;
+    }
+    // No run can start: no consecutive pair is closer than the largest "small" size.
+    let largest = XTC_MAGICINTS[(start + 8).min(63)] / 2;
+    ints.windows(2).all(|w| (0..3).any(|d| (w[0][d] - w[1][d]).abs() >= largest))
+}
+
+/// `xdr3dfcoord` in encoding mode: the bytes of one coordinate block.
+///
+/// # Errors
+/// [`GmxError::Api`] for inputs on which GROMACS aborts or has undefined behaviour
+/// (unknown magic number, too many atoms for the magic number, coordinates that do not
+/// fit, extents of 2^30 or more, far-apart atoms that make an `int` expression overflow).
+pub fn xdr3dfcoord_encode(x: &[RVec], precision: f32, magic: i32) -> GmxResult<Vec<u8>> {
+    if !XTC_MAGICS.contains(&magic) {
+        return Err(api("magic number must be 1995 or 2023 (release assertion)"));
+    }
+    let natoms = c_int::try_from(x.len()).map_err(|_| api("too many atoms"))?;
+    if x.len() > XTC_1995_MAX_NATOMS && magic != 2023 {
+        return Err(api("too many atoms for the 1995 format (release assertion)"));
+    }
+    if !xtc_encode_is_defined(x, precision) {
+        return Err(api("xdr3dfcoord is undefined for these coordinates"));
+    }
+    let mut out = vec![0u8; 128 + 20 * x.len()];
+    let mut len = 0usize;
+    // SAFETY: `x` holds `natoms` vectors of three floats; the shim writes at most
+    // `out.len()` bytes; the checks above exclude the inputs on which GROMACS aborts.
+    let rc = unsafe {
+        ffi::gmxo_xdr3dfcoord_encode(
+            x.as_ptr().cast(),
+            natoms,
+            precision,
+            magic,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut len,
+        )
+    };
+    if !xdr_status(rc, "xdr3dfcoord (encode)")? {
+        return Err(GmxError::Internal("GROMACS reported failure while encoding".to_owned()));
+    }
+    out.truncate(len);
+    Ok(out)
+}
+
+/// What `xdr3dfcoord` returned in decoding mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodedCoords {
+    /// The coordinates.
+    pub x: Vec<RVec>,
+    /// The precision stored in the stream (`-1` for an uncompressed frame).
+    pub precision: f32,
+    /// Bytes of the stream that GROMACS consumed.
+    pub consumed: usize,
+}
+
+/// `xdr3dfcoord` in decoding mode on `stream`, expecting `natoms` atoms.
+///
+/// # Safety
+/// `stream` must begin with a coordinate block that GROMACS wrote (through
+/// [`xdr3dfcoord_encode`] or in a trajectory file). GROMACS does not validate the
+/// block: for corrupted data it reads and writes outside its buffers.
+///
+/// # Errors
+/// [`GmxError::Api`] for an unknown magic number, or if the block does not start with
+/// `natoms`; [`GmxError::FileIo`] if GROMACS reports failure.
+pub unsafe fn xdr3dfcoord_decode(
+    stream: &[u8],
+    natoms: usize,
+    magic: i32,
+) -> GmxResult<DecodedCoords> {
+    if !XTC_MAGICS.contains(&magic) {
+        return Err(api("magic number must be 1995 or 2023 (release assertion)"));
+    }
+    let n = c_int::try_from(natoms).map_err(|_| api("too many atoms"))?;
+    if stream.len() < 4 || stream[..4] != n.to_be_bytes() {
+        return Err(api("the block does not start with the expected atom count"));
+    }
+    let mut x = vec![[0.0f32; 3]; natoms];
+    let mut precision = 0.0f32;
+    let mut consumed = 0usize;
+    // SAFETY: `x` has room for `natoms` atoms and the block is for `natoms` atoms; the
+    // caller guarantees that GROMACS wrote it, so GROMACS stays inside its buffers.
+    let rc = unsafe {
+        ffi::gmxo_xdr3dfcoord_decode(
+            stream.as_ptr(),
+            stream.len(),
+            n,
+            magic,
+            x.as_mut_ptr().cast(),
+            &raw mut precision,
+            &raw mut consumed,
+        )
+    };
+    if !xdr_status(rc, "xdr3dfcoord (decode)")? {
+        return Err(GmxError::FileIo("GROMACS reported failure while decoding".to_owned()));
+    }
+    Ok(DecodedCoords { x, precision, consumed })
+}
+
+/// Encode `x` with GROMACS and decode the result with GROMACS.
+///
+/// # Errors
+/// As [`xdr3dfcoord_encode`].
+pub fn xdr3dfcoord_roundtrip(
+    x: &[RVec],
+    precision: f32,
+    magic: i32,
+) -> GmxResult<(Vec<u8>, DecodedCoords)> {
+    let bytes = xdr3dfcoord_encode(x, precision, magic)?;
+    // SAFETY: GROMACS wrote `bytes` a moment ago, for `x.len()` atoms.
+    let decoded = unsafe { xdr3dfcoord_decode(&bytes, x.len(), magic)? };
+    Ok((bytes, decoded))
+}
+
+// ---------------------------------------------------------------------------
+// XTC files.
+
+/// A frame as GROMACS passes it to `write_xtc` or returns it from `read_next_xtc`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OracleXtcFrame {
+    /// MD step.
+    pub step: i64,
+    /// Time in ps.
+    pub time: f32,
+    /// Box.
+    pub box_: Matrix3,
+    /// Coordinates.
+    pub x: Vec<RVec>,
+    /// Precision.
+    pub precision: f32,
+}
+
+fn c_path(path: &std::path::Path) -> GmxResult<std::ffi::CString> {
+    let s = path.to_str().ok_or_else(|| api("path must be UTF-8"))?;
+    std::ffi::CString::new(s).map_err(|_| api("path must not contain NUL"))
+}
+
+/// `open_xtc(path, "w")`, `write_xtc` per frame, `close_xtc`.
+///
+/// # Errors
+/// [`GmxError::Api`] if `path` exists (GROMACS would rename it to a backup), the frames
+/// differ in size, or a frame is outside the defined range of `xdr3dfcoord`.
+pub fn xtc_write_file(path: &std::path::Path, frames: &[OracleXtcFrame]) -> GmxResult<()> {
+    if path.exists() {
+        return Err(api("refusing to overwrite: GROMACS would make a backup"));
+    }
+    let natoms = frames.first().map_or(0, |f| f.x.len());
+    if natoms > XTC_1995_MAX_NATOMS {
+        return Err(api("too many atoms for this wrapper"));
+    }
+    let mut steps = Vec::new();
+    let mut times = Vec::new();
+    let mut boxes = Vec::new();
+    let mut x = Vec::new();
+    let mut precisions = Vec::new();
+    for f in frames {
+        if f.x.len() != natoms {
+            return Err(api("all frames must have the same number of atoms"));
+        }
+        if !xtc_encode_is_defined(&f.x, f.precision) {
+            return Err(api("xdr3dfcoord is undefined for these coordinates"));
+        }
+        steps.push(f.step);
+        times.push(f.time);
+        boxes.extend_from_slice(f.box_.as_flattened());
+        x.extend_from_slice(f.x.as_flattened());
+        precisions.push(f.precision);
+    }
+    let cpath = c_path(path)?;
+    let nframes = c_int::try_from(frames.len()).map_err(|_| api("too many frames"))?;
+    let natoms = c_int::try_from(natoms).map_err(|_| api("too many atoms"))?;
+    let _guard = serial();
+    // SAFETY: every array holds `nframes` entries (times 9 for boxes, times 3 natoms
+    // for x); the path is NUL-terminated and does not exist; inputs are in the defined
+    // range of xdr3dfcoord.
+    let rc = unsafe {
+        ffi::gmxo_xtc_write_file(
+            cpath.as_ptr(),
+            nframes,
+            natoms,
+            steps.as_ptr(),
+            times.as_ptr(),
+            boxes.as_ptr(),
+            x.as_ptr(),
+            precisions.as_ptr(),
+        )
+    };
+    if !xdr_status(rc, "write_xtc")? {
+        return Err(GmxError::FileIo("write_xtc reported failure".to_owned()));
+    }
+    Ok(())
+}
+
+/// `read_first_xtc` and `read_next_xtc` until the end of the file.
+///
+/// # Safety
+/// `path` must be an XTC file written by GROMACS (or bitwise equal to one) in which
+/// every frame has `natoms` atoms: GROMACS aborts the process on a wrong magic number
+/// and writes out of bounds on corrupted coordinate data.
+///
+/// # Errors
+/// [`GmxError::Api`] if the file does not exist or is not a whole number of frames by
+/// its own headers; [`GmxError::FileIo`] if GROMACS reports failure.
+pub unsafe fn xtc_read_file(
+    path: &std::path::Path,
+    natoms: usize,
+    max_frames: usize,
+) -> GmxResult<Vec<OracleXtcFrame>> {
+    let bytes = std::fs::read(path).map_err(|e| api(&format!("cannot read file: {e}")))?;
+    if bytes.len() < 8
+        || !XTC_MAGICS.contains(&i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    {
+        return Err(api("not an XTC file (GROMACS would abort)"));
+    }
+    let cpath = c_path(path)?;
+    let n = c_int::try_from(natoms).map_err(|_| api("too many atoms"))?;
+    let maxf = c_int::try_from(max_frames).map_err(|_| api("too many frames"))?;
+    let mut steps = vec![0i64; max_frames];
+    let mut times = vec![0f32; max_frames];
+    let mut precisions = vec![0f32; max_frames];
+    let mut boxes = vec![0f32; 9 * max_frames];
+    let mut x = vec![0f32; 3 * natoms * max_frames];
+    let mut nframes: c_int = 0;
+    let _guard = serial();
+    // SAFETY: the output arrays hold `max_frames` frames of `natoms` atoms; the caller
+    // guarantees a well-formed file with that atom count.
+    let rc = unsafe {
+        ffi::gmxo_xtc_read_file(
+            cpath.as_ptr(),
+            n,
+            maxf,
+            steps.as_mut_ptr(),
+            times.as_mut_ptr(),
+            boxes.as_mut_ptr(),
+            x.as_mut_ptr(),
+            precisions.as_mut_ptr(),
+            &raw mut nframes,
+        )
+    };
+    if !xdr_status(rc, "read_xtc")? {
+        return Err(GmxError::FileIo("GROMACS reported failure while reading".to_owned()));
+    }
+    let mut out = Vec::new();
+    for f in 0..nframes as usize {
+        let mut box_ = [[0.0f32; 3]; 3];
+        box_.as_flattened_mut().copy_from_slice(&boxes[9 * f..9 * f + 9]);
+        let xs = x[3 * natoms * f..3 * natoms * (f + 1)].as_chunks::<3>().0.to_vec();
+        out.push(OracleXtcFrame {
+            step: steps[f],
+            time: times[f],
+            box_,
+            x: xs,
+            precision: precisions[f],
+        });
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// TRR files.
+
+/// A TRR frame as a mixed-precision GROMACS writes or returns it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OracleTrrFrame {
+    /// MD step.
+    pub step: i64,
+    /// Time in ps.
+    pub time: f32,
+    /// Lambda.
+    pub lambda: f32,
+    /// True if the file stored this frame in double precision (reading only).
+    pub double: bool,
+    /// Box.
+    pub box_: Option<Matrix3>,
+    /// Coordinates.
+    pub x: Option<Vec<RVec>>,
+    /// Velocities.
+    pub v: Option<Vec<RVec>>,
+    /// Forces.
+    pub f: Option<Vec<RVec>>,
+}
+
+fn flat_or_zero(v: Option<&Vec<RVec>>, natoms: usize, out: &mut Vec<f32>) -> GmxResult<()> {
+    match v {
+        Some(v) if v.len() == natoms => out.extend_from_slice(v.as_flattened()),
+        Some(_) => return Err(api("vector count differs from natoms")),
+        None => out.resize(out.len() + 3 * natoms, 0.0),
+    }
+    Ok(())
+}
+
+/// `gmx_trr_open(path, "w")`, `gmx_trr_write_frame` per frame, `gmx_trr_close`.
+///
+/// # Errors
+/// [`GmxError::Api`] if `path` exists, a vector set has the wrong length, or a frame
+/// has neither box nor vectors (GROMACS could not read it back).
+pub fn trr_write_file(
+    path: &std::path::Path,
+    natoms: usize,
+    frames: &[OracleTrrFrame],
+) -> GmxResult<()> {
+    if path.exists() {
+        return Err(api("refusing to overwrite: GROMACS would make a backup"));
+    }
+    if natoms >= (u32::MAX / 3) as usize {
+        return Err(api("too many atoms (release assertion)"));
+    }
+    for fr in frames {
+        let vectors = fr.x.is_some() || fr.v.is_some() || fr.f.is_some();
+        if fr.box_.is_none() && (!vectors || natoms == 0) {
+            return Err(api(
+                "GROMACS cannot determine the precision of this frame (fatal error or division by zero)",
+            ));
+        }
+    }
+    let (mut steps, mut times, mut lambdas, mut flags) = (vec![], vec![], vec![], vec![]);
+    let (mut boxes, mut x, mut v, mut f) = (vec![], vec![], vec![], vec![]);
+    for fr in frames {
+        steps.push(fr.step);
+        times.push(fr.time);
+        lambdas.push(fr.lambda);
+        flags.push(
+            c_int::from(fr.box_.is_some())
+                | (c_int::from(fr.x.is_some()) << 1)
+                | (c_int::from(fr.v.is_some()) << 2)
+                | (c_int::from(fr.f.is_some()) << 3),
+        );
+        boxes.extend_from_slice(fr.box_.unwrap_or_default().as_flattened());
+        flat_or_zero(fr.x.as_ref(), natoms, &mut x)?;
+        flat_or_zero(fr.v.as_ref(), natoms, &mut v)?;
+        flat_or_zero(fr.f.as_ref(), natoms, &mut f)?;
+    }
+    let cpath = c_path(path)?;
+    let nframes = c_int::try_from(frames.len()).map_err(|_| api("too many frames"))?;
+    let n = c_int::try_from(natoms).map_err(|_| api("too many atoms"))?;
+    let _guard = serial();
+    // SAFETY: all arrays hold `nframes` entries of the stated shapes; the path is
+    // NUL-terminated and new.
+    let rc = unsafe {
+        ffi::gmxo_trr_write_file(
+            cpath.as_ptr(),
+            nframes,
+            n,
+            steps.as_ptr(),
+            times.as_ptr(),
+            lambdas.as_ptr(),
+            flags.as_ptr(),
+            boxes.as_ptr(),
+            x.as_ptr(),
+            v.as_ptr(),
+            f.as_ptr(),
+        )
+    };
+    if !xdr_status(rc, "gmx_trr_write_frame")? {
+        return Err(GmxError::FileIo("gmx_trr_write_frame reported failure".to_owned()));
+    }
+    Ok(())
+}
+
+/// `gmx_trr_read_frame_header` and `gmx_trr_read_frame_data` until the end of the file.
+///
+/// # Safety
+/// `path` must be a well-formed TRR file in which every frame has `natoms` atoms and
+/// no legacy blocks: GROMACS aborts the process on a wrong magic number or legacy
+/// content and reads `natoms` vectors whatever the sizes say.
+///
+/// # Errors
+/// [`GmxError::Api`] if the file cannot be read or does not start with the TRR magic
+/// number; [`GmxError::FileIo`] if GROMACS reports failure.
+pub unsafe fn trr_read_file(
+    path: &std::path::Path,
+    natoms: usize,
+    max_frames: usize,
+) -> GmxResult<Vec<OracleTrrFrame>> {
+    let bytes = std::fs::read(path).map_err(|e| api(&format!("cannot read file: {e}")))?;
+    if bytes.len() < 4 || bytes[..4] != 1993_i32.to_be_bytes() {
+        return Err(api("not a TRR file (GROMACS would abort)"));
+    }
+    let cpath = c_path(path)?;
+    let n = c_int::try_from(natoms).map_err(|_| api("too many atoms"))?;
+    let maxf = c_int::try_from(max_frames).map_err(|_| api("too many frames"))?;
+    let mut steps = vec![0i64; max_frames];
+    let mut times = vec![0f32; max_frames];
+    let mut lambdas = vec![0f32; max_frames];
+    let mut flags = vec![0 as c_int; max_frames];
+    let mut is_double = vec![0 as c_int; max_frames];
+    let mut boxes = vec![0f32; 9 * max_frames];
+    let mut x = vec![0f32; 3 * natoms * max_frames];
+    let mut v = x.clone();
+    let mut f = x.clone();
+    let mut nframes: c_int = 0;
+    let _guard = serial();
+    // SAFETY: the output arrays hold `max_frames` frames of `natoms` atoms; the caller
+    // guarantees a well-formed file with that atom count.
+    let rc = unsafe {
+        ffi::gmxo_trr_read_file(
+            cpath.as_ptr(),
+            n,
+            maxf,
+            steps.as_mut_ptr(),
+            times.as_mut_ptr(),
+            lambdas.as_mut_ptr(),
+            flags.as_mut_ptr(),
+            is_double.as_mut_ptr(),
+            boxes.as_mut_ptr(),
+            x.as_mut_ptr(),
+            v.as_mut_ptr(),
+            f.as_mut_ptr(),
+            &raw mut nframes,
+        )
+    };
+    if !xdr_status(rc, "gmx_trr_read_frame")? {
+        return Err(GmxError::FileIo("GROMACS reported failure while reading".to_owned()));
+    }
+    let take = |src: &[f32], i: usize, present: bool| {
+        present.then(|| src[3 * natoms * i..3 * natoms * (i + 1)].as_chunks::<3>().0.to_vec())
+    };
+    let mut out = Vec::new();
+    for i in 0..nframes as usize {
+        let box_ = (flags[i] & 1 != 0).then(|| {
+            let mut b = [[0.0f32; 3]; 3];
+            b.as_flattened_mut().copy_from_slice(&boxes[9 * i..9 * i + 9]);
+            b
+        });
+        out.push(OracleTrrFrame {
+            step: steps[i],
+            time: times[i],
+            lambda: lambdas[i],
+            double: is_double[i] != 0,
+            box_,
+            x: take(&x, i, flags[i] & 2 != 0),
+            v: take(&v, i, flags[i] & 4 != 0),
+            f: take(&f, i, flags[i] & 8 != 0),
+        });
+    }
+    Ok(out)
+}

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! File formats of gromacs-rs (layer L0).
+//!
+//! Phase 2a builds this crate one port unit at a time. Present so far:
+//!
+//! * [`xdr`]: the XDR (RFC 4506) primitives all binary GROMACS formats are made of;
+//! * [`xdr3d`]: the lossy compressed coordinate block of XTC files (`xdr3dfcoord`),
+//!   bit-exact with GROMACS in both directions;
+//! * [`xtc`]: XTC trajectory frames and files;
+//! * [`trr`]: TRR trajectory frames and files, single and double precision.
+//!
+//! Everything works on byte buffers in memory; opening, seeking and file locking belong
+//! to the frame-level readers and writers that come next.
+#![forbid(unsafe_code)]
+
+pub mod trr;
+pub mod xdr;
+pub mod xdr3d;
+pub mod xtc;
+
+pub use xdr::{XdrReader, XdrWriter};

@@ -110,3 +110,56 @@ tests = [
     "crates/gmx-oracle/tests/differential_pbc.rs",
 ]
 note = "pbc_dx_omp-style thread variants and the 1-D screw quirk: see module docs and docs/findings.md"
+
+[[item]]
+rust = "crates/gmx-io/src/xdr3d.rs"
+upstream = [
+    "src/gromacs/fileio/libxdrf.cpp",
+    "src/gromacs/fileio/xdrf.h",
+]
+symbols = [
+    "xdr3dfcoord", "sendBits", "sendInts", "receiveBits", "receiveInts",
+    "sizeOfInt", "sizeOfInts", "magicints", "maxAbsoluteInt", "XTC_MAGIC",
+    "XTC_NEW_MAGIC", "XTC_1995_MAX_NATOMS",
+]
+tolerance = "T0"
+status = "verified"
+tests = [
+    "crates/gmx-io/src/xdr3d.rs",
+    "crates/gmx-io/tests/refdata.rs",
+    "crates/gmx-io/tests/properties.rs",
+    "crates/gmx-oracle/tests/differential_xdr.rs",
+]
+note = "encode and decode; frame headers and seeking (xtcio.cpp, rest of libxdrf.cpp) are the next unit; deviations F-10 to F-14 in docs/findings.md"
+
+[[item]]
+rust = "crates/gmx-io/src/xtc.rs"
+upstream = ["src/gromacs/fileio/xtcio.cpp", "src/gromacs/fileio/xtcio.h"]
+symbols = [
+    "write_xtc", "read_first_xtc", "read_next_xtc", "xtc_header", "xtc_coord",
+    "check_xtc_magic",
+]
+tolerance = "T0"
+status = "verified"
+tests = [
+    "crates/gmx-io/tests/xtc.rs",
+    "crates/gmx-oracle/tests/differential_xtc.rs",
+]
+note = "frames located by walking headers; the heuristic frame search of libxdrf.cpp (xtc_get_next_frame_start, xdr_xtc_seek_*) is deliberately not reproduced"
+
+[[item]]
+rust = "crates/gmx-io/src/trr.rs"
+upstream = ["src/gromacs/fileio/trrio.cpp", "src/gromacs/fileio/trrio.h"]
+symbols = [
+    "gmx_trr_header_t", "gmx_trr_write_frame", "gmx_trr_read_frame",
+    "gmx_trr_read_frame_header", "gmx_trr_read_frame_data", "nFloatSize",
+    "sc_trrMaxAtomCount",
+]
+tolerance = "T0"
+status = "verified"
+tests = [
+    "crates/gmx-io/tests/trr.rs",
+    "crates/gmx-oracle/tests/differential_trr.rs",
+]
+note = "single and double precision kept as stored; upstream aborts become errors"
+

@@ -173,7 +173,7 @@ gromacs-rs/
 |---|---|---|---|---|
 | `gmx-core` | L0 | Units, `Real`/`Precision`, vectors, box, PBC, errors, Threefry (13- and 20-round) | no | — |
 | `gmx-topology` | L0 | Atoms, molecule types, interaction lists, exclusions, reverse topology | no | gmx-core |
-| `gmx-io` | L0 | TPR (read+write), TRR, XTC, TNG, H5MD, GRO, PDB, mmCIF, CPT, EDR, XVG, MRC, TOP/ITP, MDP | no | molly (XTC), quick-xml |
+| `gmx-io` | L0 | TPR (read+write), TRR, XTC, TNG, H5MD, GRO, PDB, mmCIF, CPT, EDR, XVG, MRC, TOP/ITP, MDP | no | quick-xml (XTC codec is in-house, ADR 0005) |
 | `gmx-simd` | L0 | Runtime-dispatched SIMD, scalar reference | **yes** | pulp, core::arch |
 | `gmx-accel` | L0 | `Device`, `Stream`, `Event`, `Buffer`, capability classes | **yes** | cubecl, cudarc, wgpu |
 | `gmx-kernel` | L0 | Single-source kernel layer, vendor-kernel escape hatch | **yes** | cubecl |
@@ -611,3 +611,5 @@ Control-plane and UI work starts in Phase 4 so that every later phase is observa
 11. Human approval of the `unsafe` blocks in `gmx-oracle` (CLAUDE.md rule 2) and human review of the Phase 1 units; `PORTING.toml` stays at `verified` until then.
 12. One of eight mutations of `pbc.rs` survives: `d2new_c <= margin * d2new` against `<` in `set_pbc`'s shift-vector search. Neither random nor exact-tie lattice boxes reach the tie. Either construct an input or show that it cannot matter.
 13. Test gaps named by the independent review, to close at the start of Phase 2: `pbc_dx`/`pbc_dx_d` after `set_pbc_dd` (the shim only calls `set_pbc`; the reviewer's own 1.27 M comparisons matched); screw PBC with more than one DD cell in x; Threefry use patterns with reseeding, repeated restart and use after an error; distributions on engines other than a fresh 64-bit-counter engine; distribution parameter edge values; boxes at ±1 ulp of the skew limits and at extreme scales; order-sensitive tests for `gmx-core::sum`. `Pbc` has public fields: inconsistent hand-built values can index out of range.
+14. Findings F-10 to F-14 in `fileio/libxdrf.cpp` (`docs/findings.md`) were observed on the strict oracle build only. F-14 (out-of-bounds writes when reading a corrupted `.xtc`) should be confirmed on an unmodified release build and, if confirmed, reported to the GROMACS developers privately first; owner decision.
+15. The XTC benchmark compares in-memory Rust with C++ through `xdrstdio` on a temporary file (GROMACS exports no memory XDR stream). The ratio therefore includes stdio cost on the C++ side; a like-for-like figure needs the file-level writer of the next unit.

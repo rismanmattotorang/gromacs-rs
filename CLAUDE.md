@@ -18,6 +18,7 @@ it is normative. `paper/gromacs-rs.pdf` holds the proofs behind the design rules
 ```
 crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-core     L0    errors, units, math, Threefry RNG, PBC, reproducible sum
+               gmx-io       L0    XDR, XTC, TRR (Phase 2a in progress)
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata
 apps/        gmx-studio (Tauri 2 + React + Nivo + Mol*), gmx-tui (Ratatui)   [not started]
@@ -31,9 +32,11 @@ paper/       technical report (LaTeX; build with tectonic)
 PORTING.toml ledger of every ported file → upstream file, symbols, tolerance, tests
 ```
 
-Current state (2026-12-20): **Phases 0 and 1 are done** (SPECS §15). Threefry, the
-distributions and all of `pbc.cpp` that needs no topology are bit-exact against the
-oracle. Next is Phase 2 (files and topology). `docs/parity.md` says what exists.
+Current state (2026-12-21): **Phases 0 and 1 are done** (SPECS §15); **Phase 2a is in
+progress**. Threefry, the distributions and all of `pbc.cpp` that needs no topology are
+bit-exact against the oracle, and so are the XDR primitives and the XTC coordinate codec
+(`xdr3dfcoord`), XTC frames and TRR frames. Next units: GRO/G96, PDB, EDR, index files,
+checkpoint. `docs/parity.md` says what exists.
 
 ## Commands
 

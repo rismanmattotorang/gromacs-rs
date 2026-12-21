@@ -10,11 +10,15 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include <limits>
 #include <vector>
 
+#include "gromacs/fileio/trrio.h"
+#include "gromacs/fileio/xdrf.h"
+#include "gromacs/fileio/xtcio.h"
 #include "gromacs/math/units.h"
 #include "gromacs/pbcutil/ishift.h"
 #include "gromacs/pbcutil/pbc.h"
@@ -464,3 +468,316 @@ int gmxo_shift_index_to_x_dim(int shiftIndex)
 }
 
 } // extern "C"
+
+// ---------------------------------------------------------------------------
+// XDR primitives and compressed coordinates (fileio/libxdrf.cpp).
+//
+// GROMACS only exports the stdio flavour of XDR, so each call goes through an
+// anonymous temporary file. Status: 1 = success (the GROMACS convention), 0 = GROMACS
+// reported failure, negative = shim problem (-1 no temporary file, -2 exception,
+// -3 output buffer too small).
+
+namespace
+{
+
+//! Copy the contents of \p fp to \p out; returns false if it does not fit.
+bool slurp(FILE* fp, unsigned char* out, std::size_t cap, std::size_t* len)
+{
+    std::fflush(fp);
+    const long n = std::ftell(fp);
+    std::rewind(fp);
+    *len = n < 0 ? 0 : static_cast<std::size_t>(n);
+    if (n < 0 || *len > cap)
+    {
+        return false;
+    }
+    return std::fread(out, 1, *len, fp) == *len;
+}
+
+} // namespace
+
+extern "C"
+{
+
+//! xdr_int, xdr_float, xdr_double, xdr_int64, xdr_string, xdr_opaque, xdr_vector(float) in this order.
+int gmxo_xdr_primitives(int i, float f, double d, int64_t l, const char* str, const unsigned char* opaque, unsigned int nOpaque, const float* vec, unsigned int nVec, unsigned char* out, std::size_t cap, std::size_t* len)
+{
+    FILE* fp = std::tmpfile();
+    if (fp == nullptr)
+    {
+        return -1;
+    }
+    int rc = 1;
+    try
+    {
+        XDR xdrs;
+        xdrstdio_create(&xdrs, fp, XDR_ENCODE);
+        std::vector<char>          s(str, str + std::strlen(str) + 1);
+        char*                      sp = s.data();
+        std::vector<unsigned char> o(opaque, opaque + nOpaque);
+        std::vector<float>         v(vec, vec + nVec);
+        rc = rc && xdr_int(&xdrs, &i);
+        rc = rc && xdr_float(&xdrs, &f);
+        rc = rc && xdr_double(&xdrs, &d);
+        rc = rc && xdr_int64(&xdrs, &l);
+        rc = rc && xdr_string(&xdrs, &sp, static_cast<unsigned int>(s.size()));
+        rc = rc && xdr_opaque(&xdrs, reinterpret_cast<char*>(o.data()), nOpaque);
+        rc = rc && xdr_vector(&xdrs, reinterpret_cast<char*>(v.data()), nVec, sizeof(float), reinterpret_cast<xdrproc_t>(xdr_float));
+        xdr_destroy(&xdrs);
+    }
+    catch (...)
+    {
+        rc = -2;
+    }
+    if (!slurp(fp, out, cap, len) && rc > 0)
+    {
+        rc = -3;
+    }
+    std::fclose(fp);
+    return rc;
+}
+
+/*! xdr3dfcoord, encoding. The caller guarantees a valid magic number, natoms within the
+ * limit of that magic number, and coordinates for which GROMACS has defined behaviour
+ * (see the Rust wrapper). */
+int gmxo_xdr3dfcoord_encode(const float* x, int natoms, float precision, int magic, unsigned char* out, std::size_t cap, std::size_t* len)
+{
+    FILE* fp = std::tmpfile();
+    if (fp == nullptr)
+    {
+        return -1;
+    }
+    int rc = 0;
+    try
+    {
+        XDR xdrs;
+        xdrstdio_create(&xdrs, fp, XDR_ENCODE);
+        std::vector<float> copy(x, x + 3 * static_cast<std::size_t>(natoms));
+        copy.resize(copy.size() + 3); // xdr3dfcoord may not be given a null pointer
+        int   size = natoms;
+        float prec = precision;
+        rc         = xdr3dfcoord(&xdrs, copy.data(), &size, &prec, magic);
+        xdr_destroy(&xdrs);
+    }
+    catch (...)
+    {
+        rc = -2;
+    }
+    if (!slurp(fp, out, cap, len) && rc > 0)
+    {
+        rc = -3;
+    }
+    std::fclose(fp);
+    return rc;
+}
+
+/*! xdr3dfcoord, decoding \p len bytes. \p x has room for \p natoms atoms. The caller
+ * guarantees that the stream was written by GROMACS for exactly \p natoms atoms:
+ * GROMACS does not validate the stream and writes out of bounds for corrupt input. */
+int gmxo_xdr3dfcoord_decode(const unsigned char* in, std::size_t len, int natoms, int magic, float* x, float* precision, std::size_t* consumed)
+{
+    FILE* fp = std::tmpfile();
+    if (fp == nullptr)
+    {
+        return -1;
+    }
+    int rc = 0;
+    try
+    {
+        if (std::fwrite(in, 1, len, fp) != len)
+        {
+            std::fclose(fp);
+            return -1;
+        }
+        std::rewind(fp);
+        XDR xdrs;
+        xdrstdio_create(&xdrs, fp, XDR_DECODE);
+        std::vector<float> buf(3 * static_cast<std::size_t>(natoms) + 3);
+        int                size = natoms;
+        rc                      = xdr3dfcoord(&xdrs, buf.data(), &size, precision, magic);
+        if (size != natoms)
+        {
+            rc = 0;
+        }
+        else
+        {
+            std::memcpy(x, buf.data(), 3 * static_cast<std::size_t>(natoms) * sizeof(float));
+        }
+        const long pos = std::ftell(fp);
+        *consumed      = pos < 0 ? 0 : static_cast<std::size_t>(pos);
+        xdr_destroy(&xdrs);
+    }
+    catch (...)
+    {
+        rc = -2;
+    }
+    std::fclose(fp);
+    return rc;
+}
+
+} // extern "C"
+
+// ---------------------------------------------------------------------------
+// XTC files (fileio/xtcio.cpp). Status as above: 1 success, 0 GROMACS failure,
+// -2 exception. GROMACS aborts on a missing file or a wrong magic number; the Rust
+// wrapper excludes both.
+
+extern "C"
+{
+
+//! write_xtc for \p nframes frames of \p natoms atoms to a new file.
+int gmxo_xtc_write_file(const char* path, int nframes, int natoms, const int64_t* steps, const float* times, const float* boxes9, const float* x, const float* precisions)
+{
+    try
+    {
+        t_fileio* fio = open_xtc(path, "w");
+        int       rc  = 1;
+        for (int f = 0; f < nframes && rc == 1; f++)
+        {
+            matrix box;
+            std::memcpy(box, boxes9 + 9 * f, sizeof(box));
+            std::vector<float> copy(3 * static_cast<std::size_t>(natoms) + 3);
+            std::memcpy(copy.data(), x + 3 * static_cast<std::size_t>(natoms) * f, 3 * static_cast<std::size_t>(natoms) * sizeof(float));
+            rc = write_xtc(fio, natoms, steps[f], times[f], box, reinterpret_cast<const rvec*>(copy.data()), precisions[f]);
+        }
+        close_xtc(fio);
+        return rc;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+//! read_first_xtc / read_next_xtc: up to \p maxFrames frames of exactly \p natoms atoms.
+int gmxo_xtc_read_file(const char* path, int natoms, int maxFrames, int64_t* steps, float* times, float* boxes9, float* x, float* precisions, int* nframes)
+{
+    *nframes = 0;
+    try
+    {
+        t_fileio* fio = open_xtc(path, "r");
+        int       n   = 0;
+        int64_t   step;
+        real      time, prec;
+        matrix    box;
+        rvec*     xr = nullptr;
+        gmx_bool  bOK;
+        int       rc = 1;
+        int       ok = read_first_xtc(fio, &n, &step, &time, box, &xr, &prec, &bOK);
+        if (ok && n != natoms)
+        {
+            rc = 0;
+            ok = 0;
+        }
+        while (ok && *nframes < maxFrames)
+        {
+            const int f = *nframes;
+            steps[f]    = step;
+            times[f]    = time;
+            precisions[f] = prec;
+            std::memcpy(boxes9 + 9 * f, box, sizeof(box));
+            std::memcpy(x + 3 * static_cast<std::size_t>(natoms) * f, xr, 3 * static_cast<std::size_t>(natoms) * sizeof(float));
+            (*nframes)++;
+            ok = read_next_xtc(fio, natoms, &step, &time, box, xr, &prec, &bOK);
+        }
+        if (!bOK)
+        {
+            rc = 0;
+        }
+        sfree(xr);
+        close_xtc(fio);
+        return rc;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+} // extern "C"
+
+// ---------------------------------------------------------------------------
+// TRR files (fileio/trrio.cpp). Flags per frame: 1 box, 2 x, 4 v, 8 f.
+
+extern "C"
+{
+
+int gmxo_trr_write_file(const char* path, int nframes, int natoms, const int64_t* steps, const float* times, const float* lambdas, const int* flags, const float* boxes9, const float* x, const float* v, const float* f)
+{
+    try
+    {
+        t_fileio*         fio = gmx_trr_open(path, "w");
+        const std::size_t n3  = 3 * static_cast<std::size_t>(natoms);
+        for (int i = 0; i < nframes; i++)
+        {
+            matrix box;
+            std::memcpy(box, boxes9 + 9 * i, sizeof(box));
+            gmx_trr_write_frame(fio, steps[i], times[i], lambdas[i], (flags[i] & 1) ? box : nullptr, natoms,
+                                (flags[i] & 2) ? reinterpret_cast<const rvec*>(x + n3 * i) : nullptr,
+                                (flags[i] & 4) ? reinterpret_cast<const rvec*>(v + n3 * i) : nullptr,
+                                (flags[i] & 8) ? reinterpret_cast<const rvec*>(f + n3 * i) : nullptr);
+        }
+        gmx_trr_close(fio);
+        return 1;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+int gmxo_trr_read_file(const char* path, int natoms, int maxFrames, int64_t* steps, float* times, float* lambdas, int* flags, int* isDouble, float* boxes9, float* x, float* v, float* f, int* nframes)
+{
+    *nframes = 0;
+    try
+    {
+        t_fileio*         fio = gmx_trr_open(path, "r");
+        const std::size_t n3  = 3 * static_cast<std::size_t>(natoms);
+        int               rc  = 1;
+        while (*nframes < maxFrames)
+        {
+            gmx_trr_header_t header;
+            gmx_bool         bOK;
+            if (!gmx_trr_read_frame_header(fio, &header, &bOK))
+            {
+                if (!bOK)
+                {
+                    rc = 0;
+                }
+                break;
+            }
+            if (header.natoms != natoms)
+            {
+                rc = 0;
+                break;
+            }
+            const int i = *nframes;
+            matrix    box;
+            if (!gmx_trr_read_frame_data(fio, &header, box, reinterpret_cast<rvec*>(x + n3 * i), reinterpret_cast<rvec*>(v + n3 * i), reinterpret_cast<rvec*>(f + n3 * i)))
+            {
+                rc = 0;
+                break;
+            }
+            steps[i]   = header.step;
+            times[i]   = header.t;
+            lambdas[i] = header.lambda;
+            flags[i]   = (header.box_size ? 1 : 0) | (header.x_size ? 2 : 0) | (header.v_size ? 4 : 0) | (header.f_size ? 8 : 0);
+            const unsigned int any = header.box_size ? header.box_size / 9 : (header.x_size ? header.x_size : (header.v_size ? header.v_size : header.f_size)) / (3 * static_cast<unsigned int>(natoms));
+            isDouble[i]            = (any == 8) ? 1 : 0;
+            if (header.box_size)
+            {
+                std::memcpy(boxes9 + 9 * i, box, sizeof(box));
+            }
+            (*nframes)++;
+        }
+        gmx_trr_close(fio);
+        return rc;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+} // extern "C"
+

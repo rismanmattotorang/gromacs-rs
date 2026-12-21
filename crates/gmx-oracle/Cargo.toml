@@ -18,6 +18,7 @@ unsafe = true
 gmx-core.workspace = true
 
 [dev-dependencies]
+gmx-io.workspace = true
 gmx-testkit.workspace = true
 
 [lints]

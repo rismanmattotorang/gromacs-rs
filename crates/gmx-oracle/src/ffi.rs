@@ -209,4 +209,85 @@ unsafe extern "C" {
     pub(crate) fn gmxo_xyz_to_shift_index(x: c_int, y: c_int, z: c_int) -> c_int;
     pub(crate) fn gmxo_shift_index_to_xyz(shift_index: c_int, out3: *mut c_int);
     pub(crate) fn gmxo_shift_index_to_x_dim(shift_index: c_int) -> c_int;
+    pub(crate) fn gmxo_xdr_primitives(
+        i: c_int,
+        f: f32,
+        d: f64,
+        l: i64,
+        str_: *const c_char,
+        opaque: *const u8,
+        n_opaque: c_uint,
+        vec: *const f32,
+        n_vec: c_uint,
+        out: *mut u8,
+        cap: usize,
+        len: *mut usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_xdr3dfcoord_encode(
+        x: *const f32,
+        natoms: c_int,
+        precision: f32,
+        magic: c_int,
+        out: *mut u8,
+        cap: usize,
+        len: *mut usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_xdr3dfcoord_decode(
+        input: *const u8,
+        len: usize,
+        natoms: c_int,
+        magic: c_int,
+        x: *mut f32,
+        precision: *mut f32,
+        consumed: *mut usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_xtc_write_file(
+        path: *const c_char,
+        nframes: c_int,
+        natoms: c_int,
+        steps: *const i64,
+        times: *const f32,
+        boxes9: *const f32,
+        x: *const f32,
+        precisions: *const f32,
+    ) -> c_int;
+    pub(crate) fn gmxo_xtc_read_file(
+        path: *const c_char,
+        natoms: c_int,
+        max_frames: c_int,
+        steps: *mut i64,
+        times: *mut f32,
+        boxes9: *mut f32,
+        x: *mut f32,
+        precisions: *mut f32,
+        nframes: *mut c_int,
+    ) -> c_int;
+    pub(crate) fn gmxo_trr_write_file(
+        path: *const c_char,
+        nframes: c_int,
+        natoms: c_int,
+        steps: *const i64,
+        times: *const f32,
+        lambdas: *const f32,
+        flags: *const c_int,
+        boxes9: *const f32,
+        x: *const f32,
+        v: *const f32,
+        f: *const f32,
+    ) -> c_int;
+    pub(crate) fn gmxo_trr_read_file(
+        path: *const c_char,
+        natoms: c_int,
+        max_frames: c_int,
+        steps: *mut i64,
+        times: *mut f32,
+        lambdas: *mut f32,
+        flags: *mut c_int,
+        is_double: *mut c_int,
+        boxes9: *mut f32,
+        x: *mut f32,
+        v: *mut f32,
+        f: *mut f32,
+        nframes: *mut c_int,
+    ) -> c_int;
 }

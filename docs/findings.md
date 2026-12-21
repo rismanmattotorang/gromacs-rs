@@ -18,6 +18,11 @@ independent confirmation first.
 | F-7 | `generateCanonical`, `NormalDistribution<float>` | 2027 computes `float(u64) / 2^64` with a 1.0 → 0.0 replacement, and the float normal transform in double. Both differ from the 2024-era description in the first draft of the spec. | as 2027 (T0) | `refdata.rs`, `differential_random.rs` |
 | F-8 | `ThreeFry2x64General<R, 0>` | With no internal counter bits, the third draw makes `increment` write `ctr[2]`, one past the array: undefined behaviour. In the oracle build the first block repeats without an error. This is the configuration the integrators use (`update.cpp`, `coupling.cpp`), where at most two values are drawn per restart. | the third draw is an error ("exhausted"), as for every other width | unit tests in `threefry.rs`; not compared with the oracle beyond two draws |
 | F-9 | `ThreeFry2x64General::restart` | A refused `restart` (reserved counter bits set) throws before regenerating the block, leaving the old block and index in place. | the engine is reset before the error is returned, so later draws differ from upstream until the next successful restart | rustdoc of `restart`; not compared |
+| F-10 | `xdr3dfcoord` (encode), `magicints` | The loop `while (smallidx < LASTIDX && magicints[smallidx] < mindiff)` can leave `smallidx` at 73, one past the table, and `maxidx = min(LASTIDX, smallidx + 8)` reads `magicints[73]` already from `smallidx` 65 (all neighbouring atoms more than 2,642,245 units apart): out-of-bounds reads, undefined behaviour. | index limited to the last entry (72); frames stay readable by GROMACS; documented deviation | `properties.rs::far_apart_atoms_use_the_last_table_entry` |
+| F-11 | `xdr3dfcoord` (encode) | `SQR(dx) + SQR(dy) + SQR(dz) >= smaller * smaller` is computed in `int`. Inside a run each difference is below `smallnum`, so the sum overflows once `smallnum` exceeds 26,754 (from table entry 48, where it is 32,768), and `smaller * smaller` overflows from entry 52 (`smaller` ≥ 46,341). The size index can rise eight entries above its start, so frames whose closest neighbours are more than 8,192 units apart (start above entry 39) can reach this: undefined behaviour. In the oracle build the bytes written differ from both the wrapped and the exact evaluation. | exact (64-bit) evaluation; the stream is valid either way, only the size adaptation differs; documented deviation | `differential_xdr.rs` (guarded: the oracle is asked only when the smallest neighbour distance is at most 8,192 units or no run of close atoms can occur); `properties.rs` round trips beyond |
+| F-12 | `sendBits`, `receiveBits`, `sizeOfInt` | (a) `sendInts` pads with up to 63 zero bits in one `sendBits` call, which shifts an `int` by 32 or more: undefined. It needs a packed field of at least 48 bits and an atom at the exact minimum in x and y, so it is uncommon (9 of 960 generated frames in the review) but occurs in valid data. (b) `receiveBits` computes the mask `(1 << 32) - 1` for a 32-bit field: undefined; reached when an extent is 2^30 units or more, because (c) `sizeOfInt` shifts a signed `1` past bit 30 and so reports 32 bits where 31 suffice. | (a) zero, as every compiler produces; (b) all 32 bits; (c) the 32 preserved, since it fixes the layout | `differential_xdr.rs` (a: matches; b: guarded, extents below 2^30), `xdr3d.rs` unit tests |
+| F-13 | `xdr3dfcoord` (encode), unrepresentable input | A scaled coordinate beyond ±2,147,483,520, or NaN, is converted to `int` anyway (undefined), the frame is written, and only then 0 is returned. A frame whose extent overflows returns 0 after the header was written. | nothing is written, `GmxError::Range` | `properties.rs::unrepresentable_coordinates_are_refused_and_nothing_is_written` |
+| F-14 | `xdr3dfcoord` (decode), corrupted input | No validation of the stream: `smallidx` from the file indexes `magicints` unchecked (and is moved by ±1 per atom without a bound); a run length of up to 30 values is read into 30 `int`s and written to the output without checking the atom count (heap overflow by up to 9 atoms); the stored byte count is passed to `xdr_opaque` even if larger than the buffer allocated from the atom count; an atom count that differs from the caller's only prints a warning and continues into the caller's buffer. | every case is `GmxError::InvalidInput`, `FileIo` or `InconsistentInput` (a count *below* the caller's is accepted, as upstream); allocation is bounded by the bytes present | `properties.rs::corrupted_input_never_panics` (36,000 damaged frames), `absurd_headers_do_not_allocate`, `wrong_atom_count_and_truncation_are_errors` |
 
 ## Consequences for gromacs-rs
 
@@ -44,3 +49,25 @@ Both are fixed; `differential_pbc.rs::triclinic_unit_cell_with_nan_coordinates_a
 compares 106,200 such atoms with the oracle. The lesson is in `docs/porting.md`: a guard
 in the port must be exactly the set of inputs on which upstream fails, and the oracle
 wrapper must not hide the rest.
+
+## Phase 2a, unit 1: XDR and compressed coordinates (2026-12-21)
+
+F-10 to F-14 are all in `fileio/libxdrf.cpp`. Two of them were found the hard way: the
+first differential run disagreed on 2 of about 1,200 frames, and both reductions led to
+undefined behaviour upstream (F-11, then F-12a as a debug-build panic in the port),
+not to a porting error. The oracle wrapper now asks GROMACS only where its `int`
+arithmetic is defined (`xtc_encode_is_defined` in `crates/gmx-oracle/src/oracle.rs`,
+written independently of the port in 64-bit arithmetic) and the port's behaviour outside
+that set is covered by round-trip properties instead.
+
+F-14 is the one with consequences outside this project: a crafted `.xtc` file can make
+GROMACS write past a heap buffer. It has not been reported upstream; it needs
+confirmation on an unmodified release build first (SPECS §18).
+
+The independent review (2026-12-21) found no defect in the port after 70,000 frames of
+its own and 400,000 corrupted streams against a literal translation of the upstream
+reader. It found the oracle guard one too wide at an extent of exactly 2^30 − 1 units
+(GROMACS then decodes its own output wrongly: F-12b), found the guard far narrower than
+necessary elsewhere, and corrected three statements above. The first version of the port
+also turned "fewer atoms in the file than the caller expects" into an error, which
+upstream accepts; that is restored.

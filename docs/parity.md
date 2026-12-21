@@ -2,7 +2,7 @@
 
 Status of each upstream module. "Verified" means reference-data, differential (oracle)
 and property tests pass at the stated tolerance class (SPECS §13.2). The ledger of
-files is `PORTING.toml`; this page is the human summary. Last updated 2026-12-20.
+files is `PORTING.toml`; this page is the human summary. Last updated 2026-12-21.
 
 | Upstream module | Rust location | Status | Class | Notes |
 |---|---|---|---|---|
@@ -19,6 +19,11 @@ files is `PORTING.toml`; this page is the human summary. Last updated 2026-12-20
 | `pbcutil/mshift.cpp`, `rmpbc.cpp`, `do_pbc_mtop` | — | Phase 2 | | need the molecule graph |
 | `pbcutil/boxutilities.cpp` | — | Phase 5 | | with pressure coupling |
 | `utility/vec.h`, `vectypes.h` | `gmx-core::math` | partial | T0 | only what `pbc` needs |
+| `fileio/libxdrf.cpp` (`xdr3dfcoord`) | `gmx-io::xdr3d` | verified | T0 | both directions; 2,095 generated frames (575,000 atoms) and 45 frames of 7 upstream `.xtc` files byte-identical; deviations F-10–F-14 |
+| XDR primitives (`external/rpc_xdr`, `fileio/xdrd.cpp`) | `gmx-io::xdr` | verified | T0 | written from RFC 4506, not ported (ADR 0005); int, int64, float, double, opaque, string, float vector |
+| `fileio/xtcio.cpp` | `gmx-io::xtc` | verified | T0 | files written by both identical (30 files, 115 frames), 45 frames of upstream files read identically; frame index by headers instead of upstream's heuristic search |
+| `fileio/trrio.cpp` | `gmx-io::trr` | verified | T0 | 40 generated files (113 frames) identical; 37 frames of 6 upstream files, single and double precision |
+| `fileio/groio.cpp`, `g96io.cpp`, `pdbio.cpp`, `enxio.cpp`, `checkpoint.cpp`, index files | — | Phase 2a | | |
 | everything else | — | not started | | see SPECS §15 |
 
 New in gromacs-rs (no upstream counterpart): `gmx-core::sum` (reproducible fixed-shape

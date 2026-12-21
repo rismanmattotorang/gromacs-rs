@@ -242,6 +242,7 @@ criteria: [`SPECS.md` §15](SPECS.md#15-roadmap-and-exit-gates).
 
 ```
 crates/gmx-core      L0 substrate: errors, units, math, Threefry, distributions, PBC, sums
+crates/gmx-io        L0 file formats: XDR, XTC, TRR (Phase 2a, in progress)
 crates/gmx-oracle    C-ABI shim over the pinned C++ GROMACS, differential tests
 crates/gmx-testkit   deterministic generators, standard boxes, bit and ulp comparisons
 xtask/               vendors · oracle · check · validate · bench

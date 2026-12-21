@@ -32,11 +32,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "gmx-io"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-testkit",
+]
+
+[[package]]
 name = "gmx-oracle"
 version = "0.1.0"
 dependencies = [
  "cc",
  "gmx-core",
+ "gmx-io",
  "gmx-testkit",
 ]
 

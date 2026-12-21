@@ -11,6 +11,7 @@
 
 pub mod boxes;
 pub mod cmp;
+pub mod coords;
 pub mod refdata;
 
 use gmx_core::random::{DefaultRandomEngine, RandomDomain};

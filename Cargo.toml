@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gmx-core", "crates/gmx-oracle", "crates/gmx-testkit", "xtask"]
+members = ["crates/gmx-core", "crates/gmx-io", "crates/gmx-oracle", "crates/gmx-testkit", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ authors = ["Gaussian R&D Team"]
 
 [workspace.dependencies]
 gmx-core = { path = "crates/gmx-core", version = "0.1.0" }
+gmx-io = { path = "crates/gmx-io", version = "0.1.0" }
 gmx-testkit = { path = "crates/gmx-testkit" }
 
 [workspace.lints.rust]

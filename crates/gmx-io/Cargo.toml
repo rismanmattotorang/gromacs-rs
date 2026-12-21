@@ -1,0 +1,21 @@
+[package]
+name = "gmx-io"
+description = "gromacs-rs file formats: XDR primitives and the XTC coordinate codec (more formats follow in Phase 2)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 0
+
+[dependencies]
+gmx-core.workspace = true
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true
