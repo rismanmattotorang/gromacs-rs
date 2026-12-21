@@ -290,4 +290,31 @@ unsafe extern "C" {
         f: *mut f32,
         nframes: *mut c_int,
     ) -> c_int;
+    pub(crate) fn gmxo_gro_natoms(path: *const c_char) -> c_int;
+    pub(crate) fn gmxo_gro_read(
+        path: *const c_char,
+        natoms: c_int,
+        title: *mut c_char,
+        title_cap: usize,
+        resnr: *mut c_int,
+        resind: *mut c_int,
+        resnames8: *mut c_char,
+        names8: *mut c_char,
+        x: *mut f32,
+        v: *mut f32,
+        box9: *mut f32,
+        nres: *mut c_int,
+    ) -> c_int;
+    pub(crate) fn gmxo_gro_write(
+        path: *const c_char,
+        title: *const c_char,
+        natoms: c_int,
+        resnr: *const c_int,
+        resind: *const c_int,
+        resnames8: *const c_char,
+        names8: *const c_char,
+        x: *const f32,
+        v: *const f32,
+        box9: *const f32,
+    ) -> c_int;
 }

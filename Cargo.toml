@@ -29,6 +29,8 @@ todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
 undocumented_unsafe_blocks = "deny"
+# Loops over the three dimensions index several arrays at once and mirror upstream.
+needless_range_loop = "allow"
 
 [profile.release]
 opt-level = 3

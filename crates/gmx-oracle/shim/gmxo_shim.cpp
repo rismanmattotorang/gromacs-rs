@@ -16,10 +16,13 @@
 #include <limits>
 #include <vector>
 
+#include "gromacs/fileio/groio.h"
 #include "gromacs/fileio/trrio.h"
 #include "gromacs/fileio/xdrf.h"
 #include "gromacs/fileio/xtcio.h"
 #include "gromacs/math/units.h"
+#include "gromacs/topology/atoms.h"
+#include "gromacs/topology/symtab.h"
 #include "gromacs/pbcutil/ishift.h"
 #include "gromacs/pbcutil/pbc.h"
 #include "gromacs/random/normaldistribution.h"
@@ -772,6 +775,95 @@ int gmxo_trr_read_file(const char* path, int natoms, int maxFrames, int64_t* ste
         }
         gmx_trr_close(fio);
         return rc;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+} // extern "C"
+
+// ---------------------------------------------------------------------------
+// GRO files (fileio/groio.cpp). Names are exchanged in cells of 8 bytes,
+// NUL-terminated. GROMACS aborts on malformed files; the Rust wrapper only passes
+// files the port has parsed.
+
+extern "C"
+{
+
+int gmxo_gro_natoms(const char* path)
+{
+    try
+    {
+        int natoms = -1;
+        get_coordnum(path, &natoms);
+        return natoms;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+//! gmx_gro_read_conf. Arrays hold \p natoms entries; \p title holds \p titleCap bytes.
+int gmxo_gro_read(const char* path, int natoms, char* title, std::size_t titleCap, int* resnr, int* resind, char* resnames8, char* names8, float* x, float* v, float* box9, int* nres)
+{
+    try
+    {
+        t_symtab symtab;
+        open_symtab(&symtab);
+        t_atoms atoms;
+        init_t_atoms(&atoms, natoms, FALSE);
+        char*  name = nullptr;
+        matrix box;
+        gmx_gro_read_conf(path, &symtab, &name, &atoms, reinterpret_cast<rvec*>(x), reinterpret_cast<rvec*>(v), box);
+        std::memcpy(box9, box, sizeof(box));
+        std::snprintf(title, titleCap, "%s", name);
+        sfree(name);
+        *nres = atoms.nres;
+        for (int i = 0; i < natoms; i++)
+        {
+            const int r = atoms.atom[i].resind;
+            resind[i]   = r;
+            resnr[i]    = atoms.resinfo[r].nr;
+            std::snprintf(resnames8 + 8 * i, 8, "%s", *atoms.resinfo[r].name);
+            std::snprintf(names8 + 8 * i, 8, "%s", *atoms.atomname[i]);
+        }
+        done_atom(&atoms);
+        done_symtab(&symtab);
+        return 1;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+//! write_conf_p. \p v may be null. One residue per run of equal \p resind.
+int gmxo_gro_write(const char* path, const char* title, int natoms, const int* resnr, const int* resind, const char* resnames8, const char* names8, const float* x, const float* v, const float* box9)
+{
+    try
+    {
+        t_symtab symtab;
+        open_symtab(&symtab);
+        t_atoms atoms;
+        init_t_atoms(&atoms, natoms, FALSE);
+        int nres = 0;
+        for (int i = 0; i < natoms; i++)
+        {
+            atoms.atom[i].resind = resind[i];
+            atoms.atomname[i]    = put_symtab(&symtab, names8 + 8 * i);
+            t_atoms_set_resinfo(&atoms, i, &symtab, resnames8 + 8 * i, resnr[i], ' ', 0, ' ');
+            nres = std::max(nres, resind[i] + 1);
+        }
+        atoms.nres = nres;
+        matrix box;
+        std::memcpy(box, box9, sizeof(box));
+        write_conf_p(path, title, &atoms, reinterpret_cast<const rvec*>(x), reinterpret_cast<const rvec*>(v), box);
+        done_atom(&atoms);
+        done_symtab(&symtab);
+        return 1;
     }
     catch (...)
     {

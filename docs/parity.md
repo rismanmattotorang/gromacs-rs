@@ -23,7 +23,8 @@ files is `PORTING.toml`; this page is the human summary. Last updated 2026-12-21
 | XDR primitives (`external/rpc_xdr`, `fileio/xdrd.cpp`) | `gmx-io::xdr` | verified | T0 | written from RFC 4506, not ported (ADR 0005); int, int64, float, double, opaque, string, float vector |
 | `fileio/xtcio.cpp` | `gmx-io::xtc` | verified | T0 | files written by both identical (30 files, 115 frames), 45 frames of upstream files read identically; frame index by headers instead of upstream's heuristic search |
 | `fileio/trrio.cpp` | `gmx-io::trr` | verified | T0 | 40 generated files (113 frames) identical; 37 frames of 6 upstream files, single and double precision |
-| `fileio/groio.cpp`, `g96io.cpp`, `pdbio.cpp`, `enxio.cpp`, `checkpoint.cpp`, index files | — | Phase 2a | | |
+| `fileio/groio.cpp` | `gmx-io::gro` | verified | T0 | 36 upstream files (41,513 atoms) and 21 unusual hand-made files read identically; 120 generated files written byte-identically; C text parsing (`strtod`, `sscanf`, `fgets2`, `%f`) in `gmx-io::ctext` |
+| `fileio/g96io.cpp`, `pdbio.cpp`, `enxio.cpp`, `checkpoint.cpp`, index files | — | Phase 2a | | not on the path to the reference engine; after TPR reading |
 | everything else | — | not started | | see SPECS §15 |
 
 New in gromacs-rs (no upstream counterpart): `gmx-core::sum` (reproducible fixed-shape

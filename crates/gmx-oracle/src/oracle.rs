@@ -1300,3 +1300,173 @@ pub unsafe fn trr_read_file(
     }
     Ok(out)
 }
+
+// ---------------------------------------------------------------------------
+// GRO files.
+
+/// A structure as `gmx_gro_read_conf` returns it or `write_conf_p` takes it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OracleConf {
+    /// Title.
+    pub title: String,
+    /// Residue number of each atom's residue.
+    pub resnr: Vec<i32>,
+    /// Residue index of each atom.
+    pub resind: Vec<i32>,
+    /// Residue name of each atom's residue.
+    pub resnames: Vec<String>,
+    /// Atom names.
+    pub names: Vec<String>,
+    /// Coordinates.
+    pub x: Vec<RVec>,
+    /// Velocities (zeros if the file had none; `None` when writing without).
+    pub v: Option<Vec<RVec>>,
+    /// Box.
+    pub box_: Matrix3,
+    /// Number of residues.
+    pub nres: i32,
+}
+
+fn cells8(names: &[String]) -> GmxResult<Vec<std::ffi::c_char>> {
+    let mut out = vec![0 as std::ffi::c_char; 8 * names.len()];
+    for (i, n) in names.iter().enumerate() {
+        let b = n.as_bytes();
+        if b.len() > 7 || b.contains(&0) {
+            return Err(api("names are limited to 7 bytes without NUL"));
+        }
+        for (k, c) in b.iter().enumerate() {
+            out[8 * i + k] = *c as std::ffi::c_char;
+        }
+    }
+    Ok(out)
+}
+
+fn from_cells8(cells: &[std::ffi::c_char]) -> Vec<String> {
+    cells
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| {
+            let bytes: Vec<u8> = c.iter().take_while(|b| **b != 0).map(|b| *b as u8).collect();
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+        .collect()
+}
+
+/// `gmx_gro_read_conf` on the first frame of a `.gro` file.
+///
+/// # Safety
+/// The file must be a well-formed GRO file with at least one frame: GROMACS aborts the
+/// process on malformed input. Residue and atom names must be shorter than 8 bytes.
+///
+/// # Errors
+/// [`GmxError::Api`] if the file cannot be read.
+pub unsafe fn gro_read(path: &std::path::Path) -> GmxResult<OracleConf> {
+    if !path.is_file() {
+        return Err(api("no such file (GROMACS would abort)"));
+    }
+    let cpath = c_path(path)?;
+    let _guard = serial();
+    // SAFETY: the caller guarantees a well-formed file.
+    let n = unsafe { ffi::gmxo_gro_natoms(cpath.as_ptr()) };
+    let natoms = usize::try_from(n).map_err(|_| api("cannot read the atom count"))?;
+    let mut title = vec![0 as std::ffi::c_char; 4200];
+    let mut resnr = vec![0 as c_int; natoms];
+    let mut resind = vec![0 as c_int; natoms];
+    let mut resnames = vec![0 as std::ffi::c_char; 8 * natoms];
+    let mut names = vec![0 as std::ffi::c_char; 8 * natoms];
+    let mut x = vec![[0f32; 3]; natoms];
+    let mut v = vec![[0f32; 3]; natoms];
+    let mut box_ = [[0f32; 3]; 3];
+    let mut nres: c_int = 0;
+    // SAFETY: all arrays hold `natoms` entries as the shim expects; the caller
+    // guarantees a well-formed file.
+    let rc = unsafe {
+        ffi::gmxo_gro_read(
+            cpath.as_ptr(),
+            n,
+            title.as_mut_ptr(),
+            title.len(),
+            resnr.as_mut_ptr(),
+            resind.as_mut_ptr(),
+            resnames.as_mut_ptr(),
+            names.as_mut_ptr(),
+            x.as_mut_ptr().cast(),
+            v.as_mut_ptr().cast(),
+            box_.as_mut_ptr().cast(),
+            &raw mut nres,
+        )
+    };
+    if !xdr_status(rc, "gmx_gro_read_conf")? {
+        return Err(GmxError::FileIo("gmx_gro_read_conf failed".to_owned()));
+    }
+    let title_bytes: Vec<u8> = title.iter().take_while(|b| **b != 0).map(|b| *b as u8).collect();
+    Ok(OracleConf {
+        title: String::from_utf8_lossy(&title_bytes).into_owned(),
+        resnr,
+        resind,
+        resnames: from_cells8(&resnames),
+        names: from_cells8(&names),
+        x,
+        v: Some(v),
+        box_,
+        nres,
+    })
+}
+
+/// `write_conf_p` to a new file.
+///
+/// # Errors
+/// [`GmxError::Api`] if `path` exists, the title is empty (GROMACS writes a random
+/// quotation) or contains NUL, the arrays differ in length, a residue index is out of
+/// order, or a name is too long for the shim.
+pub fn gro_write(path: &std::path::Path, conf: &OracleConf) -> GmxResult<()> {
+    if path.exists() {
+        return Err(api("refusing to overwrite: GROMACS would make a backup"));
+    }
+    let n = conf.x.len();
+    if conf.title.is_empty() {
+        return Err(api("empty title: GROMACS writes a random quotation"));
+    }
+    if [conf.resnr.len(), conf.resind.len(), conf.resnames.len(), conf.names.len()]
+        .iter()
+        .any(|l| *l != n)
+        || conf.v.as_ref().is_some_and(|v| v.len() != n)
+    {
+        return Err(api("arrays differ in length"));
+    }
+    let mut last = -1;
+    for r in &conf.resind {
+        if *r != last && *r != last + 1 {
+            return Err(api("residue indices must start at 0 and rise by at most one"));
+        }
+        last = *r;
+    }
+    let title = std::ffi::CString::new(conf.title.as_str()).map_err(|_| api("NUL in title"))?;
+    let resnames = cells8(&conf.resnames)?;
+    let names = cells8(&conf.names)?;
+    let cpath = c_path(path)?;
+    let natoms = c_int::try_from(n).map_err(|_| api("too many atoms"))?;
+    let _guard = serial();
+    // SAFETY: all arrays hold `natoms` entries (names in cells of 8 bytes, each
+    // NUL-terminated); residue indices are within 0..natoms; `v` is null or holds
+    // `natoms` vectors.
+    let rc = unsafe {
+        ffi::gmxo_gro_write(
+            cpath.as_ptr(),
+            title.as_ptr(),
+            natoms,
+            conf.resnr.as_ptr(),
+            conf.resind.as_ptr(),
+            resnames.as_ptr(),
+            names.as_ptr(),
+            conf.x.as_ptr().cast(),
+            conf.v.as_ref().map_or(std::ptr::null(), |v| v.as_ptr().cast()),
+            conf.box_.as_ptr().cast(),
+        )
+    };
+    if !xdr_status(rc, "write_conf_p")? {
+        return Err(GmxError::FileIo("write_conf_p failed".to_owned()));
+    }
+    Ok(())
+}

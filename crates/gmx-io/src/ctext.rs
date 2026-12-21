@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! The pieces of the C library that GROMACS text formats are defined by: `strtod`,
+//! `strtol`, `sscanf("%d")`, `fgets2` and `printf("%w.pf")`, in the "C" locale.
+//!
+//! GROMACS reads fixed-format text with these functions, so what counts as a number,
+//! where it ends and what happens to the rest of the field is whatever they do. This
+//! module reproduces that for the inputs the formats use, on byte slices.
+
+/// C `isspace` in the "C" locale.
+#[must_use]
+pub const fn is_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// Number of leading white-space bytes.
+#[must_use]
+pub fn skip_space(s: &[u8]) -> usize {
+    s.iter().take_while(|b| is_space(**b)).count()
+}
+
+fn eq_ignore_case(s: &[u8], word: &[u8]) -> bool {
+    s.len() >= word.len() && s[..word.len()].eq_ignore_ascii_case(word)
+}
+
+/// `strtod`: the value of the longest prefix of `s` (after white space) that is a
+/// number, and the number of bytes consumed. `None` if there is no number (`strtod`
+/// then returns 0 and sets `endptr` to the start).
+///
+/// Decimal and hexadecimal floats, `inf`, `infinity` and `nan` with an optional
+/// `(n-char-sequence)` are accepted, as in C99. The result is correctly rounded, as
+/// with glibc and the macOS C library.
+#[must_use]
+pub fn strtod(s: &[u8]) -> Option<(f64, usize)> {
+    let start = skip_space(s);
+    let mut i = start;
+    let negative = match s.get(i) {
+        Some(b'-') => {
+            i += 1;
+            true
+        }
+        Some(b'+') => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    let sign = |v: f64| if negative { -v } else { v };
+    let rest = &s[i..];
+    if eq_ignore_case(rest, b"infinity") {
+        return Some((sign(f64::INFINITY), i + 8));
+    }
+    if eq_ignore_case(rest, b"inf") {
+        return Some((sign(f64::INFINITY), i + 3));
+    }
+    if eq_ignore_case(rest, b"nan") {
+        let mut end = i + 3;
+        if s.get(end) == Some(&b'(') {
+            let inner = s[end + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+                .count();
+            if s.get(end + 1 + inner) == Some(&b')') {
+                end += inner + 2;
+            }
+        }
+        return Some((sign(f64::NAN), end));
+    }
+    if eq_ignore_case(rest, b"0x") {
+        if let Some((v, n)) = hex_float(&rest[2..]) {
+            return Some((sign(v), i + 2 + n));
+        }
+        // "0x" without hex digits: the number is the "0".
+        return Some((sign(0.0), i + 1));
+    }
+    let digits = |from: usize| s[from..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let int_digits = digits(i);
+    let mut end = i + int_digits;
+    let mut frac_digits = 0;
+    if s.get(end) == Some(&b'.') {
+        frac_digits = digits(end + 1);
+        if int_digits + frac_digits > 0 {
+            end += 1 + frac_digits;
+        }
+    }
+    if int_digits + frac_digits == 0 {
+        return None;
+    }
+    if matches!(s.get(end), Some(b'e' | b'E')) {
+        let mut j = end + 1;
+        if matches!(s.get(j), Some(b'+' | b'-')) {
+            j += 1;
+        }
+        let exp_digits = digits(j);
+        if exp_digits > 0 {
+            end = j + exp_digits;
+        }
+    }
+    // The slice holds only ASCII digits, '.', 'e', signs: valid UTF-8 and a valid
+    // Rust float literal.
+    let text = std::str::from_utf8(&s[i..end]).ok()?;
+    let v: f64 = text.parse().ok()?;
+    Some((sign(v), end))
+}
+
+/// Hexadecimal significand and optional binary exponent after `0x`.
+fn hex_float(s: &[u8]) -> Option<(f64, usize)> {
+    let hex = |b: u8| (b as char).to_digit(16);
+    let mut i = 0;
+    let mut mantissa: u64 = 0;
+    let mut exponent: i64 = 0;
+    let mut any = false;
+    let mut sticky = false;
+    let mut seen_point = false;
+    loop {
+        match s.get(i) {
+            Some(b'.') if !seen_point => seen_point = true,
+            Some(b) => {
+                let Some(d) = hex(*b) else { break };
+                any = true;
+                if mantissa >> 59 == 0 {
+                    mantissa = (mantissa << 4) | u64::from(d);
+                    if seen_point {
+                        exponent -= 4;
+                    }
+                } else {
+                    sticky |= d != 0;
+                    if !seen_point {
+                        exponent += 4;
+                    }
+                }
+            }
+            None => break,
+        }
+        i += 1;
+    }
+    if !any {
+        return None;
+    }
+    // A trailing '.' without digits after it still belongs to the number in C.
+    if matches!(s.get(i), Some(b'p' | b'P')) {
+        let mut j = i + 1;
+        let neg = match s.get(j) {
+            Some(b'-') => {
+                j += 1;
+                true
+            }
+            Some(b'+') => {
+                j += 1;
+                false
+            }
+            _ => false,
+        };
+        let n = s[j..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if n > 0 {
+            let mut e: i64 = 0;
+            for b in &s[j..j + n] {
+                e = (e * 10 + i64::from(b - b'0')).min(1_000_000);
+            }
+            exponent += if neg { -e } else { e };
+            i = j + n;
+        }
+    }
+    // Sixty significant bits plus a sticky bit round correctly to 53.
+    let m = (mantissa << 1) | u64::from(sticky);
+    let v = (m as f64) * 2f64.powi((exponent - 1).clamp(-2200, 2200) as i32);
+    Some((v, i))
+}
+
+/// `strtol(s, &end, 10)`: value (saturating at the limits of `long`) and bytes
+/// consumed; `(0, 0)` if there is no number.
+#[must_use]
+pub fn strtol(s: &[u8]) -> (i64, usize) {
+    let mut i = skip_space(s);
+    let negative = match s.get(i) {
+        Some(b'-') => {
+            i += 1;
+            true
+        }
+        Some(b'+') => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    let n = s[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+    if n == 0 {
+        return (0, 0);
+    }
+    let mut v: i64 = 0;
+    for b in &s[i..i + n] {
+        let d = i64::from(b - b'0');
+        v = if negative {
+            v.saturating_mul(10).saturating_sub(d)
+        } else {
+            v.saturating_mul(10).saturating_add(d)
+        };
+    }
+    (v, i + n)
+}
+
+/// `sscanf(s, "%d", &v)`: the integer and bytes consumed, or `None` if the
+/// conversion fails. Values outside `int` wrap (the C result is undefined there).
+#[must_use]
+pub fn scan_int(s: &[u8]) -> Option<(i32, usize)> {
+    match strtol(s) {
+        (_, 0) => None,
+        (v, n) => Some((v as i32, n)),
+    }
+}
+
+/// `sscanf(s, "%Ns", buf)`: the next run of at most `max` non-space bytes after white
+/// space, and the bytes consumed. `None` at the end of the string.
+#[must_use]
+pub fn scan_word(s: &[u8], max: usize) -> Option<(&[u8], usize)> {
+    let start = skip_space(s);
+    let len = s[start..].iter().take(max).take_while(|b| !is_space(**b)).count();
+    (len > 0).then(|| (&s[start..start + len], start + len))
+}
+
+/// The lines of a text file as `fgets2` returns them: split at `\n`, cut at the first
+/// `\r` and at the first NUL. A last line without a newline is returned too.
+pub fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (line, tail) = match rest.iter().position(|b| *b == b'\n') {
+            Some(n) => (&rest[..n], &rest[n + 1..]),
+            None => (rest, &rest[rest.len()..]),
+        };
+        rest = tail;
+        let cut = line.iter().position(|b| *b == b'\r' || *b == 0).unwrap_or(line.len());
+        Some(&line[..cut])
+    })
+}
+
+/// `printf("%W.Pf", v)`: fixed notation, right-aligned in `width`. Infinite values
+/// print as `inf`/`-inf`; NaN prints as `nan` (the sign of a NaN is printed by glibc
+/// and not by macOS; it is dropped here).
+#[must_use]
+pub fn fmt_f(v: f64, width: usize, precision: usize) -> String {
+    if v.is_nan() {
+        format!("{:>width$}", "nan")
+    } else if v.is_infinite() {
+        format!("{:>width$}", if v > 0.0 { "inf" } else { "-inf" })
+    } else {
+        format!("{v:width$.precision$}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strtod_takes_the_longest_number() {
+        let cases: [(&str, Option<(f64, usize)>); 22] = [
+            ("1.5", Some((1.5, 3))),
+            ("  -2.25x", Some((-2.25, 7))),
+            ("+.5", Some((0.5, 3))),
+            ("5.", Some((5.0, 2))),
+            (".", None),
+            ("", None),
+            ("abc", None),
+            ("-", None),
+            ("1e3", Some((1000.0, 3))),
+            ("1e", Some((1.0, 1))),
+            ("1e+", Some((1.0, 1))),
+            ("1E-2z", Some((0.01, 4))),
+            ("1.2.3", Some((1.2, 3))),
+            ("0x10", Some((16.0, 4))),
+            ("0x1.8p1", Some((3.0, 7))),
+            ("0x", Some((0.0, 1))),
+            ("0xg", Some((0.0, 1))),
+            ("inf", Some((f64::INFINITY, 3))),
+            ("-Infinity!", Some((f64::NEG_INFINITY, 9))),
+            ("infin", Some((f64::INFINITY, 3))),
+            ("\t 7 8", Some((7.0, 3))),
+            ("1e400", Some((f64::INFINITY, 5))),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(strtod(text.as_bytes()), expected, "{text:?}");
+        }
+        let (v, n) = strtod(b"nan(abc)1").unwrap();
+        assert!(v.is_nan() && n == 8);
+        let (v, n) = strtod(b"NaN(").unwrap();
+        assert!(v.is_nan() && n == 3);
+        // Correct rounding of a long decimal and of a hex float beyond 53 bits.
+        assert_eq!(strtod(b"0.1").unwrap().0.to_bits(), 0.1_f64.to_bits());
+        assert_eq!(strtod(b"0x1.00000000000008p0").unwrap().0, 1.0);
+        assert_eq!(strtod(b"0x1.00000000000018p0").unwrap().0, 1.0 + 2.0 * f64::EPSILON);
+        assert_eq!(strtod(b"0x1.00000000000008001p0").unwrap().0, 1.0 + f64::EPSILON);
+    }
+
+    #[test]
+    fn integers_and_words() {
+        assert_eq!(strtol(b"  42abc"), (42, 4));
+        assert_eq!(strtol(b"-7"), (-7, 2));
+        assert_eq!(strtol(b"x"), (0, 0));
+        assert_eq!(strtol(b"+"), (0, 0));
+        assert_eq!(strtol(b"99999999999999999999").0, i64::MAX);
+        assert_eq!(scan_int(b" 12 3"), Some((12, 3)));
+        assert_eq!(scan_int(b""), None);
+        assert_eq!(scan_word(b"  SOLxx  OW", 5), Some((&b"SOLxx"[..], 7)));
+        assert_eq!(scan_word(b"ABCDEFG", 5), Some((&b"ABCDE"[..], 5)));
+        assert_eq!(scan_word(b"   ", 5), None);
+    }
+
+    #[test]
+    fn lines_follow_fgets2() {
+        let text = b"one\r\ntwo\n\nthr\0ee\nlast";
+        let got: Vec<&[u8]> = lines(text).collect();
+        assert_eq!(got, [&b"one"[..], b"two", b"", b"thr", b"last"]);
+        assert_eq!(lines(b"").count(), 0);
+        assert_eq!(lines(b"\n").count(), 1);
+    }
+
+    #[test]
+    fn fixed_formatting_matches_printf() {
+        assert_eq!(fmt_f(1.0005, 8, 3), "   1.000"); // 1.0005 is below the tie in binary
+        assert_eq!(fmt_f(0.5, 8, 0), "       0"); // ties to even
+        assert_eq!(fmt_f(1.5, 8, 0), "       2");
+        assert_eq!(fmt_f(-0.0004, 8, 3), "  -0.000");
+        assert_eq!(fmt_f(123456.789, 8, 3), "123456.789");
+        assert_eq!(fmt_f(f64::INFINITY, 8, 3), "     inf");
+        assert_eq!(fmt_f(f64::NEG_INFINITY, 8, 3), "    -inf");
+        assert_eq!(fmt_f(f64::NAN, 8, 3), "     nan");
+    }
+}

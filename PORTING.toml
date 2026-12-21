@@ -163,3 +163,19 @@ tests = [
 ]
 note = "single and double precision kept as stored; upstream aborts become errors"
 
+[[item]]
+rust = "crates/gmx-io/src/gro.rs"
+upstream = ["src/gromacs/fileio/groio.cpp", "src/gromacs/fileio/groio.h"]
+symbols = [
+    "get_coordnum", "get_w_conf", "gmx_gro_read_conf", "gro_next_x_or_v",
+    "write_hconf_box", "write_hconf_indexed_p", "write_hconf_p", "write_conf_p",
+]
+tolerance = "T0"
+status = "verified"
+tests = [
+    "crates/gmx-io/tests/gro.rs",
+    "crates/gmx-io/src/ctext.rs",
+    "crates/gmx-oracle/tests/differential_gro.rs",
+]
+note = "atoms as plain names (no t_atoms/symtab yet); write_hconf_mtop comes with gmx-topology; C text parsing in ctext.rs"
+

@@ -7,7 +7,7 @@ XML reference data copied unchanged from the GROMACS test suite at the pinned co
 |---|---|
 | `random/` | `src/gromacs/random/tests/refdata/` |
 | `pbcutil/` | `src/gromacs/pbcutil/tests/refdata/` |
-| `fileio/` | `src/gromacs/fileio/tests/refdata/` (XML); `src/testutils/simulationdatabase/` and `src/gromacs/trajectoryanalysis/tests/` (`.xtc` and `.trr` trajectories) |
+| `fileio/` | `src/gromacs/fileio/tests/refdata/` (XML); `src/testutils/simulationdatabase/` and `src/gromacs/trajectoryanalysis/tests/` (`.xtc`, `.trr` and `.gro` files) |
 
 Do not edit these files. To add data, copy the upstream file and name it in the test
 that reads it (`gmx_testkit::refdata`). Real values were written by a double-precision

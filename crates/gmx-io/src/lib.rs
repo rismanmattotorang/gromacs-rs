@@ -7,12 +7,15 @@
 //! * [`xdr3d`]: the lossy compressed coordinate block of XTC files (`xdr3dfcoord`),
 //!   bit-exact with GROMACS in both directions;
 //! * [`xtc`]: XTC trajectory frames and files;
+//! * [`gro`]: GRO structure files and trajectories;
 //! * [`trr`]: TRR trajectory frames and files, single and double precision.
 //!
 //! Everything works on byte buffers in memory; opening, seeking and file locking belong
 //! to the frame-level readers and writers that come next.
 #![forbid(unsafe_code)]
 
+pub mod ctext;
+pub mod gro;
 pub mod trr;
 pub mod xdr;
 pub mod xdr3d;
