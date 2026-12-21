@@ -22,6 +22,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-io       L0    XDR, XTC, TRR, GRO, TPR reader (Phase 2 in progress)
                gmx-bonded   L1    scalar bonded kernels (Phase 3 in progress)
                gmx-constraints L1 SETTLE (scalar path)
+               gmx-integrate L2   leap-frog update (integrator md)
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata
 apps/        gmx-studio (Tauri 2 + React + Nivo + Mol*), gmx-tui (Ratatui)   [not started]
@@ -39,7 +40,7 @@ Current state (2026-12-21): **Phases 0 and 1 are done** (SPECS §15); **Phase 2 
 progress**. Bit-exact against the oracle: Threefry, the distributions, all of `pbc.cpp`
 that needs no topology, XDR, the XTC codec, XTC/TRR/GRO files, the topology data model
 (`gmx-topology`), the run input file **reader** (`gmx-io::tpr`, versions 58–140) and,
-from Phase 3, the scalar bonded kernels (`gmx-bonded`, 26 function types) and SETTLE (`gmx-constraints`).
+from Phase 3, the scalar bonded kernels (`gmx-bonded`, 26 function types) SETTLE (`gmx-constraints`) and the leap-frog update (`gmx-integrate`).
 Not started: TPR writing, pull/AWH/rotation/swap parameters, G96, PDB, EDR, index files,
 checkpoint, and all of 2d (`grompp`, `pdb2gmx`). `docs/parity.md` says what exists;
 `docs/phase3-plan.md` is the plan for the reference engine.

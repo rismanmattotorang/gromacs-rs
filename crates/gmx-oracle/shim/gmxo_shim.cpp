@@ -35,7 +35,16 @@
 #include "gromacs/listed_forces/bonded.h"
 #include "gromacs/math/paddedvector.h"
 #include "gromacs/mdlib/constr.h"
+#include "gromacs/mdlib/gmx_omp_nthreads.h"
 #include "gromacs/mdlib/settle.h"
+#include "gromacs/mdlib/update.h"
+#include "gromacs/mdtypes/group.h"
+#include "gromacs/mdtypes/inputrec.h"
+#include "gromacs/mdtypes/md_enums.h"
+#include "gromacs/mdtypes/state.h"
+#include "gromacs/simd/simd.h"
+#include "gromacs/utility/alignedallocator.h"
+#include "gromacs/utility/matrix.h"
 #include "gromacs/utility/smalloc.h"
 #include "gromacs/utility/vec.h"
 #include "gromacs/pbcutil/ishift.h"
@@ -1690,6 +1699,115 @@ int gmxo_settle_proj(float dOH, float dHH, int nsettle, const int* iatoms, int n
                          gmx::arrayRefFromArray(reinterpret_cast<const gmx::RVec*>(x), natoms), derCopy,
                          gmx::arrayRefFromArray(reinterpret_cast<gmx::RVec*>(derp), natoms), calcvirAtomEnd, vir);
         std::memcpy(vir9, vir, sizeof(vir));
+        return 0;
+    }
+    catch (const std::exception&)
+    {
+        return -1;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+} // extern "C"
+
+// ---------------------------------------------------------------------------------
+// Leap-frog update
+// ---------------------------------------------------------------------------------
+
+extern "C" {
+
+//! What the update's SIMD kernel does in this build: 0 no SIMD, 1 fused, 2 unfused fma.
+int gmxo_simd_update_kind()
+{
+#if GMX_SIMD && GMX_SIMD_HAVE_REAL
+    return GMX_SIMD_HAVE_FMA ? 1 : 2;
+#else
+    return 0;
+#endif
+}
+
+/*! Update::update_coords for integrator md, one thread, no constraints.
+ *
+ *  lambda: ngtc velocity scaling factors (tcstat[].lambda); nhVxi: ngtc Nose-Hoover
+ *  velocities; cTC, cAcc: natoms group indices or null for "all in group 0".
+ *  accelKind: 0 none, 1 groups (ngacc x 3 accelerations), 2 cosine (cosAccel != 0).
+ *  partiallyFrozen: declares a freeze group frozen in y only, which selects the kernel
+ *  with per-dimension inverse masses. v is updated in place; xprime receives xp.
+ */
+int gmxo_update_md(int natoms, float dt, int64_t step, int etc, int epc, int nsttcouple, int nstpcouple, int ngtc, const float* lambda, const double* nhVxi, const unsigned short* cTC, int accelKind, int ngacc, const float* acceleration, const unsigned short* cAcc, float cosAccel, float vcos, int partiallyFrozen, const float* box9, const float* prM9, const float* invMass, const float* invMassPerDim, const float* x, float* v, const float* f, float* xprime)
+{
+    try
+    {
+        gmx_omp_nthreads_set(ModuleMultiThread::Update, 1);
+        t_inputrec ir;
+        ir.eI                             = IntegrationAlgorithm::MD;
+        ir.delta_t                        = dt;
+        ir.etc                            = static_cast<TemperatureCoupling>(etc);
+        ir.pressureCouplingOptions.epc    = static_cast<PressureCoupling>(epc);
+        ir.nsttcouple                     = nsttcouple;
+        ir.pressureCouplingOptions.nstpcouple = nstpcouple;
+        ir.opts.ngtc                      = ngtc;
+        ir.opts.ngfrz                     = 1;
+        // The destructor walks these per temperature coupling group.
+        snew(ir.opts.anneal_time, ngtc);
+        snew(ir.opts.anneal_temp, ngtc);
+        // Read by the constructor with Andersen coupling.
+        snew(ir.opts.tau_t, ngtc);
+        snew(ir.opts.ref_t, ngtc);
+        snew(ir.opts.nFreeze, 1);
+        ir.opts.nFreeze[0][YY] = partiallyFrozen ? 1 : 0;
+        ir.cos_accel               = accelKind == 2 ? cosAccel : 0;
+        ir.useConstantAcceleration = accelKind == 1;
+        if (accelKind == 1)
+        {
+            ir.opts.acceleration.resize(ngacc);
+            std::memcpy(ir.opts.acceleration.data(), acceleration, 3 * sizeof(float) * ngacc);
+        }
+        clear_mat(ir.deform);
+
+        std::vector<real> refT(ngtc, 300);
+        gmx_ekindata_t    ekind(refT, EnsembleTemperatureSetting::NotAvailable, 0, false, ir.cos_accel, 1);
+        for (int i = 0; i < ngtc; i++)
+        {
+            ekind.tcstat[i].lambda = lambda[i];
+        }
+        ekind.cosacc.cos_accel = ir.cos_accel;
+        ekind.cosacc.vcos      = vcos;
+
+        gmx::Update update(ir, ekind, nullptr);
+        update.updateAfterPartition(natoms, {},
+                                    cTC ? gmx::constArrayRefFromArray(cTC, natoms) : gmx::ArrayRef<const unsigned short>(),
+                                    cAcc ? gmx::constArrayRefFromArray(cAcc, natoms) : gmx::ArrayRef<const unsigned short>());
+
+        t_state state;
+        state.x.resizeWithPadding(natoms);
+        state.v.resizeWithPadding(natoms);
+        std::memcpy(state.x.data(), x, 3 * sizeof(float) * natoms);
+        std::memcpy(state.v.data(), v, 3 * sizeof(float) * natoms);
+        std::memcpy(state.box, box9, sizeof(matrix));
+        state.nosehoover_vxi.assign(nhVxi, nhVxi + ngtc);
+        gmx::PaddedVector<gmx::RVec> fp(natoms);
+        std::memcpy(fp.data(), f, 3 * sizeof(float) * natoms);
+        // The SIMD kernel loads whole registers of inverse masses.
+        std::vector<real, gmx::AlignedAllocator<real>> invMassPadded(natoms + 64, 0);
+        std::memcpy(invMassPadded.data(), invMass, sizeof(float) * natoms);
+        std::vector<ParticleType> ptype(natoms, ParticleType::Atom);
+        gmx::Matrix3x3            M;
+        for (int i = 0; i < 3; i++)
+        {
+            for (int j = 0; j < 3; j++)
+            {
+                M(i, j) = prM9[3 * i + j];
+            }
+        }
+        update.update_coords(ir, step, natoms, ptype, gmx::constArrayRefFromArray(invMassPadded.data(), natoms),
+                             gmx::constArrayRefFromArray(reinterpret_cast<const gmx::RVec*>(invMassPerDim), natoms), &state,
+                             fp.constArrayRefWithPadding(), nullptr, &ekind, M, etrtPOSITION, nullptr, false);
+        std::memcpy(v, state.v.data(), 3 * sizeof(float) * natoms);
+        std::memcpy(xprime, update.xp()->data(), 3 * sizeof(float) * natoms);
         return 0;
     }
     catch (const std::exception&)

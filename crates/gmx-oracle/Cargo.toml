@@ -22,6 +22,7 @@ gmx-io.workspace = true
 gmx-topology.workspace = true
 gmx-bonded.workspace = true
 gmx-constraints.workspace = true
+gmx-integrate.workspace = true
 gmx-testkit.workspace = true
 
 [lints]

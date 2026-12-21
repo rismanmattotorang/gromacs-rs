@@ -377,4 +377,34 @@ unsafe extern "C" {
         calcvir_atom_end: c_int,
         vir9: *mut f32,
     ) -> c_int;
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gmxo_update_md(
+        natoms: c_int,
+        dt: f32,
+        step: i64,
+        etc: c_int,
+        epc: c_int,
+        nsttcouple: c_int,
+        nstpcouple: c_int,
+        ngtc: c_int,
+        lambda: *const f32,
+        nh_vxi: *const f64,
+        ctc: *const u16,
+        accel_kind: c_int,
+        ngacc: c_int,
+        acceleration: *const f32,
+        cacc: *const u16,
+        cos_accel: f32,
+        vcos: f32,
+        partially_frozen: c_int,
+        box9: *const f32,
+        pr_m9: *const f32,
+        inv_mass: *const f32,
+        inv_mass_per_dim: *const f32,
+        x: *const f32,
+        v: *mut f32,
+        f: *const f32,
+        xprime: *mut f32,
+    ) -> c_int;
+    pub(crate) fn gmxo_simd_update_kind() -> c_int;
 }

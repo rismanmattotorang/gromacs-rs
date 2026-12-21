@@ -1844,3 +1844,140 @@ pub fn settle_proj(
     }
     Ok((derp, tensor))
 }
+
+/// Input of [`update_md`], mirroring what `Update::update_coords` reads for
+/// `integrator = md`.
+#[derive(Debug, Clone)]
+pub struct UpdateMdIn<'a> {
+    /// Time step.
+    pub dt: f32,
+    /// Step number.
+    pub step: i64,
+    /// `TemperatureCoupling` as its integer (0 to 6).
+    pub etc: i32,
+    /// `PressureCoupling` as its integer (0 to 5).
+    pub epc: i32,
+    /// `nsttcouple`.
+    pub nsttcouple: i32,
+    /// `nstpcouple`.
+    pub nstpcouple: i32,
+    /// `tcstat[].lambda`, one per temperature coupling group (at least one).
+    pub lambda: &'a [f32],
+    /// Nosé-Hoover velocities, one per group.
+    pub nh_vxi: &'a [f64],
+    /// Group of every atom, or empty.
+    pub tc_groups: &'a [u16],
+    /// Group accelerations; `Some` selects constant acceleration.
+    pub acceleration: Option<(&'a [RVec], &'a [u16])>,
+    /// `(cos_accel, vcos)`; `Some` selects cosine acceleration, `cos_accel` must not be 0.
+    pub cosine: Option<(f32, f32)>,
+    /// Declares partially frozen atoms (selects the kernel with per-dimension masses).
+    pub partially_frozen: bool,
+    /// The box.
+    pub box_: &'a Matrix3,
+    /// Parrinello-Rahman matrix M.
+    pub pr_m: &'a Matrix3,
+    /// Inverse masses.
+    pub inv_mass: &'a [f32],
+    /// Inverse masses per dimension.
+    pub inv_mass_per_dim: &'a [RVec],
+}
+
+/// The leap-frog update of the reference: returns `(xprime, v)`.
+///
+/// # Errors
+/// [`GmxError::Api`] for inconsistent array lengths or group indices, enumeration values
+/// outside their range, both kinds of acceleration at once, or a zero cosine amplitude.
+pub fn update_md(
+    p: &UpdateMdIn<'_>,
+    x: &[RVec],
+    v: &[RVec],
+    f: &[RVec],
+) -> GmxResult<(Vec<RVec>, Vec<RVec>)> {
+    let _serial = serial();
+    let api = |m: &str| GmxError::Api(m.to_owned());
+    let n = x.len();
+    let ngtc = p.lambda.len();
+    if v.len() != n || f.len() != n || p.inv_mass.len() != n || p.inv_mass_per_dim.len() != n {
+        return Err(api("inconsistent array lengths"));
+    }
+    if ngtc == 0 || p.nh_vxi.len() != ngtc || !(0..=6).contains(&p.etc) || !(0..=5).contains(&p.epc)
+    {
+        return Err(api("bad coupling set-up"));
+    }
+    let groups_ok = |g: &[u16], count: usize| {
+        g.is_empty() || (g.len() == n && g.iter().all(|&i| usize::from(i) < count))
+    };
+    if !groups_ok(p.tc_groups, ngtc) || (p.tc_groups.is_empty() && ngtc > 1) {
+        return Err(api("bad temperature coupling groups"));
+    }
+    let (accel_kind, ngacc, acc_ptr, cacc): (c_int, usize, *const f32, &[u16]) =
+        match (p.acceleration, p.cosine) {
+            (Some(_), Some(_)) => return Err(api("two kinds of acceleration")),
+            (Some((a, g)), None) => {
+                if a.is_empty() || !groups_ok(g, a.len()) {
+                    return Err(api("bad acceleration groups"));
+                }
+                (1, a.len(), a.as_ptr().cast(), g)
+            }
+            (None, Some((cos_accel, _))) => {
+                if cos_accel == 0.0 {
+                    return Err(api("cosine acceleration of zero selects no acceleration"));
+                }
+                (2, 0, std::ptr::null(), &[])
+            }
+            (None, None) => (0, 0, std::ptr::null(), &[]),
+        };
+    let c = |v: usize| c_int::try_from(v).map_err(|_| api("too many entries"));
+    let mut vv = v.to_vec();
+    let mut xp = vec![[0.0f32; 3]; n];
+    let (cos_accel, vcos) = p.cosine.unwrap_or((0.0, 0.0));
+    let ptr16 = |g: &[u16]| if g.is_empty() { std::ptr::null() } else { g.as_ptr() };
+    // SAFETY: every per-atom array holds `n` entries and every per-group array `ngtc`
+    // (or `ngacc`) entries, checked above; group indices are in range; the matrices hold
+    // nine floats; null group pointers mean "all atoms in group 0", which the shim maps
+    // to empty views. The shim copies positions, velocities, forces and inverse masses
+    // into padded buffers before the kernel, which may read whole SIMD registers.
+    let rc = unsafe {
+        ffi::gmxo_update_md(
+            c(n)?,
+            p.dt,
+            p.step,
+            p.etc,
+            p.epc,
+            p.nsttcouple,
+            p.nstpcouple,
+            c(ngtc)?,
+            p.lambda.as_ptr(),
+            p.nh_vxi.as_ptr(),
+            ptr16(p.tc_groups),
+            accel_kind,
+            c(ngacc)?,
+            acc_ptr,
+            ptr16(cacc),
+            cos_accel,
+            vcos,
+            c_int::from(p.partially_frozen),
+            box_ptr(p.box_),
+            box_ptr(p.pr_m),
+            p.inv_mass.as_ptr(),
+            p.inv_mass_per_dim.as_ptr().cast(),
+            x.as_ptr().cast(),
+            vv.as_mut_ptr().cast(),
+            f.as_ptr().cast(),
+            xp.as_mut_ptr().cast(),
+        )
+    };
+    if rc != 0 {
+        return Err(api("update_coords failed in GROMACS"));
+    }
+    Ok((xp, vv))
+}
+
+/// What the SIMD kernel of the reference's update does in this build: 0 no SIMD,
+/// 1 a fused multiply-add, 2 a product and a sum.
+#[must_use]
+pub fn simd_update_kind() -> i32 {
+    // SAFETY: no arguments, returns a compile-time constant of the shim.
+    unsafe { ffi::gmxo_simd_update_kind() }
+}
