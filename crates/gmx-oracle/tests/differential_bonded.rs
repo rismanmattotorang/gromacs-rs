@@ -310,6 +310,11 @@ fn compare(c: &Case, what: &str) -> usize {
         ) => {
             return 0;
         }
+        // A shift without a shift vector: undefined upstream (caught by the shim's guard
+        // vectors), an error here.
+        (Err(gmx_core::GmxError::InvalidInput(_)), Err(gmx_core::GmxError::InvalidInput(_))) => {
+            return 0;
+        }
         (r, o) => panic!("{what}: {:?}: reference {r:?}, ours {o:?}", c.ftype),
     };
 
@@ -532,4 +537,106 @@ fn exact_branch_points_equal_the_reference() {
         };
         compare(&base(F::RestraintBonds, p, 0.0), "restraint bond on a bound");
     }
+}
+
+/// FENE bonds at and beyond their maximum length: both sides refuse the same lists, and
+/// coincident atoms are skipped before the length test.
+#[test]
+fn fene_refusals_agree_with_the_reference() {
+    let mut g = Gen::new(0x0066_656e_6521);
+    let (mut refused, mut accepted) = (0, 0);
+    for pbc in [None, Some((PbcType::Xyz, boxes::rectangular(3.0, 4.0, 5.0)))] {
+        for flavor in [Flavor::ForcesAndVirialAndEnergy, Flavor::Forces] {
+            for _ in 0..60 {
+                let mut c = random_case(&mut g, F::FeneBonds, pbc, flavor);
+                for p in &mut c.iparams {
+                    *p = IParams::Fene { bm: g.f32(0.05, 0.5), kb: g.f32(100.0, 5000.0) };
+                }
+                c.iatoms.truncate(3 * g.int(1, 3) as usize);
+                if compare(&c, "fene") == 0 {
+                    refused += 1;
+                } else {
+                    accepted += 1;
+                }
+            }
+        }
+    }
+    assert!(refused > 20 && accepted > 20, "refused {refused}, accepted {accepted}");
+
+    // Exactly at the maximum (dr2 == bm2, refused) and coincident atoms with bm = 0
+    // (skipped, not refused).
+    let mut c = random_case(&mut g, F::FeneBonds, None, Flavor::ForcesAndVirialAndEnergy);
+    c.iatoms = vec![0, 0, 1];
+    c.x[0] = [0.0, 0.0, 0.0];
+    c.x[1] = [0.5, 0.0, 0.0];
+    c.iparams[0] = IParams::Fene { bm: 0.5, kb: 300.0 };
+    assert_eq!(compare(&c, "fene at bm"), 0, "a bond of exactly bm is refused");
+    c.x[1] = [0.499_999_97, 0.0, 0.0];
+    assert_eq!(compare(&c, "fene just inside bm"), 1);
+    c.x[1] = c.x[0];
+    c.iparams[0] = IParams::Fene { bm: 0.0, kb: 300.0 };
+    assert_eq!(compare(&c, "fene coincident"), 1);
+    println!("fene: {refused} lists refused by both, {accepted} accepted and identical");
+}
+
+/// In a triclinic box atoms several images apart get a shift that has no shift vector.
+/// With the virial flavour upstream writes outside `fshift`; here it is an error. The
+/// other flavours do not use the shift and must agree.
+#[test]
+fn a_shift_without_a_shift_vector_is_refused() {
+    let mut g = Gen::new(0x0073_6869_6674);
+    let b: Matrix3 = [[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [1.4, 0.0, 3.0]];
+    for flavor in [Flavor::ForcesAndVirialAndEnergy, Flavor::Forces, Flavor::ForcesAndEnergy] {
+        let mut c = random_case(&mut g, F::Bonds, Some((PbcType::Xyz, b)), flavor);
+        c.iatoms = vec![0, 0, 1];
+        c.x[0] = [0.0, 0.0, 0.0];
+        c.x[1] = [0.0, 0.0, 7.0];
+        let n = compare(&c, "far apart");
+        assert_eq!(n, usize::from(flavor != Flavor::ForcesAndVirialAndEnergy), "{flavor:?}");
+    }
+}
+
+/// Inputs the random generator does not produce: the same atom several times in one
+/// interaction, lambda outside [0, 1], empty lists.
+#[test]
+fn unusual_lists_equal_the_reference() {
+    let mut g = Gen::new(0x756e_7573_7561);
+    let mut n = 0;
+    for ftype in implemented() {
+        // Kernels without a guard for coincident atoms give NaN on both sides.
+        let nan_on_repeat = matches!(
+            ftype,
+            F::MorsePotential
+                | F::CrossBondBonds
+                | F::CrossBondAngles
+                | F::Gromos96Angles
+                | F::RestraintBonds
+                | F::WaterPolarization
+                | F::TholePolarization
+        );
+        for pbc in [None, Some((PbcType::Xyz, boxes::rectangular(3.0, 4.0, 5.0)))] {
+            for flavor in [Flavor::ForcesAndVirialAndEnergy, Flavor::Forces] {
+                let stride = ftype.num_atoms() + 1;
+                // lambda outside [0, 1]
+                for lambda in [-0.5, 1.75] {
+                    let mut c = random_case(&mut g, ftype, pbc, flavor);
+                    c.lambda = lambda;
+                    n += compare(&c, "lambda outside");
+                }
+                // empty list
+                let mut c = random_case(&mut g, ftype, pbc, flavor);
+                c.iatoms.clear();
+                assert_eq!(compare(&c, "empty"), 0);
+                // repeated atoms: the last atom is also the first one
+                if !nan_on_repeat && stride > 3 {
+                    let mut c = random_case(&mut g, ftype, pbc, flavor);
+                    for e in c.iatoms.chunks_exact_mut(stride) {
+                        e[stride - 1] = e[1];
+                    }
+                    n += compare(&c, "repeated atom");
+                }
+            }
+        }
+    }
+    println!("unusual lists: {n} interactions identical");
 }

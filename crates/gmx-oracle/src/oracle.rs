@@ -1622,7 +1622,8 @@ pub fn bonded(
     let mut energy = 0.0f32;
     // SAFETY: every pointer refers to a live buffer of the length passed with it: `iatoms`
     // has `iatoms.len()` ints, `iparam_cells` has 12 u32 per type, `x`, `charge` and `f`
-    // have `x.len()` entries, `fshift` has the 45 shift vectors upstream indexes, `b` nine
+    // have `x.len()` entries, `fshift` has 45 shift vectors (the shim calls the kernel on a copy with guard
+    // vectors on both sides, because the kernel can index outside the 45), `b` nine
     // floats. All type and atom indices were checked above, the function type has a kernel
     // that uses none of the null pointers, and the two inputs on which a kernel would
     // exit are screened: FENE bonds in the shim, mixed water-polarization types above.
@@ -1649,6 +1650,7 @@ pub fn bonded(
     match rc {
         0 => Ok(BondedOut { energy, dvdl, f, fshift }),
         -3 => Err(GmxError::SimulationInstability("FENE bond beyond its maximum length".into())),
+        -4 => Err(GmxError::InvalidInput("shift force written outside the shift vectors".into())),
         _ => Err(api("calculateSimpleBond failed in GROMACS")),
     }
 }

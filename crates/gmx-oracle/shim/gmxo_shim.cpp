@@ -1510,8 +1510,14 @@ int gmxo_bonded(int ftype, int nbonds, const int* iatoms, const uint32_t* iparam
                 {
                     rvec_sub(xr[iatoms[i + 1]], xr[iatoms[i + 2]], dx);
                 }
-                const real bm = ip[iatoms[i]].fene.bm;
-                if (iprod(dx, dx) >= bm * bm)
+                const real bm  = ip[iatoms[i]].fene.bm;
+                const real dr2 = iprod(dx, dx);
+                // The kernel skips coincident atoms before it tests the length.
+                if (dr2 == 0.0)
+                {
+                    continue;
+                }
+                if (dr2 >= bm * bm)
                 {
                     return -3;
                 }
@@ -1525,13 +1531,30 @@ int gmxo_bonded(int ftype, int nbonds, const int* iatoms, const uint32_t* iparam
                 f4[4 * i + d] = f[3 * i + d];
             }
         }
-        *energy = calculateSimpleBond(type, nbonds, iatoms, ip.data(), xr, reinterpret_cast<rvec4*>(f4.data()), reinterpret_cast<rvec*>(fshift), pbcPtr, lambda, dvdl,
+        // Shift forces with guard vectors on both sides: in a triclinic box the kernel can
+        // index outside the 45 shift vectors (components up to +-3, +-2, +-2 give indices
+        // -21 to 65). A written guard is reported instead of corrupting memory.
+        const int         guard = 64, numShifts = 45;
+        std::vector<real> fs(3 * (numShifts + 2 * guard), 0);
+        std::memcpy(fs.data() + 3 * guard, fshift, 3 * numShifts * sizeof(real));
+        *energy = calculateSimpleBond(type, nbonds, iatoms, ip.data(), xr, reinterpret_cast<rvec4*>(f4.data()), reinterpret_cast<rvec*>(fs.data() + 3 * guard), pbcPtr, lambda, dvdl,
                                       gmx::constArrayRefFromArray(charge, natoms), nullptr, nullptr, nullptr, nullptr, static_cast<BondedKernelFlavor>(flavor));
         for (int i = 0; i < natoms; i++)
         {
             for (int d = 0; d < 3; d++)
             {
                 f[3 * i + d] = f4[4 * i + d];
+            }
+        }
+        std::memcpy(fshift, fs.data() + 3 * guard, 3 * numShifts * sizeof(real));
+        for (int i = 0; i < 3 * guard; i++)
+        {
+            uint32_t lo, hi;
+            std::memcpy(&lo, &fs[i], 4);
+            std::memcpy(&hi, &fs[3 * (guard + numShifts) + i], 4);
+            if (lo != 0 || hi != 0)
+            {
+                return -4;
             }
         }
         return 0;

@@ -36,7 +36,9 @@
 //! Every kernel walks an interaction list (`type, atom, atom, …`), adds forces to `f`,
 //! shift forces to `fshift` when the virial is asked for, dV/dλ to `dvdlambda`, and
 //! returns the potential energy of the list in single precision, as upstream does; the
-//! caller accumulates the system-wide sums in double precision.
+//! caller accumulates the system-wide sums in double precision. That holds for dV/dλ and
+//! the shift forces as well: they are single-precision accumulators of one list, so hand
+//! in buffers per list (or per thread) and reduce them in `f64`.
 //!
 //! Floating-point evaluation follows the C++ source exactly: an expression that mixes a
 //! `real` with a `double` constant is evaluated in `f64` here too, and operand order is
@@ -81,6 +83,8 @@ struct Ctx<'a> {
     energy: bool,
     lambda: f32,
     dvdl: &'a mut f32,
+    /// Set when a minimum-image shift had no shift vector (see [`Ctx::dx`]).
+    bad_shift: std::cell::Cell<bool>,
 }
 
 #[inline]
@@ -120,7 +124,18 @@ impl Ctx<'_> {
         match self.pbc {
             Some(pbc) => {
                 let (dx, s) = pbc.dx_aiuc(self.x[i], self.x[j]);
-                (dx, s as usize)
+                // In a triclinic box two atoms more than about one image apart can get a
+                // shift outside the table of shift vectors; upstream then writes outside
+                // `fshift` (undefined). The shift is only used for the virial.
+                match usize::try_from(s) {
+                    Ok(s) if s < NUM_SHIFT_VECTORS => (dx, s),
+                    _ => {
+                        if self.virial {
+                            self.bad_shift.set(true);
+                        }
+                        (dx, CENTRAL_SHIFT_INDEX)
+                    }
+                }
             }
             None => (sub(self.x[i], self.x[j]), CENTRAL_SHIFT_INDEX),
         }
@@ -1257,7 +1272,10 @@ pub fn is_implemented(ftype: InteractionFunction) -> bool {
 /// `InvalidInput` for a list whose length, type or atom indices do not fit the arrays, or
 /// whose parameters are of the wrong kind; `NotImplemented` for a function type without a
 /// kernel here; `SimulationInstability` for a FENE bond stretched beyond its maximum
-/// (a fatal error upstream).
+/// (a fatal error upstream); `InvalidInput` with the virial flavour when two atoms are so
+/// many periodic images apart that their shift has no shift vector (upstream writes
+/// outside `fshift`). After an error from inside a list (wrong parameter kind, FENE, far
+/// apart atoms) `f`, `fshift` and `dvdlambda` hold the contributions made so far.
 #[allow(clippy::too_many_arguments)]
 pub fn calculate_simple_bond(
     ftype: InteractionFunction,
@@ -1319,6 +1337,13 @@ pub fn calculate_simple_bond(
         energy: flavor.energy(),
         lambda,
         dvdl: dvdlambda,
+        bad_shift: std::cell::Cell::new(false),
     };
-    k(&mut ctx, iatoms, iparams)
+    let energy = k(&mut ctx, iatoms, iparams)?;
+    if ctx.bad_shift.get() {
+        return Err(GmxError::InvalidInput(
+            "two atoms of a bonded interaction are too many periodic images apart for a shift vector; make molecules whole first".into(),
+        ));
+    }
+    Ok(energy)
 }
