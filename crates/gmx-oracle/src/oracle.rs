@@ -1516,3 +1516,139 @@ pub unsafe fn tpr_dump(path: &std::path::Path, with_ir: bool) -> GmxResult<Vec<u
     let size = unsafe { ffi::gmxo_tpr_dump(cpath.as_ptr(), c_int::from(with_ir)) };
     take_dump(size, "read_tpx_state")
 }
+
+/// What `calculateSimpleBond` returned and accumulated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BondedOut {
+    /// The returned potential energy.
+    pub energy: f32,
+    /// dV/dλ after the call.
+    pub dvdl: f32,
+    /// Forces after the call (the initial forces plus the interactions).
+    pub f: Vec<RVec>,
+    /// Shift forces (45 vectors), zero before the call.
+    pub fshift: Vec<RVec>,
+}
+
+/// Function types whose upstream kernel is a plain bond, angle or dihedral kernel that
+/// needs no table and no restraint data.
+const SIMPLE_BONDED: [(i32, usize); 26] = [
+    (0, 2),
+    (1, 2),
+    (2, 2),
+    (3, 2),
+    (5, 2),
+    (6, 2),
+    (9, 2),
+    (10, 3),
+    (11, 3),
+    (13, 3),
+    (14, 3),
+    (15, 3),
+    (16, 3),
+    (17, 3),
+    (19, 4),
+    (20, 4),
+    (23, 4),
+    (24, 4),
+    (25, 4),
+    (48, 2),
+    (49, 5),
+    (50, 4),
+    (51, 2),
+    (58, 4),
+    (59, 2),
+    (60, 4),
+];
+
+/// `calculateSimpleBond` for one function type (by its number) and one interaction list
+/// `type, atoms…`; `iparam_cells` are the images of `t_iparams`. `flavor`: 1 forces only,
+/// 2 forces, virial and energy, 3 forces and energy. `pbc`: `None` passes a null pointer.
+///
+/// # Errors
+/// [`GmxError::Api`] for a function type outside the supported set, a list that does not
+/// fit the arrays or a non-finite box; [`GmxError::SimulationInstability`] for a FENE bond
+/// beyond its maximum length (GROMACS would exit).
+#[allow(clippy::too_many_arguments)]
+pub fn bonded(
+    ftype: i32,
+    iatoms: &[i32],
+    iparam_cells: &[[u32; 12]],
+    x: &[RVec],
+    charge: &[f32],
+    f0: &[RVec],
+    pbc: Option<(PbcType, &Matrix3)>,
+    lambda: f32,
+    dvdl0: f32,
+    flavor: i32,
+) -> GmxResult<BondedOut> {
+    let _serial = serial();
+    let api = |m: &str| GmxError::Api(m.to_owned());
+    // The function type with its number of atoms (NRAL).
+    let Some(&(_, nral)) = SIMPLE_BONDED.iter().find(|k| k.0 == ftype) else {
+        return Err(api("function type without a simple bonded kernel"));
+    };
+    let stride = nral + 1;
+    if !iatoms.len().is_multiple_of(stride) || x.len() != f0.len() || x.len() != charge.len() {
+        return Err(api("inconsistent array lengths"));
+    }
+    // Water polarization exits when the types of a list differ.
+    if ftype == 49 && iatoms.chunks_exact(stride).any(|e| e[0] != iatoms[0]) {
+        return Err(api("water polarization needs one type"));
+    }
+    for e in iatoms.chunks_exact(stride) {
+        if e[0] < 0 || e[0] as usize >= iparam_cells.len() {
+            return Err(api("interaction type out of range"));
+        }
+        if e[1..].iter().any(|&a| a < 0 || a as usize >= x.len()) {
+            return Err(api("atom index out of range"));
+        }
+    }
+    if !(1..=3).contains(&flavor) {
+        return Err(api("unknown kernel flavour"));
+    }
+    let (pbc_type, b) = match pbc {
+        Some((t, b)) => {
+            // Runs the precondition checks of set_pbc.
+            set_pbc(t, None, false, b)?;
+            (t as c_int, *b)
+        }
+        None => (-1, [[0.0; 3]; 3]),
+    };
+    let n = |v: usize| c_int::try_from(v).map_err(|_| api("too many entries"));
+    let mut f = f0.to_vec();
+    let mut fshift = vec![[0.0f32; 3]; 45];
+    let mut dvdl = dvdl0;
+    let mut energy = 0.0f32;
+    // SAFETY: every pointer refers to a live buffer of the length passed with it: `iatoms`
+    // has `iatoms.len()` ints, `iparam_cells` has 12 u32 per type, `x`, `charge` and `f`
+    // have `x.len()` entries, `fshift` has the 45 shift vectors upstream indexes, `b` nine
+    // floats. All type and atom indices were checked above, the function type has a kernel
+    // that uses none of the null pointers, and the two inputs on which a kernel would
+    // exit are screened: FENE bonds in the shim, mixed water-polarization types above.
+    let rc = unsafe {
+        ffi::gmxo_bonded(
+            ftype,
+            n(iatoms.len())?,
+            iatoms.as_ptr(),
+            iparam_cells.as_ptr().cast(),
+            n(iparam_cells.len())?,
+            x.as_ptr().cast(),
+            charge.as_ptr(),
+            f.as_mut_ptr().cast(),
+            n(x.len())?,
+            fshift.as_mut_ptr().cast(),
+            pbc_type,
+            box_ptr(&b),
+            lambda,
+            &raw mut dvdl,
+            flavor,
+            &raw mut energy,
+        )
+    };
+    match rc {
+        0 => Ok(BondedOut { energy, dvdl, f, fshift }),
+        -3 => Err(GmxError::SimulationInstability("FENE bond beyond its maximum length".into())),
+        _ => Err(api("calculateSimpleBond failed in GROMACS")),
+    }
+}

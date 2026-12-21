@@ -32,6 +32,8 @@
 #include "gromacs/math/units.h"
 #include "gromacs/topology/atoms.h"
 #include "gromacs/topology/symtab.h"
+#include "gromacs/listed_forces/bonded.h"
+#include "gromacs/utility/vec.h"
 #include "gromacs/pbcutil/ishift.h"
 #include "gromacs/pbcutil/pbc.h"
 #include "gromacs/random/normaldistribution.h"
@@ -1456,3 +1458,89 @@ std::int64_t gmxo_tpr_dump(const char* path, int withIr)
 }
 
 } // extern "C"
+
+// ---------------------------------------------------------------------------------
+// Listed forces
+// ---------------------------------------------------------------------------------
+
+extern "C" {
+
+/*! calculateSimpleBond for one function type and one interaction list.
+ *
+ *  iparamCells holds ntypes images of t_iparams (twelve 4-byte cells each). pbcType < 0
+ *  passes a null t_pbc. flavor: 1 ForcesNoSimd, 2 ForcesAndVirialAndEnergy,
+ *  3 ForcesAndEnergy. f (3 * natoms) and fshift (3 * c_numShiftVectors) are added to.
+ *  The caller guarantees that indices are in range and that the function type has a
+ *  kernel that needs no restraint data. Returns 0; -3 for a FENE bond beyond its maximum
+ *  (gmx_fatal upstream); -1 / -2 on an exception.
+ */
+int gmxo_bonded(int ftype, int nbonds, const int* iatoms, const uint32_t* iparamCells, int ntypes, const float* x, const float* charge, float* f, int natoms, float* fshift, int pbcType, const float* box9, float lambda, float* dvdl, int flavor, float* energy)
+{
+    try
+    {
+        static_assert(sizeof(t_iparams) == 48, "the union image is twelve 4-byte cells");
+        static_assert(sizeof(real) == sizeof(float), "the oracle is a mixed-precision build");
+        std::vector<t_iparams> ip(static_cast<std::size_t>(ntypes) + 1);
+        if (ntypes > 0)
+        {
+            std::memcpy(ip.data(), iparamCells, sizeof(t_iparams) * ntypes);
+        }
+        t_pbc pbc;
+        if (pbcType >= 0)
+        {
+            set_pbc(&pbc, static_cast<PbcType>(pbcType), asMatrix(box9));
+        }
+        const t_pbc* pbcPtr = pbcType >= 0 ? &pbc : nullptr;
+        const rvec*  xr     = reinterpret_cast<const rvec*>(x);
+        const auto   type   = static_cast<InteractionFunction>(ftype);
+        if (type == InteractionFunction::FENEBonds)
+        {
+            for (int i = 0; i < nbonds; i += 3)
+            {
+                rvec dx;
+                if (pbcPtr)
+                {
+                    pbc_dx_aiuc(pbcPtr, xr[iatoms[i + 1]], xr[iatoms[i + 2]], dx);
+                }
+                else
+                {
+                    rvec_sub(xr[iatoms[i + 1]], xr[iatoms[i + 2]], dx);
+                }
+                const real bm = ip[iatoms[i]].fene.bm;
+                if (iprod(dx, dx) >= bm * bm)
+                {
+                    return -3;
+                }
+            }
+        }
+        std::vector<real> f4(4 * static_cast<std::size_t>(natoms) + 4, 0);
+        for (int i = 0; i < natoms; i++)
+        {
+            for (int d = 0; d < 3; d++)
+            {
+                f4[4 * i + d] = f[3 * i + d];
+            }
+        }
+        *energy = calculateSimpleBond(type, nbonds, iatoms, ip.data(), xr, reinterpret_cast<rvec4*>(f4.data()), reinterpret_cast<rvec*>(fshift), pbcPtr, lambda, dvdl,
+                                      gmx::constArrayRefFromArray(charge, natoms), nullptr, nullptr, nullptr, nullptr, static_cast<BondedKernelFlavor>(flavor));
+        for (int i = 0; i < natoms; i++)
+        {
+            for (int d = 0; d < 3; d++)
+            {
+                f[3 * i + d] = f4[4 * i + d];
+            }
+        }
+        return 0;
+    }
+    catch (const std::exception&)
+    {
+        return -1;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+} // extern "C"
+

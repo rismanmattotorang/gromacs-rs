@@ -25,6 +25,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "gmx-bonded"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-testkit",
+ "gmx-topology",
+]
+
+[[package]]
 name = "gmx-core"
 version = "0.1.0"
 dependencies = [
@@ -45,6 +54,7 @@ name = "gmx-oracle"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "gmx-bonded",
  "gmx-core",
  "gmx-io",
  "gmx-testkit",

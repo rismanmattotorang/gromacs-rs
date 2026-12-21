@@ -320,4 +320,23 @@ unsafe extern "C" {
     pub(crate) fn gmxo_out_copy(buf: *mut c_char, cap: usize) -> i64;
     pub(crate) fn gmxo_ifunc_dump() -> i64;
     pub(crate) fn gmxo_tpr_dump(path: *const c_char, with_ir: c_int) -> i64;
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gmxo_bonded(
+        ftype: c_int,
+        nbonds: c_int,
+        iatoms: *const c_int,
+        iparam_cells: *const u32,
+        ntypes: c_int,
+        x: *const f32,
+        charge: *const f32,
+        f: *mut f32,
+        natoms: c_int,
+        fshift: *mut f32,
+        pbc_type: c_int,
+        box9: *const f32,
+        lambda: f32,
+        dvdl: *mut f32,
+        flavor: c_int,
+        energy: *mut f32,
+    ) -> c_int;
 }

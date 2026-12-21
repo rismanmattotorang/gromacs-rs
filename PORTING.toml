@@ -229,7 +229,7 @@ symbols = [
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-io/tests/tpr.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
-note = "reading only; versions 58..140; side effects of upstream's reserialisation mirrored (findings F-15)"
+note = "reading only; verified on versions 73, 110, 111, 129, 140; branches for other versions 58..139 are transcribed and reviewed but have no test file; reserialisation side effects mirrored (findings F-15)"
 
 [[item]]
 rust = "crates/gmx-io/src/tpr/version.rs"
@@ -275,5 +275,19 @@ symbols = [
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-io/tests/tpr.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
-note = "do_pull, do_rot, do_swapcoords_tpx and AwhParams are not ported: such files give NotImplemented; enumerations kept as integers"
+note = "do_pull, do_rot, do_swapcoords_tpx and AwhParams are not ported: such files give NotImplemented; enumerations kept as integers; verified on versions 73, 110, 111, 129, 140 only"
+
+[[item]]
+rust = "crates/gmx-bonded/src/kernels.rs"
+upstream = ["src/gromacs/listed_forces/bonded.cpp"]
+symbols = [
+    "calculateSimpleBond", "bonds", "g96bonds", "morse_bonds", "cubic_bonds", "FENE_bonds", "restraint_bonds",
+    "angles", "g96angles", "linear_angles", "urey_bradley", "quartic_angles", "cross_bond_bond",
+    "cross_bond_angle", "pdihs", "idihs", "rbdihs", "polarize", "anharm_polarize", "water_pol", "thole_pol",
+    "angres", "angresz", "dihres", "bond_angle", "dih_angle", "do_dih_fup", "harmonic", "dopdihs", "dopdihs_min",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-bonded/tests/properties.rs", "crates/gmx-oracle/tests/differential_bonded.rs"]
+note = "scalar flavours only (no SIMD); 26 function types. Not ported: restrangles, restrdihs, cbtdihs (restcbt.cpp), cmap_dihs, tabulated bonds/angles/dihedrals. Equality is per machine: both sides call the platform libm. Not benchmarked"
 

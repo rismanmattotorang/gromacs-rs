@@ -20,6 +20,7 @@ gmx-core.workspace = true
 [dev-dependencies]
 gmx-io.workspace = true
 gmx-topology.workspace = true
+gmx-bonded.workspace = true
 gmx-testkit.workspace = true
 
 [lints]
