@@ -222,6 +222,19 @@ fn damaged_headers_are_errors() {
             "{err:?}"
         );
     }
+    // Version 80 was used by two development branches: it has no tag and is refused.
+    let err = tpr::read(&with_version(80)).unwrap_err();
+    assert!(
+        matches!(&err, GmxError::InvalidInput(m) if m.contains("tag/version mismatch")),
+        "{err:?}"
+    );
+    // The header says there is no topology (the flag after natoms, ngtc, the lambda state,
+    // lambda and the parameter flag): fatal upstream.
+    let mut no_top = good.clone();
+    assert_eq!(no_top[at + 44..at + 48], [0, 0, 0, 1]);
+    no_top[at + 47] = 0;
+    let err = tpr::read(&no_top).unwrap_err();
+    assert!(matches!(&err, GmxError::InvalidInput(m) if m.contains("No mtop")), "{err:?}");
     // A newer file is refused with parameters; upstream reads its topology on request.
     assert!(tpr::read(&with_version(141)).is_err());
     let mut precision = good.clone();

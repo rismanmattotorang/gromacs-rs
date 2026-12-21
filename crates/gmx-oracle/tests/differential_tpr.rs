@@ -531,7 +531,7 @@ fn interaction_function_table_matches() {
 #[test]
 fn run_input_files_read_identically() {
     let files = tpr_files();
-    assert!(files.len() >= 24, "{}", files.len());
+    assert!(files.len() >= 26, "{}", files.len());
     let (mut atoms, mut types, mut bytes) = (0, 0, 0);
     let mut versions = std::collections::BTreeSet::new();
     for path in &files {
@@ -551,6 +551,10 @@ fn run_input_files_read_identically() {
         types += ours.mtop.as_ref().unwrap().ffparams.num_types();
         bytes += dump.bytes.len();
         versions.insert(ours.header.file_version);
+    }
+    // The old formats are covered only as long as these files are found.
+    for v in [73, 110, 111, 129, 140] {
+        assert!(versions.contains(&v), "no file of version {v}");
     }
     println!(
         "tpr: {} files of versions {versions:?}, {atoms} atoms, {types} interaction types, {bytes} bytes of content identical",

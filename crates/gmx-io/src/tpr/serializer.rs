@@ -143,6 +143,13 @@ impl<'a> Decoder<'a> {
         self.check_count(i64::from(n), item_bytes, what)
     }
 
+    /// Reads an `int` count where upstream treats a negative value as zero (its loops and
+    /// `if (n > 0)` guards simply do not run).
+    pub(crate) fn count_or_zero(&mut self, item_bytes: usize, what: &str) -> GmxResult<usize> {
+        let n = self.int()?;
+        self.check_count(i64::from(n.max(0)), item_bytes, what)
+    }
+
     pub(crate) fn int_array(&mut self, n: usize) -> GmxResult<Vec<i32>> {
         self.check_count(n as i64, 4, "integers")?;
         (0..n).map(|_| self.int()).collect()

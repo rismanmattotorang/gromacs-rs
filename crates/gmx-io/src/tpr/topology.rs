@@ -406,14 +406,18 @@ fn do_moltype(d: &mut Decoder<'_>, symtab: &[String], fv: i32) -> GmxResult<MolT
     Ok(MolType { name, atoms, ilist, excls: ListOfLists::new(ranges, elements)? })
 }
 
+/// Most elements reserved ahead for a count from the file: elements are larger in memory
+/// than their smallest encoding, so a damaged count must not size the allocation.
+const RESERVE_LIMIT: usize = 4096;
+
 /// `do_molblock`, reading.
 fn do_molblock(d: &mut Decoder<'_>) -> GmxResult<MolBlock> {
     let type_ = d.int()?;
     let nmol = d.int()?;
     let _num_atoms_per_molecule = d.int()?;
-    let n = d.count(12, "position restraint coordinates")?;
+    let n = d.count_or_zero(12, "position restraint coordinates")?;
     let posres_xa = d.rvec_array(n)?;
-    let n = d.count(12, "position restraint coordinates")?;
+    let n = d.count_or_zero(12, "position restraint coordinates")?;
     let posres_xb = d.rvec_array(n)?;
     Ok(MolBlock { type_, nmol, posres_xa, posres_xb })
 }
@@ -472,19 +476,19 @@ fn set_disres_npair(mtop: &mut Mtop) -> GmxResult<()> {
 pub(crate) fn do_mtop(d: &mut Decoder<'_>, fv: i32) -> GmxResult<Mtop> {
     // do_symtab
     let nr = d.count(4, "symbols")?;
-    let mut symtab = Vec::with_capacity(nr);
+    let mut symtab = Vec::with_capacity(nr.min(RESERVE_LIMIT));
     for _ in 0..nr {
         symtab.push(d.string()?);
     }
     let name = symbol(d, &symtab)?;
     let mut ffparams = do_ffparams(d, fv)?;
     let nmoltype = d.count(4, "molecule types")?;
-    let mut moltype = Vec::with_capacity(nmoltype);
+    let mut moltype = Vec::with_capacity(nmoltype.min(RESERVE_LIMIT));
     for _ in 0..nmoltype {
         moltype.push(do_moltype(d, &symtab, fv)?);
     }
     let nmolblock = d.count(4, "molecule blocks")?;
-    let mut molblock = Vec::with_capacity(nmolblock);
+    let mut molblock = Vec::with_capacity(nmolblock.min(RESERVE_LIMIT));
     for _ in 0..nmolblock {
         molblock.push(do_molblock(d)?);
     }

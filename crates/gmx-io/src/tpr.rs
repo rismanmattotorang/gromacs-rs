@@ -47,6 +47,8 @@
 //! * Pulling, AWH, enforced rotation and computational electrophysiology give
 //!   [`GmxError::NotImplemented`] from [`read`]; [`read_without_inputrec`] reads the rest
 //!   of such files, since the simulation parameters come last.
+//! * A file whose header says it has no topology is an error (upstream: fatal whenever
+//!   the caller asks for the topology, as every reader of a whole file does).
 //! * `GMX_MAXRESRENUM` is not read from the environment ([`Mtop::finalize`]).
 //! * Strings that are not UTF-8 are converted with replacement characters.
 //! * The notes upstream prints to `stderr` are not printed.
@@ -175,8 +177,16 @@ fn do_header(d: &mut Decoder<'_>, top_only_ok: bool) -> GmxResult<TpxHeader> {
     if file_version >= tpxv::PRE96_VERSION81 {
         file_tag = Some(d.string()?);
     }
-    // Versions before 77 have no tag: they are releases.
-    let file_tag = file_tag.unwrap_or_else(|| TPX_TAG_RELEASE.to_owned());
+    // Versions before 77 have no tag: they are releases. Version 80 (used by two
+    // development branches) reads none either and keeps an empty tag, which the check
+    // below refuses, as upstream does.
+    let file_tag = file_tag.unwrap_or_else(|| {
+        if file_version < tpxv::PRE96_VERSION77 {
+            TPX_TAG_RELEASE.to_owned()
+        } else {
+            String::new()
+        }
+    });
     if file_tag != TPX_TAG_RELEASE && file_version < TPX_VERSION {
         return Err(bad(format!(
             "tpx tag/version mismatch: reading tpx file version {file_version}, tag '{file_tag}' with program for tpx version {TPX_VERSION}, tag '{TPX_TAG_RELEASE}'"
@@ -262,7 +272,11 @@ fn do_body(d: &mut Decoder<'_>, header: &TpxHeader, want_ir: bool) -> GmxResult<
         d.real_array(ngtc)?;
     }
     // do_tpx_mtop
-    let mtop = if header.has_topology { Some(topology::do_mtop(d, fv)?) } else { None };
+    if !header.has_topology {
+        // do_test: fatal upstream whenever the caller asks for the topology.
+        return Err(bad("No mtop in input file"));
+    }
+    let mtop = Some(topology::do_mtop(d, fv)?);
     // do_tpx_state_second
     if header.has_x {
         state.x = Some(d.rvec_array(natoms)?);

@@ -99,8 +99,8 @@ fn kvt_value(d: &mut Decoder<'_>, depth: usize) -> GmxResult<KvtValue> {
     Ok(match d.uchar()? {
         b'O' => KvtValue::Object(kvt_object(d, depth + 1)?),
         b'A' => {
-            let n = d.count(d.uchar_size(), "key-value tree array items")?;
-            let mut items = Vec::with_capacity(n);
+            let n = d.count_or_zero(d.uchar_size(), "key-value tree array items")?;
+            let mut items = Vec::with_capacity(n.min(256));
             for _ in 0..n {
                 items.push(kvt_value(d, depth + 1)?);
             }
@@ -124,8 +124,8 @@ fn kvt_value(d: &mut Decoder<'_>, depth: usize) -> GmxResult<KvtValue> {
 
 /// `deserializeKeyValueTree`.
 fn kvt_object(d: &mut Decoder<'_>, depth: usize) -> GmxResult<KvtObject> {
-    let n = d.count(d.uchar_size(), "key-value tree properties")?;
-    let mut properties = Vec::with_capacity(n);
+    let n = d.count_or_zero(d.uchar_size(), "key-value tree properties")?;
+    let mut properties = Vec::with_capacity(n.min(256));
     for _ in 0..n {
         let key = d.string()?;
         properties.push((key, kvt_value(d, depth)?));
@@ -897,8 +897,10 @@ pub(crate) fn do_inputrec(d: &mut Decoder<'_>, fv: i32) -> GmxResult<InputRec> {
         d.int_array(3 * n)?;
     }
     if fv >= tpxv::GENERIC_PARAMS_FOR_ELECTRIC_FIELD {
-        // mergeObject: the stored properties follow the ones built above.
-        let stored = kvt_object(d, 0)?;
+        // mergeObject: the stored properties follow the ones built above, in the order of
+        // their keys (upstream walks a std::map), not in the order of the file.
+        let mut stored = kvt_object(d, 0)?;
+        stored.properties.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         for (key, value) in stored.properties {
             if params.get(&key).is_some() {
                 return Err(bad(format!(
