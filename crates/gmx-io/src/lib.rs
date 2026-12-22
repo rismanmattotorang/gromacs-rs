@@ -23,6 +23,7 @@ pub mod edr;
 pub mod g96;
 pub mod gro;
 pub mod index;
+pub mod pdb;
 pub mod tpr;
 pub mod trr;
 pub mod xdr;

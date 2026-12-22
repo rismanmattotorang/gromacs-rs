@@ -8,6 +8,7 @@ XML reference data copied unchanged from the GROMACS test suite at the pinned co
 | `random/` | `src/gromacs/random/tests/refdata/` |
 | `pbcutil/` | `src/gromacs/pbcutil/tests/refdata/` |
 | `fileio/` | `src/gromacs/fileio/tests/refdata/` (XML); `src/testutils/simulationdatabase/` and `src/gromacs/trajectoryanalysis/tests/` (`.xtc`, `.trr` and `.gro` files); `src/gromacs/energyanalysis/tests/` (`.edr` files, `EnergyTest_*.xml`) |
+| `gmxpreprocess/` | `src/gromacs/gmxpreprocess/tests/` (10 of the `.pdb` files) |
 | `listed_forces/` | `src/gromacs/listed_forces/tests/refdata/` (listed pairs and position restraints) |
 | `mdlib/` | `src/gromacs/mdlib/tests/refdata/` (48 of the 672 files of Parrinello-Rahman coupling; stochastic dynamics; virial) |
 | `tpr/` | written here by the pinned GROMACS (`gmx grompp`) from `src/testutils/simulationdatabase/` systems; `generate.sh` holds the inputs and regenerates the files byte for byte |

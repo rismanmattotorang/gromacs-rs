@@ -463,6 +463,19 @@ tests = ["crates/gmx-io/tests/edr.rs", "crates/gmx-oracle/tests/differential_edr
 note = "Precision kept as stored; blocks of old files in the precision of the file (F-60); strings work (F-61). get_enx_state and comp_enx are not ported"
 
 [[item]]
+rust = "crates/gmx-io/src/pdb.rs"
+upstream = ["src/gromacs/fileio/pdbio.cpp", "src/gromacs/fileio/include/gromacs/fileio/pdbio.h"]
+symbols = [
+    "read_pdbfile", "gmx_pdb_read_conf", "read_atom", "read_anisou", "read_cryst1", "gmx_write_pdb_box",
+    "write_pdbfile", "write_pdbfile_indexed", "gmx_fprintf_pdb_atomline", "gmx_fprintf_pqr_atomline",
+    "gmx_conect_add", "gmx_conect_exist", "gmx_conect_addline", "gmx_conect_generate", "is_hydrogen", "is_dummymass",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/pdb.rs", "crates/gmx-oracle/tests/differential_pdb.rs"]
+note = "The element is read one column off, as upstream (F-62); fields beyond the end of a line are empty (F-64). get_pdb_atomnumber is not ported"
+
+[[item]]
 rust = "crates/gmx-io/src/g96.rs"
 upstream = ["src/gromacs/fileio/g96io.cpp"]
 symbols = ["read_g96_conf", "write_g96_conf", "read_g96_pos", "read_g96_vel"]

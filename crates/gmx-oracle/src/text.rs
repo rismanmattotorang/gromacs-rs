@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Safe wrappers over `shim/gmxo_text.cpp` and `shim/gmxo_edr.cpp`: index files,
-//! default index groups, GROMOS-96 files and energy files. Every wrapper holds the process-wide oracle lock.
+//! Safe wrappers over `shim/gmxo_text.cpp`, `shim/gmxo_edr.cpp` and
+//! `shim/gmxo_pdb.cpp`: index files, default index groups, GROMOS-96 files, energy files and
+//! PDB files. Every wrapper holds the process-wide oracle lock.
 //!
 //! Results come as text: a group per line, `[name] 0 1 2`; for a G96 file lines `title`,
 //! `frame`, `step`, one line per atom, and `x`, `v` and `box` with the bits of each value.
@@ -45,6 +46,26 @@ mod sys {
             out: *mut u8,
             cap: c_int,
         ) -> c_int;
+        pub(super) fn gmxo_pdb_read(
+            path: *const c_char,
+            rewrite: *const c_char,
+            options: *const super::PdbOptions,
+            max_atoms: c_int,
+            out: *mut u8,
+            cap: c_int,
+        ) -> c_int;
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn gmxo_pdb_write(
+            path: *const c_char,
+            title: *const c_char,
+            model: c_int,
+            pbc_type: c_int,
+            box9: *const f32,
+            n: c_int,
+            atoms: *const super::PdbAtomIn,
+            options: *const super::PdbOptions,
+        ) -> c_int;
+        pub(super) fn gmxo_pdb_connections(tpr: *const c_char, out: *mut u8, cap: c_int) -> c_int;
         pub(super) fn gmxo_edr_read(
             path: *const c_char,
             rewrite: *const c_char,
@@ -258,4 +279,125 @@ pub unsafe fn edr_read(
         // vouches for the file.
         unsafe { sys::gmxo_edr_read(path.as_ptr(), rewrite, nsum, out, cap) }
     })
+}
+
+/// Options of `write_pdbfile_indexed`.
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct PdbOptions {
+    /// Chain for all atoms; a space takes those of the residues.
+    pub chain: c_int,
+    /// Write every n-th atom; at least 1.
+    pub every: c_int,
+    /// PQR format if not 0.
+    pub pqr: c_int,
+    /// Standard compliant mode if not 0.
+    pub standard: c_int,
+    /// Write the connections if not 0; only for files that were read.
+    pub conect: c_int,
+}
+
+/// An atom, in a residue of its own, for [`pdb_write`].
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[allow(missing_docs)]
+pub struct PdbAtomIn {
+    /// Ends with a NUL, as the next two.
+    pub name: [u8; 16],
+    pub resname: [u8; 16],
+    pub elem: [u8; 4],
+    pub hetatm: c_int,
+    pub altloc: c_int,
+    pub resnr: c_int,
+    pub ic: c_int,
+    pub chain: c_int,
+    pub anisotropic: c_int,
+    pub uij: [c_int; 6],
+    pub occup: f32,
+    pub bfac: f32,
+    pub x: [f32; 3],
+}
+
+/// `read_pdbfile` until a call finds no atom. With `rewrite` every model is also written to
+/// that file.
+///
+/// The text has per model `title`, `model` (number, 0 without one, and periodicity), `box`,
+/// a line per atom, `residue` lines and `conect`.
+///
+/// # Safety
+/// The file must be one that GROMACS reads without undefined behaviour: at most `max_atoms`
+/// atoms per model, atom lines of 78 characters or more, complete unit cells.
+///
+/// # Errors
+/// [`gmx_core::GmxError::Api`] if GROMACS throws or a name is not UTF-8.
+pub unsafe fn pdb_read(
+    path: &Path,
+    rewrite: Option<&Path>,
+    options: &PdbOptions,
+    max_atoms: usize,
+) -> GmxResult<String> {
+    if options.every < 1 {
+        return Err(api("every n-th atom needs n > 0"));
+    }
+    let path = c_path(path)?;
+    let rewrite = rewrite.map(c_path).transpose()?;
+    let rewrite = rewrite.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+    let max_atoms = int(max_atoms)?;
+    let _guard = serial();
+    text(|out, cap| {
+        // SAFETY: the strings are NUL-terminated, `out` has `cap` bytes, and the caller
+        // vouches for the file.
+        unsafe { sys::gmxo_pdb_read(path.as_ptr(), rewrite, options, max_atoms, out, cap) }
+    })
+}
+
+/// `write_pdbfile_indexed` without connections. `pbc_type` is the number of the `PbcType`.
+///
+/// # Errors
+/// [`gmx_core::GmxError::Api`] for an empty title, names without a NUL, or if GROMACS throws.
+pub fn pdb_write(
+    path: &Path,
+    title: &str,
+    model: i32,
+    pbc_type: u8,
+    box_: &[[f32; 3]; 3],
+    atoms: &[PdbAtomIn],
+    options: &PdbOptions,
+) -> GmxResult<()> {
+    let ends = |a: &PdbAtomIn| a.name[15] == 0 && a.resname[15] == 0 && a.elem[3] == 0;
+    if title.is_empty() || options.every < 1 || pbc_type > 4 || !atoms.iter().all(ends) {
+        return Err(api("unusable input for a PDB file"));
+    }
+    let (path, title) = (c_path(path)?, c_string(title)?);
+    let _guard = serial();
+    // SAFETY: strings and names end with a NUL, `atoms` has the length given, the box nine
+    // values, and both structs have the layout of the shim's.
+    let rc = unsafe {
+        sys::gmxo_pdb_write(
+            path.as_ptr(),
+            title.as_ptr(),
+            model,
+            c_int::from(pbc_type),
+            box_.as_flattened().as_ptr(),
+            int(atoms.len())?,
+            atoms.as_ptr(),
+            options,
+        )
+    };
+    if rc == 0 { Ok(()) } else { Err(api("writing failed in GROMACS")) }
+}
+
+/// `gmx_conect_generate` for the system of a run input file, as the `conect` line of
+/// [`pdb_read`].
+///
+/// # Safety
+/// GROMACS must be able to read the file.
+///
+/// # Errors
+/// [`gmx_core::GmxError::Api`] if GROMACS throws.
+pub unsafe fn pdb_connections(tpr: &Path) -> GmxResult<String> {
+    let tpr = c_path(tpr)?;
+    let _guard = serial();
+    // SAFETY: the path is NUL-terminated and `out` has `cap` bytes.
+    text(|out, cap| unsafe { sys::gmxo_pdb_connections(tpr.as_ptr(), out, cap) })
 }
