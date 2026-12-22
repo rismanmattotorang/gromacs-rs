@@ -751,11 +751,11 @@ note = "one rank, legacy simulator. Runs of 20 steps against gmx mdrun of the or
 [[item]]
 rust = "crates/gmx-cli/src/mdrun.rs"
 upstream = ["src/gromacs/mdrun/runner.cpp", "src/gromacs/mdrun/legacymdrunoptions.cpp", "src/gromacs/mdrunutility/handlerestart.cpp", "src/gromacs/mdlib/mdoutf.cpp", "src/gromacs/mdlib/checkpointhandler.cpp", "src/gromacs/mdlib/stophandler.cpp", "src/gromacs/fileio/gmxfio.cpp"]
-symbols = ["handleRestart", "chooseStartingBehavior", "checkOutputFile", "init_mdoutf", "mdoutf_write_to_trajectory_files", "CheckpointHandler", "StopHandler", "gmx_fio_get_file_md5", "write_checkpoint", "make_backup"]
+symbols = ["handleRestart", "chooseStartingBehavior", "checkOutputFile", "init_mdoutf", "mdoutf_write_to_trajectory_files", "CheckpointHandler", "StopHandler", "gmx_fio_get_file_md5", "write_checkpoint", "make_backup", "lockLogFile", "signal_handler"]
 tolerance = "T3"
 status = "verified"
 tests = ["crates/gmx-cli/src/mdrun.rs", "crates/gmx-cli/tests/mdrun.rs"]
-note = "one thread, legacy simulator. Files against those of gmx mdrun; restarts byte for byte. Not ported: signals, timings and parameters in the log, .tng/.h5md, final structures other than .gro, several threads, ranks or simulations, GPUs, and what gmx-integrate::dynamics refuses. Not benchmarked"
+note = "one thread, legacy simulator. Files against those of gmx mdrun; restarts byte for byte. Not ported: timings and parameters in the log, .tng/.h5md, final structures other than .gro, several threads, ranks or simulations, GPUs, and what gmx-integrate::dynamics refuses. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-integrate/src/forces.rs"

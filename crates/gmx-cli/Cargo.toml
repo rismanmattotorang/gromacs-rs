@@ -21,6 +21,11 @@ gmx-integrate.workspace = true
 gmx-io.workspace = true
 gmx-topology.workspace = true
 
+# See docs/adr/0006.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }
+signal-hook = { version = "0.4", default-features = false }
+
 [dev-dependencies]
 gmx-testkit.workspace = true
 

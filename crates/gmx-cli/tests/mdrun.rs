@@ -202,7 +202,10 @@ fn changed_files_are_not_appended_to() {
     std::fs::write(dir.path("run.edr"), &energies).unwrap();
 
     // Another program has the files open.
-    let log = std::fs::File::open(dir.path("run.log")).unwrap();
+    let log = std::fs::File::options().write(true).open(dir.path("run.log")).unwrap();
+    #[cfg(unix)]
+    rustix::fs::fcntl_lock(&log, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    #[cfg(not(unix))]
     log.lock().unwrap();
     let error = dir.mdrun("mdrun-files", go_on).unwrap_err();
     assert!(error.contains("locked"), "{error}");
@@ -269,4 +272,56 @@ fn what_cannot_be_done_is_refused_before_files_change() {
     assert!(dir.mdrun("missing", "").unwrap_err().contains("missing.tpr"));
     let help = dir.mdrun("md-vrescale", "-h").unwrap();
     assert!(help.contains("-deffnm") && dir.names().is_empty());
+}
+
+#[test]
+fn a_first_part_can_have_its_number() {
+    let dir = Scratch::new("first");
+    dir.mdrun("mdrun-files", "-deffnm run -nsteps 10 -noappend").unwrap();
+    let names = ["edr", "gro", "log", "trr", "xtc"].map(|e| format!("run.part0001.{e}"));
+    assert_eq!(dir.names(), [&["run.cpt".to_owned()][..], &names].concat());
+}
+
+/// A run input that writes other trajectories than the one before.
+#[test]
+fn trajectories_can_change_in_an_appended_run() {
+    let dir = Scratch::new("other");
+    dir.mdrun("mdrun-no-xtc", "-deffnm run -cpt 0 -cpnum").unwrap();
+    let whole = dir.read("run.trr");
+    // The same system, which writes compressed positions as well.
+    dir.mdrun("mdrun-files", "-deffnm run -cpi run_step10.cpt").unwrap();
+    assert!(dir.read("run.trr").starts_with(&whole[..1000]));
+    let frames = xtc::read_file(&dir.path("run.xtc")).unwrap();
+    assert_eq!(frames.iter().map(|f| f.step).collect::<Vec<_>>(), [10, 15, 20]);
+    // The other way round, the compressed trajectory ends at the checkpoint.
+    dir.mdrun("mdrun-files", "-deffnm b -cpt 0 -cpnum").unwrap();
+    dir.mdrun("mdrun-no-xtc", "-deffnm b -cpi b_step10.cpt").unwrap();
+    let frames = xtc::read_file(&dir.path("b.xtc")).unwrap();
+    assert_eq!(frames.last().unwrap().step, 5);
+}
+
+/// Jobs are ended with a signal by queueing systems.
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_a_run_with_a_checkpoint() {
+    let dir = Scratch::new("signal");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gmx"))
+        .current_dir(&dir.0)
+        .args(["mdrun", "-nsteps", "-1", "-s"])
+        .arg(input("md-vrescale.tpr"))
+        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // A few energy frames: the run is going.
+    let going = (0..1200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::metadata(dir.path("ener.edr")).is_ok_and(|m| m.len() > 2000)
+    });
+    let pid = rustix::process::Pid::from_child(&child);
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    assert!(child.wait().unwrap().success() && going);
+    assert!(dir.log("md.log").contains("Received a signal"));
+    let end = Checkpoint::read(&dir.path("state.cpt")).unwrap();
+    assert_eq!(end.header.step % 10, 0);
 }

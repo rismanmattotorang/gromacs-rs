@@ -44,14 +44,18 @@
 //!
 //! One thread computes everything. Options that ask for something else are refused.
 //!
-//! Not ported: signals (a run that is interrupted goes on from its last checkpoint), the
-//! timings at the end, the parameters of the run in the log file, `.tng` and `.h5md`
+//! SIGINT and SIGTERM end the run at the next search for pairs, a second signal at the next
+//! step, and a third at once.
+//!
+//! Not ported: the timings at the end, the parameters of the run in the log file, `.tng` and `.h5md`
 //! trajectories, structures at the end in other formats than `.gro`, and all that
 //! [`gmx_integrate::dynamics`] does not do.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gmx_core::pbc::PbcType;
@@ -205,16 +209,17 @@ fn is_numbered(name: &str) -> bool {
 
 /// Gives an existing file another name, `#name.1#` and so on (`make_backup`).
 fn back_up(path: &Path, messages: &mut dyn Write) -> GmxResult<()> {
-    const MOST: u32 = 99;
-    if !path.exists() {
+    // A number that cannot be read counts as 0, a negative one, too.
+    let most = std::env::var("GMX_MAXBACKUP").map_or(99, |v| v.trim().parse::<u32>().unwrap_or(0));
+    if most == 0 || !path.exists() {
         return Ok(());
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let free = (1..=MOST)
+    let free = (1..=most)
         .map(|i| path.with_file_name(format!("#{name}.{i}#")))
         .find(|p| !p.exists())
         .ok_or_else(|| {
-            GmxError::FileIo(format!("there are {MOST} backups of {name} already, delete some"))
+            GmxError::FileIo(format!("there are {most} backups of {name} already, delete some"))
         })?;
     std::fs::rename(path, &free).map_err(failed("rename", path))?;
     say(messages, &format!("Back Off! I just backed up {name} to {}\n", free.display()))
@@ -243,21 +248,28 @@ impl Output {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(true)
             .open(path)
             .map_err(failed("create", path))?;
         Ok(Self { path: path.to_owned(), file: BufWriter::new(file), length: 0 })
     }
 
-    /// Opens a file and checks that it starts with what it had at the checkpoint
-    /// (`checkOutputFile`). Nothing is changed.
+    /// Opens a file of a checkpoint.
     fn open(known: &OutputFile) -> GmxResult<Self> {
         let path = PathBuf::from(&known.name);
         let length = u64::try_from(known.offset)
             .map_err(|_| mismatch(format!("the checkpoint has no length of {}", known.name)))?;
-        let mut file =
+        let file =
             OpenOptions::new().read(true).write(true).open(&path).map_err(failed("open", &path))?;
-        let now = file.metadata().map_err(failed("read", &path))?.len();
+        Ok(Self { path, file: BufWriter::new(file), length })
+    }
+
+    /// Checks that the file starts with what it had at the checkpoint (`checkOutputFile`).
+    fn check(&mut self, known: &OutputFile) -> GmxResult<()> {
+        let (length, path) = (self.length, &self.path);
+        let file = self.file.get_mut();
+        let now = file.metadata().map_err(failed("read", path))?.len();
         let changed = || {
             mismatch(format!(
                 "{} has been replaced or changed since the checkpoint; use -noappend to write \
@@ -269,12 +281,12 @@ impl Output {
             return Err(changed());
         }
         if known.checksum_size != -1 {
-            let (size, sum) = checksum(&mut file, length, &path)?;
+            let (size, sum) = checksum(file, length, path)?;
             if i32::try_from(size).ok() != Some(known.checksum_size) || sum != known.checksum {
                 return Err(changed());
             }
         }
-        Ok(Self { path, file: BufWriter::new(file), length })
+        Ok(())
     }
 
     /// Removes what was written after the checkpoint.
@@ -468,8 +480,9 @@ impl DynamicsOutput for Files<'_> {
             return Ok(());
         }
         if path.exists() {
+            // A copy, so that there is a checkpoint of this name at any time.
             let old = with_suffix(&path, "_prev");
-            std::fs::rename(&path, old).map_err(failed("rename", &path))?;
+            std::fs::copy(&path, old).map_err(failed("copy", &path))?;
         }
         std::fs::rename(&new, &path).map_err(failed("rename", &new))
     }
@@ -543,6 +556,9 @@ fn starting_point(options: &Options, names: &Names) -> GmxResult<Option<(Checkpo
              of this run: {}. Name the files as before, or use -noappend to write new ones",
             missing.join(", ")
         )));
+    }
+    if !files.iter().any(|f| Path::new(&f.name) == names.energies) {
+        return Err(mismatch("the checkpoint does not know the energy file"));
     }
     let other_precision = checkpoint.header.double_precision == Some(true);
     if must_append && (numbered || other_precision) {
@@ -656,6 +672,8 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     let append = start.as_ref().is_some_and(|(_, append)| *append);
     if start.is_some() && !append {
         names.number(run_input.simulation_part);
+    } else if !options.switch("append") {
+        names.number(1);
     }
 
     let writes = |keys: &[&str]| {
@@ -679,17 +697,22 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         if let Some(file) = open.first() {
             lock(file)?;
         }
+        for (file, known) in open.iter_mut().zip(start.iter().flat_map(|(c, _)| &c.output_files)) {
+            file.check(known)?;
+        }
         open.iter_mut().try_for_each(Output::truncate)?;
         let mut take =
             |path: &Path| open.iter().position(|o| o.path == path).map(|i| open.swap_remove(i));
         let missing = || mismatch("the checkpoint does not know the log and the energy file");
         log = take(&names.log).ok_or_else(missing)?;
         energies = take(&names.energies).ok_or_else(missing)?;
-        trajectory = take(&names.trajectory);
-        compressed = take(&names.compressed);
-        if with_trajectory != trajectory.is_some() || with_compressed != compressed.is_some() {
-            return Err(mismatch("the checkpoint is of a run with other trajectories"));
-        }
+        // The run input may have changed what is written.
+        let mut trajectory_file = |path: &Path, wanted: bool| match take(path) {
+            Some(file) => Ok(wanted.then_some(file)),
+            None => wanted.then(|| Output::create(path, messages)).transpose(),
+        };
+        trajectory = trajectory_file(&names.trajectory, with_trajectory)?;
+        compressed = trajectory_file(&names.compressed, with_compressed)?;
     } else {
         let mut create = |path: &Path| Output::create(path, messages);
         log = create(&names.log)?;
@@ -742,6 +765,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     );
     files.log(&title)?;
     say(files.messages, &title)?;
+    let mut signals = Signals::new(options.switch("reprod"))?;
 
     let mut run = match &continuation {
         Some(c) => Dynamics::resume(c, &mtop, &input.state, dynamics_options, &mut files)?,
@@ -758,10 +782,18 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         let step = run.next_step();
         let every = i64::from(run_input.nstlist);
         let search = every <= 0 || step % every == 0;
-        let stop = !stopped && search && files.limits.time_is_up();
+        if signals.arrived() {
+            let when = if signals.at_once() { "at" } else { "at the next search for pairs from" };
+            let text = format!("\n\nReceived a signal, stopping {when} step {step}\n\n");
+            files.log(&text)?;
+            say(files.messages, &text)?;
+        }
+        let time_is_up = search && files.limits.time_is_up();
+        let stop = !stopped && (time_is_up || search && signals.count > 0 || signals.at_once());
         if stop {
             stopped = true;
-            let text = format!("\nStep {step}: the time is up, this is the last step\n");
+            let why = if time_is_up { "the time is up, " } else { "" };
+            let text = format!("\nStep {step}: {why}this is the last step\n");
             files.log(&text)?;
             say(files.messages, &text)?;
         }
@@ -788,15 +820,77 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     say(files.messages, &format!("Finished at step {last_step} after {seconds:.1} s\n"))
 }
 
-/// Makes sure that no other run writes to the same files (`lockLogFile`).
+/// Makes sure that no other run writes to the same files (`lockLogFile`). The lock is of the
+/// kind that upstream uses, so that both programs respect each other. It ends when any
+/// handle of the file is closed.
 fn lock(log: &Output) -> GmxResult<()> {
-    match log.file.get_ref().try_lock() {
-        Ok(()) => Ok(()),
-        Err(TryLockError::WouldBlock) => Err(GmxError::FileIo(format!(
-            "{} is locked. Is the simulation running already?",
-            log.path.display()
-        ))),
-        Err(TryLockError::Error(e)) => Err(failed("lock", &log.path)(e)),
+    if try_lock(log.file.get_ref()).map_err(failed("lock", &log.path))? {
+        return Ok(());
+    }
+    Err(GmxError::FileIo(format!(
+        "{} is locked. Is the simulation running already?",
+        log.path.display()
+    )))
+}
+
+/// Whether the file could be locked; `false` if another program has the lock.
+#[cfg(unix)]
+fn try_lock(file: &File) -> std::io::Result<bool> {
+    use rustix::fs::{FlockOperation, fcntl_lock};
+    use rustix::io::Errno;
+    match fcntl_lock(file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(true),
+        Err(Errno::ACCESS | Errno::AGAIN) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(not(unix))]
+fn try_lock(file: &File) -> std::io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Signals that ask the run to end (`StopConditionSignal`).
+struct Signals {
+    /// Set by a signal, and taken back when the loop has seen it.
+    caught: Arc<AtomicBool>,
+    /// The next signal ends the program.
+    last: Arc<AtomicBool>,
+    count: u32,
+    /// Only stop where the run can go on exactly.
+    exact: bool,
+}
+
+impl Signals {
+    fn new(exact: bool) -> GmxResult<Self> {
+        let out = Self { caught: Arc::default(), last: Arc::default(), count: 0, exact };
+        #[cfg(unix)]
+        for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+            use signal_hook::flag;
+            flag::register_conditional_default(signal, Arc::clone(&out.last))
+                .and_then(|_| flag::register(signal, Arc::clone(&out.caught)))
+                .map_err(|e| GmxError::Internal(format!("cannot handle signals: {e}")))?;
+        }
+        Ok(out)
+    }
+
+    /// Whether a signal came since the last call.
+    fn arrived(&mut self) -> bool {
+        let arrived = self.caught.swap(false, Ordering::Relaxed);
+        if arrived {
+            self.count += 1;
+            self.last.store(self.count >= 2, Ordering::Relaxed);
+        }
+        arrived
+    }
+
+    /// The run ends with this step, wherever that is.
+    fn at_once(&self) -> bool {
+        self.count >= 2 && !self.exact
     }
 }
 

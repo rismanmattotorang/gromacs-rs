@@ -139,6 +139,7 @@ DB="$ROOT/vendors/gromacs/src/testutils/simulationdatabase"
 MORE="xtc gro"
 make mdrun-files      alanine_vsite_solvated "integrator=md;$SOLUTE;tcoupl=v-rescale;nstxout-compressed=5;compressed-x-grps=Protein;compressed-x-precision=2000;nstfout=20"
 MORE=""
+make mdrun-no-xtc     alanine_vsite_solvated "integrator=md;$SOLUTE;tcoupl=v-rescale"
 
 HALF=10
 make cpt-md           spc216 "integrator=md;tcoupl=v-rescale;pcoupl=parrinello-rahman;nsttcouple=5;nstpcouple=5;nstcalcenergy=5;nstenergy=5"
