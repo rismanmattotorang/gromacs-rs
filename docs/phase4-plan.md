@@ -27,13 +27,28 @@ Its kernel is scalar, and without the clusters around the atoms the buffer of th
 too short for the lifetime that the Verlet buffer allows, so that the port searches every
 second step and not every twentieth. Pair clusters come first for that reason.
 
+With units 4-1 and 4-2 (first parts) on the same day, same input and machine, again next to
+other work, with the production build in the last column:
+
+| Activity | Port | Strict C++ | Production C++ |
+|---|---:|---:|---:|
+| Pair search | 0.7 | 0.6 | 0.6 |
+| Short-range forces | 16.5 | 9.2 | 8.9 |
+| PME mesh | 19.9 | 6.7 | 3.1 |
+| of it Fourier transforms | 14.1 | 5.0 | 1.3 |
+| **Whole step, ms** | **38.1** | **16.9** | **13.0** |
+
+The port with its reference kernel takes 159 ms per step under the same conditions. What is
+left in the kernel: upstream shortens the list between searches (dynamic pruning), uses
+vectors of 512 bits, and refines an estimate of the inverse square root.
+
 ## Units
 
 | # | Unit | Upstream | Crate | Verification |
 |---|---|---|---|---|
 | 4-0 | Table of times; production build of the oracle (`cargo xtask oracle build production`) | `timing/wallcycle.cpp`, `gmxlib/nrnb.cpp` (`print_perf`) | `gmx-core`, `xtask` | format of the table; **done** |
-| 4-1 | Grid of clusters and cluster pair list, 4×4 first, then 4×8 and 2×(4+4); exclusions; pruning | `nbnxm/grid.cpp`, `gridset.cpp`, `pairlist.cpp`, `atomdata.cpp`, `boundingbox*.h` | `gmx-nbnxm` | order of atoms and lists T0 against upstream; the pairs inside the cut-off equal those of the search by atoms |
-| 4-2 | Vector kernels 4×M and 2×MM for every electrostatics and Lennard-Jones form; energy groups; pruning kernel | `nbnxm/simd_*.h`, `kernels_simd_*` | `gmx-simd`, `gmx-nbnxm` | T1 against the reference kernel (T0, exists) and against the C++ kernel; mutation check |
+| 4-1 | Grid of clusters and cluster pair list, 4×4 first, then 4×8 and 2×(4+4); exclusions; pruning (**done** but for pruning and 2×(4+4)) | `nbnxm/grid.cpp`, `gridset.cpp`, `pairlist.cpp`, `atomdata.cpp`, `boundingbox*.h` | `gmx-nbnxm` | order of atoms and lists T0 against upstream; the pairs inside the cut-off equal those of the search by atoms |
+| 4-2 | Vector kernels 4×M and 2×MM for every electrostatics and Lennard-Jones form; energy groups; pruning kernel (**done** but for 2×MM and pruning) | `nbnxm/simd_*.h`, `kernels_simd_*` | `gmx-simd`, `gmx-nbnxm` | T1 against the reference kernel, which is T0; whole runs against `gmx mdrun`; mutation check |
 | 4-3 | Fourier transforms: `rustfft` behind `gmx-fft`, its own ADR | `fft/fft5d.cpp` (serial) | `gmx-fft`, `gmx-pme` | T1 against the transforms of Phase 3, which stay as reference |
 | 4-4 | Vector code for spreading, solving and gathering | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
 | 4-5 | Vector code for bonds, angles, dihedrals; LINCS, SETTLE | `listed_forces/bonded.cpp`, `mdlib/lincs.cpp`, `settle.cpp` | `gmx-simd`, `gmx-bonded`, `gmx-constraints` | T1 against Phase 3; residuals of constraints |

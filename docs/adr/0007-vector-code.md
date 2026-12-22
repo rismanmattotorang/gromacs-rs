@@ -23,4 +23,5 @@ needs them.
 ## Consequences
 - Kernels for which `pulp` has no operation use `core::arch` in `gmx-simd`, with a
   `// SAFETY:` comment and human approval (CLAUDE.md rule 2). There are none yet.
-- Pair kernels need two layouts of clusters (4×M and 2×MM). That is Phase 4.
+- The pair kernel (Phase 4) has j-clusters as long as a vector (4×M): 128 and 256 bits. For
+  512 bits it needs the second layout of clusters (2×MM).

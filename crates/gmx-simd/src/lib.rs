@@ -8,11 +8,11 @@
 //!
 //! Each kernel says how its results at different levels compare: [`kernels`] has those that
 //! are bit for bit the same at all of them, because each element is computed by itself and
-//! without fused operations. Kernels that use fused operations, or that add up lanes, get a
-//! tolerance class of their own when they come (Phase 4).
+//! without fused operations. Kernels that use fused operations, or that add up lanes, have a
+//! tolerance class of their own.
 //!
-//! This is the skeleton of the crate: nothing uses it yet. It has no `unsafe` code; the
-//! prohibition goes when the first kernel needs `core::arch`.
+//! The kernel for pairs of atoms is `gmx_nbnxm::kernel_simd` (T1), next to its reference. There
+//! is no `unsafe` code here; the prohibition goes when the first kernel needs `core::arch`.
 #![forbid(unsafe_code)]
 
 pub mod kernels;
@@ -26,6 +26,7 @@ pub struct Level(Kind);
 #[derive(Debug, Clone, Copy)]
 enum Kind {
     Scalar,
+    Four,
     Native(pulp::Arch),
 }
 
@@ -53,6 +54,10 @@ impl Level {
     /// One element after another: the reference.
     pub const SCALAR: Self = Self(Kind::Scalar);
 
+    /// Four elements at a time without vector instructions. It is slow, and there for tests:
+    /// kernels for vectors of 128 bits can be tested with it on every processor.
+    pub const FOUR: Self = Self(Kind::Four);
+
     /// The best level of this processor.
     #[must_use]
     pub fn native() -> Self {
@@ -61,8 +66,8 @@ impl Level {
 
     /// The levels that can be tested on this processor.
     #[must_use]
-    pub fn all() -> [Self; 2] {
-        [Self::SCALAR, Self::native()]
+    pub fn all() -> [Self; 3] {
+        [Self::SCALAR, Self::FOUR, Self::native()]
     }
 
     /// Number of `f32` in a vector.
@@ -76,6 +81,7 @@ impl Level {
     pub fn run<K: WithSimd>(self, kernel: K) -> K::Output {
         match self.0 {
             Kind::Scalar => kernel.with_simd(pulp::Scalar::new()),
+            Kind::Four => kernel.with_simd(pulp::Scalar128b),
             Kind::Native(arch) => arch.dispatch(kernel),
         }
     }

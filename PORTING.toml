@@ -1462,3 +1462,30 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-core/src/timing.rs"]
 note = "format of the table for one rank and one thread; time from the system clock, not cycles; without counts of floating-point operations"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/grid.rs"
+upstream = ["src/gromacs/nbnxm/grid.cpp", "src/gromacs/nbnxm/grid.h", "src/gromacs/nbnxm/gridset.cpp", "src/gromacs/nbnxm/atomdata.cpp"]
+symbols = ["Grid::setDimensions", "Grid::generateAndFill2D", "Grid::setBinIndices", "sort_atoms", "sort_cluster_on_flag", "combine_bounding_box_pairs", "copy_rvec_to_nbat_real"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_clusters.rs"]
+note = "one domain; j-clusters of 4 and 8 atoms; no clusters of clusters for GPUs"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/cluster_list.rs"
+upstream = ["src/gromacs/nbnxm/pairlist.cpp", "src/gromacs/nbnxm/pairlist_simd_kernel.cpp", "src/gromacs/nbnxm/pairlist_imask.h"]
+symbols = ["nbnxm_make_pairlist_part", "get_cell_range", "makeClusterListSimple", "getImask", "setExclusionsForIEntry", "sort_cj_excl"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_clusters.rs", "crates/gmx-nbnxm/tests/kernel_simd.rs"]
+note = "one list for the CPU; without perturbed atoms, pruning and balancing over threads"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/kernel_simd.rs"
+upstream = ["src/gromacs/nbnxm/simd_kernel.h", "src/gromacs/nbnxm/simd_kernel_inner.h", "src/gromacs/nbnxm/simd_coulomb_functions.h", "src/gromacs/nbnxm/simd_lennardjones_functions.h", "src/gromacs/nbnxm/atomdata.cpp", "src/gromacs/simd/include/gromacs/simd/simd_math.h"]
+symbols = ["nbnxmKernelSimd", "CoulombCalculator", "LennardJonesCalculator", "addLennardJonesEwaldCorrections", "nbnxm_atomdata_params_init", "pmeForceCorrection", "pmePotentialCorrection"]
+tolerance = "T1"
+status = "verified"
+tests = ["crates/gmx-nbnxm/tests/kernel_simd.rs", "crates/gmx-integrate/tests/forces.rs"]
+note = "vectors of 4 and 8 numbers, analytical Ewald; compared with the reference kernel, which is T0"

@@ -45,7 +45,7 @@
 //! The estimate of the size depends on the clusters of atoms that a kernel works on.
 //! Upstream takes 4x8 atoms when it is compiled for wide SIMD registers and 4x4 without, so
 //! builds can choose different intervals for the same input. [`PLAIN_CLUSTERS`] are those of
-//! a build without SIMD.
+//! a build without SIMD, and [`clusters`] are those of the kernel that runs here.
 //!
 //! Not ported: lists for GPUs, multiple time steps, the inner list of dynamic pruning, which
 //! the lists here do not have, and the environment variables
@@ -55,6 +55,8 @@ use gmx_core::pbc::{PbcType, max_cutoff2};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_io::ctext::format_general;
 use gmx_io::tpr::InputRec;
+use gmx_nbnxm::constants::VdwType;
+use gmx_nbnxm::kernel_simd::Level;
 use gmx_topology::Mtop;
 
 use crate::energy::integrator;
@@ -62,6 +64,25 @@ use crate::verlet_buffer::{ClusterSizes, effective_atom_density, pair_list_cutof
 
 /// The clusters of the kernels without SIMD.
 pub const PLAIN_CLUSTERS: ClusterSizes = ClusterSizes { i: 4, j: 4 };
+
+/// Whether a run uses the kernel with vector instructions if it is `wanted`: not with
+/// free-energy perturbation, nor with a Lorentz-Berthelot grid for Lennard-Jones PME.
+#[must_use]
+pub fn uses_vector_kernel(ir: &InputRec, wanted: bool) -> bool {
+    let pme = VdwType::from_i32(ir.vdwtype).is_ok_and(|v| v == VdwType::Pme);
+    let lorentz_berthelot_grid = pme && ir.ljpme_combination_rule == 1;
+    wanted && ir.efep == 0 && !lorentz_berthelot_grid && matches!(Level::native().width(), 4 | 8)
+}
+
+/// The clusters of the kernel of a run (`verletbufGetListSetup`); see [`uses_vector_kernel`].
+#[must_use]
+pub fn clusters(ir: &InputRec, vector_kernel: bool) -> ClusterSizes {
+    if uses_vector_kernel(ir, vector_kernel) {
+        ClusterSizes { i: 4, j: Level::native().width() as _ }
+    } else {
+        PLAIN_CLUSTERS
+    }
+}
 
 /// The smallest clusters of any kernel for CPUs, which need the largest buffer
 /// (`verletbufGetSafeListSetup`).

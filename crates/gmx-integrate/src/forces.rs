@@ -49,6 +49,9 @@
 //! of all pairs within the cut-off in every step. Positions and energies written to files keep
 //! their steps: the renewal does not move atoms into the box.
 //!
+//! [`ForceCalculator::use_vector_kernel`] chooses the lists of clusters and the kernels with
+//! vector instructions instead. Those lists are renewed at searches only, as upstream.
+//!
 //! With free-energy perturbation dV/dλ and the energies at foreign λ are computed together
 //! with the energies.
 //!
@@ -82,11 +85,14 @@ use gmx_core::units::{BOLTZ, ENM2DEBYE, FIELDFAC};
 use gmx_core::{GmxError, GmxResult, IVec, Matrix3, RVec};
 use gmx_io::kvt::{KvtObject, KvtValue};
 use gmx_io::tpr::InputRec;
+use gmx_nbnxm::cluster_list::{ClusterPairList, cluster_pair_list};
 use gmx_nbnxm::constants::{
     CoulombType, LjPmeCombination, Modifier, NonbondedSettings, VdwType, nonbonded_parameters,
 };
 use gmx_nbnxm::dispersion::{DispersionCorrection, DispersionCorrectionType, DispersionSettings};
+use gmx_nbnxm::grid::ClusterGrid;
 use gmx_nbnxm::kernel_ref::{KernelAtoms, KernelOutput, LjParameters, PairList, ReferenceKernel};
+use gmx_nbnxm::kernel_simd::{ClusterAtoms, Level, VectorKernel};
 use gmx_nbnxm::pairlist::{SearchAtoms, atom_pair_list};
 use gmx_nbnxm::perturbed::PerturbedList;
 use gmx_nbnxm::{EwaldTables, InteractionConstants};
@@ -169,6 +175,22 @@ impl FieldComponent {
 enum LongRange {
     Pme(Box<Pme>),
     Ewald([usize; 3]),
+}
+
+/// The short-range forces with vector instructions.
+#[derive(Debug, Clone)]
+struct VectorPath {
+    kernel: VectorKernel,
+    /// None before the first search.
+    pairs: Option<SearchedClusters>,
+}
+
+/// Clusters of atoms, and the list of their pairs.
+#[derive(Debug, Clone)]
+struct SearchedClusters {
+    grid: ClusterGrid,
+    list: ClusterPairList,
+    atoms: ClusterAtoms,
 }
 
 /// A pair list, and what tells how long it holds.
@@ -259,6 +281,8 @@ pub struct ForceCalculator {
     /// Some forces have a virial of their own (`haveDirectVirialContributions`).
     separate_virial: bool,
     pairs: Option<SearchedPairs>,
+    /// Used instead of `pairs` when it is there.
+    vector: Option<VectorPath>,
     listed: ListedOutput,
     distance_restraints: Option<DistanceRestraints>,
     orientation_restraints: Option<OrientationRestraints>,
@@ -581,6 +605,7 @@ impl ForceCalculator {
             restraint_com: [ir.posres_com.clone(), ir.posres_com_b.clone()],
             field,
             pairs: None,
+            vector: None,
             listed: ListedOutput::new(n, num_energy_groups),
             distance_restraints: distance_restraints(ir, mtop)?,
             orientation_restraints,
@@ -716,7 +741,28 @@ impl ForceCalculator {
         check_list_radius(rlist, &self.constants)?;
         self.rlist = rlist;
         self.pairs = None;
+        if let Some(vector) = &mut self.vector {
+            vector.pairs = None;
+        }
         Ok(())
+    }
+
+    /// Uses the kernel with vector instructions and lists of pairs of clusters from the next
+    /// search on, or the reference kernel. Returns whether there is such a kernel: not with
+    /// perturbed interactions, and not for every form of the others or every processor.
+    ///
+    /// # Errors
+    /// Those of the reference kernel for settings that no kernel has.
+    pub fn use_vector_kernel(&mut self, wanted: bool) -> GmxResult<bool> {
+        self.pairs = None;
+        self.vector = None;
+        if wanted && self.perturbation.is_none() {
+            let reference = ReferenceKernel::new(&self.constants, &self.tables, &self.lj)?;
+            let kinds = (reference.coulomb_kernel(), reference.vdw_kernel());
+            self.vector = VectorKernel::new(Level::native(), &self.constants, kinds, &self.lj)
+                .map(|kernel| VectorPath { kernel, pairs: None });
+        }
+        Ok(self.vector.is_some())
     }
 
     /// Makes a new pair list when atoms may have come into the cut-off since the last search.
@@ -793,7 +839,7 @@ impl ForceCalculator {
         let time = self.cycles.start(Counter::PairSearch);
         if step.search {
             self.search(b, x, v)?;
-        } else {
+        } else if self.vector.is_none() {
             self.renew_pairs(b, x)?;
         }
         drop(time);
@@ -805,7 +851,10 @@ impl ForceCalculator {
         let dipoles = self.dipoles(whole);
         out.dipole = self.mixed_dipole(&dipoles);
         // The forces whose virial comes from the shift forces, and the others.
-        let mut nonbonded = self.short_range(step, b, x, energies)?;
+        let mut nonbonded = match self.short_range_of_clusters(step, b, x)? {
+            Some(of_clusters) => of_clusters,
+            None => self.short_range(step, b, x, energies)?,
+        };
         let mut fshift = nonbonded.fshift;
         out.f = std::mem::take(&mut nonbonded.f);
         add_group_energies(energies, PairEnergy::CoulombShortRange, &nonbonded.coulomb);
@@ -934,11 +983,25 @@ impl ForceCalculator {
 
     /// Makes the pair list for positions in the box.
     fn search_in_box(&mut self, b: &Matrix3, x: Vec<RVec>, shifts: Vec<IVec>) -> GmxResult<()> {
+        let num_atom_groups = self.num_atom_groups();
         let atoms = SearchAtoms {
             has_lj: &self.has_lj,
             has_charge: &self.has_charge,
             exclusions: &self.top.excls,
         };
+        if let Some(vector) = &mut self.vector {
+            let size = vector.kernel.j_cluster_size();
+            let time = self.cycles.start(Counter::GridLocal);
+            let grid = ClusterGrid::new(&x, b, size, &self.has_lj, &self.has_charge)?;
+            let groups = if num_atom_groups > 1 { &self.energy_group[..] } else { &[] };
+            let sorted = vector.kernel.atoms(&grid, &self.charge, &self.atom_type, groups)?;
+            drop(time);
+            let _time = self.cycles.start(Counter::SearchLocal);
+            let mut list = vector.pairs.take().map(|p| p.list).unwrap_or_default();
+            cluster_pair_list(&grid, self.pbc_type, b, self.rlist, &self.top.excls, &mut list)?;
+            vector.pairs = Some(SearchedClusters { grid, list, atoms: sorted });
+            return Ok(());
+        }
         let _time = self.cycles.start(Counter::SearchLocal);
         let mut list = atom_pair_list(&x, self.pbc_type, b, self.rlist, &atoms)?;
         let perturbed = match &self.perturbation {
@@ -989,6 +1052,30 @@ impl ForceCalculator {
         let lambda = f64::from(self.lambda[COULOMB]);
         let b_part = |d: usize| f64::from(self.lambda[COULOMB] * b[d]);
         std::array::from_fn(|d| ((1.0 - lambda) * f64::from(a[d]) + b_part(d)) as f32)
+    }
+
+    /// The short-range forces of the vector kernel.
+    fn short_range_of_clusters(
+        &mut self,
+        step: ForceStep,
+        b: &Matrix3,
+        x: &[RVec],
+    ) -> GmxResult<Option<KernelOutput>> {
+        let groups = self.num_atom_groups();
+        let Some(vector) = &mut self.vector else { return Ok(None) };
+        let pairs = vector.pairs.as_mut().ok_or_else(|| {
+            GmxError::InconsistentInput("the first step needs a pair search".to_owned())
+        })?;
+        {
+            let _time = self.cycles.start(Counter::BufferOps);
+            pairs.grid.set_positions(x)?;
+        }
+        let mut out = KernelOutput::new(x.len(), groups);
+        let _time = self.cycles.start(Counter::NonbondedKernel);
+        let energy = step.energy || step.virial;
+        let SearchedClusters { grid, list, atoms } = pairs;
+        vector.kernel.run(list, grid, atoms, &calc_shifts(b), energy, &mut out)?;
+        Ok(Some(out))
     }
 
     fn short_range(

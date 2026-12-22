@@ -43,7 +43,7 @@
 //! written (`-noappend`).
 //!
 //! The interval between searches for pairs and the cut-off of the pair list are chosen anew
-//! ([`gmx_integrate::list_tuning`]), as in a build of upstream without SIMD.
+//! ([`gmx_integrate::list_tuning`]), with the clusters of the kernel that is used.
 //!
 //! One thread computes everything. Options that ask for something else are refused.
 //!
@@ -69,7 +69,7 @@ use gmx_integrate::dynamics::{
     TrajectoryFrame, writes_dhdl_file,
 };
 use gmx_integrate::energy::dhdl::dhdl_header;
-use gmx_integrate::list_tuning::{PLAIN_CLUSTERS, pbc_type, tune_pair_list};
+use gmx_integrate::list_tuning::{clusters, pbc_type, tune_pair_list, uses_vector_kernel};
 use gmx_integrate::pull::output::{PullFile, header as pull_header, writes_file};
 use gmx_integrate::walls::read_wall_tables;
 use gmx_io::cpt::{Checkpoint, OutputFile};
@@ -797,10 +797,14 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
             None => ir.nsteps = steps_wanted,
         }
     }
+    let vector_kernel = ["GMX_DISABLE_SIMD_KERNELS", "GMX_NOOPTIMIZEDKERNELS"]
+        .iter()
+        .all(|name| std::env::var_os(name).is_none());
+    let clusters = clusters(&ir, vector_kernel);
     let tuning = match (&mut continuation, &input.state.x) {
-        (Some(c), _) => c.tune_pair_list(&mtop, interval, PLAIN_CLUSTERS)?,
+        (Some(c), _) => c.tune_pair_list(&mtop, interval, clusters)?,
         (None, Some(x)) => {
-            tune_pair_list(&mut ir, &mtop, x, &input.state.box_, interval, PLAIN_CLUSTERS)?
+            tune_pair_list(&mut ir, &mtop, x, &input.state.box_, interval, clusters)?
         }
         (None, None) => return Err(mismatch("a run needs positions")),
     };
@@ -839,7 +843,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     let (bonded_tables, of_bonds) = read_bonded_tables(&mtop, &table_files, read_table)?;
     tables.extend(of_bonds);
     let dynamics_options =
-        DynamicsOptions { bonded_tables, wall_tables, ..DynamicsOptions::default() };
+        DynamicsOptions { bonded_tables, wall_tables, vector_kernel, ..DynamicsOptions::default() };
 
     // Everything is tried without output first, so that no file changes for a run that
     // cannot start.
@@ -950,6 +954,11 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     );
     files.log(&title)?;
     say(files.messages, &title)?;
+    let kernel = if uses_vector_kernel(run_input, vector_kernel) { "SIMD4xM" } else { "plain-C" };
+    files.log(&format!(
+        "Using {kernel} {}x{} nonbonded short-range kernels\n\n",
+        clusters.i, clusters.j
+    ))?;
     for message in tuning {
         let message = message + "\n\n";
         files.log(&message)?;

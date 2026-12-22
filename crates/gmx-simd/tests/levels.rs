@@ -57,6 +57,8 @@ fn kernels_are_the_same_at_every_level() {
 #[test]
 fn levels() {
     assert_eq!(Level::SCALAR.width(), 1);
+    assert_eq!(Level::FOUR.width(), 4);
+    assert_ne!(Level::FOUR, Level::SCALAR);
     assert_eq!(Level::default(), Level::native());
     assert_ne!(Level::native(), Level::SCALAR);
     let width = Level::native().width();

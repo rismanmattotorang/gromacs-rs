@@ -42,6 +42,74 @@ fn first_step(s: &System, t: f64) -> (f64, StepForces) {
     ((0..F::PotentialEnergy.index()).map(sum).sum(), out)
 }
 
+/// Lists of clusters and the kernel with vector instructions give what the reference kernel
+/// gives (T1), at the search and after atoms have moved.
+#[test]
+fn the_vector_kernel_gives_the_same_forces() {
+    let mut used = 0;
+    for name in [
+        "spc216-pme",
+        "spc216-rf",
+        "spc216-ljpme",
+        "spc216-ewald",
+        "alanine-field",
+        "runs/md-shake",
+        "runs/bd-friction",
+        "runs/md-walls-ewald",
+        "runs/md-groups",
+        "runs/md-tilted",
+        "villin-pme",
+        "villin-rf",
+        "methanol-pme",
+    ] {
+        let s = system(name);
+        let run = |vector: bool| {
+            let mut g = Gen::new(0x4301);
+            let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+            let there = c.use_vector_kernel(vector).unwrap();
+            let (mut e, mut out) =
+                (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
+            let mut x = s.x.clone();
+            let mut steps = Vec::new();
+            for step in [ALL, ForceStep { search: false, ..ALL }] {
+                c.calculate(step, 0.0, &s.b, &mut x, None, &mut e, &mut out).unwrap();
+                steps.push((out.clone(), e.term));
+                // Whole systems move, so that no molecule is torn.
+                let by: RVec = std::array::from_fn(|_| g.f32(-0.3, 0.3));
+                x.iter_mut().for_each(|x| (0..3).for_each(|d| x[d] += by[d] * f32::from(d != 2)));
+            }
+            (there, steps)
+        };
+        let (there, got) = run(true);
+        let (_, want) = run(false);
+        used += usize::from(there);
+        for ((got, e), (want, e_ref)) in got.iter().zip(&want) {
+            // Villin is at a minimum: its short-range forces, and their virial, are balanced by
+            // the others.
+            let largest = want.f.iter().flatten().fold(500.0_f32, |m, v| m.max(v.abs()));
+            for (a, b) in got.f.iter().flatten().zip(want.f.iter().flatten()) {
+                assert!((a - b).abs() < 2e-5 * largest, "{name}: {a} {b} of {largest}");
+            }
+            let size = want.virial.iter().flatten().fold(500.0_f32, |m, v| m.max(v.abs()));
+            for (a, b) in got.virial.iter().flatten().zip(want.virial.iter().flatten()) {
+                assert!((a - b).abs() < 1e-4 * size, "{name}: virial {a} {b} of {size}");
+            }
+            // The sums hold the self energy of the charges, which is 370 kJ/mol for methanol.
+            let size = e_ref.iter().fold(100.0_f32, |m, v| m.max(v.abs()));
+            for (i, (a, b)) in e.iter().zip(e_ref).enumerate() {
+                assert!((a - b).abs() < 2e-5 * size, "{name}: energy {i}: {a} {b} of {size}");
+            }
+        }
+    }
+    assert_eq!(used, 13, "this test needs vectors of 4 or 8 numbers");
+    // There is none for these.
+    for name in ["spc216-ljpme-lb", "runs/fep-coul"] {
+        let s = system(name);
+        let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+        assert!(!c.use_vector_kernel(true).unwrap(), "{name}");
+    }
+}
+
 /// When positions and box grow by a factor, the energy changes by twice the trace of the
 /// virial.
 #[test]

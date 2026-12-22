@@ -95,6 +95,8 @@ pub fn rust_units() -> [f64; 30] {
 }
 
 #[cfg(gmx_oracle)]
+pub mod clusters;
+#[cfg(gmx_oracle)]
 pub mod constraints;
 #[cfg(gmx_oracle)]
 pub mod coupling;
@@ -112,7 +114,6 @@ pub mod lincs;
 pub mod listed;
 #[cfg(gmx_oracle)]
 pub mod nmr;
-#[cfg(gmx_oracle)]
 pub mod nonbonded;
 #[cfg(gmx_oracle)]
 pub mod oracle;

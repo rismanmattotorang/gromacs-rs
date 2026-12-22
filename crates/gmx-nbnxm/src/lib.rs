@@ -11,9 +11,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod cluster_list;
 pub mod constants;
 pub mod dispersion;
+pub mod grid;
 pub mod kernel_ref;
+pub mod kernel_simd;
 pub mod pairlist;
 pub mod perturbed;
 pub mod tables;

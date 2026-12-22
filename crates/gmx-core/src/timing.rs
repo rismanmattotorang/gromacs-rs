@@ -85,6 +85,8 @@ pub enum Counter {
     Constraints,
     /// Kinetic energy, temperature and pressure.
     KineticEnergy,
+    /// Clusters of atoms for the search.
+    GridLocal,
     /// Search for pairs, without what comes before.
     SearchLocal,
     /// Listed forces.
@@ -95,6 +97,8 @@ pub enum Counter {
     NonbondedFep,
     /// Corrections for the Ewald sum.
     EwaldCorrection,
+    /// Copies of positions for the kernel for pairs.
+    BufferOps,
 }
 
 use Counter as C;
@@ -123,15 +127,17 @@ const MESH: [(Counter, &str); 5] = [
     (C::PmeSolve, "PME solve Elec"),
 ];
 
-const PARTS: [(Counter, &str); 5] = [
+const PARTS: [(Counter, &str); 7] = [
+    (C::GridLocal, "NS grid local"),
     (C::SearchLocal, "NS search local"),
     (C::Listed, "Bonded F"),
     (C::NonbondedKernel, "NB F kernel"),
     (C::NonbondedFep, "NB FEP"),
     (C::EwaldCorrection, "Ewald F correction"),
+    (C::BufferOps, "NB X buffer ops."),
 ];
 
-const NUM_COUNTERS: usize = C::EwaldCorrection as usize + 1;
+const NUM_COUNTERS: usize = C::BufferOps as usize + 1;
 
 const LINE: &str =
     "--------------------------------------------------------------------------------\n";
@@ -228,7 +234,7 @@ impl WallCycles {
         out += LINE;
         out += &line("Total", total, None);
         out += LINE;
-        let groups = [("PME mesh", &MESH), ("PP / PME", &PARTS)];
+        let groups = [("PME mesh", &MESH[..]), ("PP / PME", &PARTS[..])];
         for (title, parts) in groups {
             if parts.iter().any(|p| self.count(p.0) > 0) {
                 out += &format!(" Breakdown of {title} activities\n{LINE}");

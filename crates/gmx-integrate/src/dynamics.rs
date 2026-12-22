@@ -587,6 +587,9 @@ pub struct DynamicsOptions {
     pub bonded_tables: BondedTables,
     /// Tables of the interaction with walls ([`crate::walls::read_wall_tables`]).
     pub wall_tables: Vec<Vec<WallTable>>,
+    /// Short-range forces with vector instructions, where there is a kernel for them
+    /// ([`ForceCalculator::use_vector_kernel`]).
+    pub vector_kernel: bool,
 }
 
 impl Default for DynamicsOptions {
@@ -596,6 +599,7 @@ impl Default for DynamicsOptions {
             max_constraint_warnings: 999,
             bonded_tables: BondedTables::default(),
             wall_tables: Vec::new(),
+            vector_kernel: false,
         }
     }
 }
@@ -784,6 +788,7 @@ impl<'a> Dynamics<'a> {
         let bonded_tables = std::mem::take(&mut options.bonded_tables);
         let wall_tables = std::mem::take(&mut options.wall_tables);
         let mut forces = ForceCalculator::with_tables(ir, mtop, &x, bonded_tables, wall_tables)?;
+        forces.use_vector_kernel(options.vector_kernel)?;
         let mut atoms = Atoms::new(ir, mtop)?;
         let has_lambda = has_lambda(ir);
         let lambda = if has_lambda { initial_lambdas(&ir.fepvals)? } else { Lambdas::default() };

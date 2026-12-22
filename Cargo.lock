@@ -156,6 +156,7 @@ name = "gmx-nbnxm"
 version = "0.1.0"
 dependencies = [
  "gmx-core",
+ "gmx-simd",
  "gmx-testkit",
  "gmx-topology",
 ]
