@@ -193,3 +193,13 @@ fn random_damage_never_panics() {
     }
     println!("{good} damaged texts still read, {bad} refused");
 }
+
+/// Fields of a box have 15 characters, so a long number can be cut in its exponent. What is
+/// left is read as glibc does, on every platform (F-46): 1, then 05 as the next number.
+#[test]
+fn box_number_cut_in_its_exponent() {
+    let text =
+        "TITLE\nt\nEND\nPOSITIONRED\n1 2 3\nEND\nBOX\n1 2 3 1.00000000000e+05 6 7 8 9\nEND\n";
+    let frame = G96Reader::new(text.as_bytes()).unwrap().read_frame().unwrap().unwrap();
+    assert_eq!(frame.box_, Some([[1.0, 1.0, 5.0], [6.0, 2.0, 7.0], [8.0, 9.0, 3.0]]));
+}
