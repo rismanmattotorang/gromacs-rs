@@ -9,7 +9,8 @@
 
 use gmx_core::pbc;
 use gmx_core::random::{
-    NormalDistribution, RandomDomain, ThreeFry2x64, ThreeFry2x64General, UniformIntDistribution,
+    ExponentialDistribution, GammaDistribution, NormalDistribution, RandomDomain,
+    TabulatedNormalDistribution, ThreeFry2x64, ThreeFry2x64General, UniformIntDistribution,
     UniformRealDistribution, generate_canonical,
 };
 use gmx_testkit::cmp::{rel_close, ulp_distance};
@@ -139,6 +140,55 @@ fn normal_distribution_output() {
         let got = f64::from(dist.sample(&mut rng).unwrap());
         assert!((got - e).abs() <= 2e-5, "{got} vs {e}");
     }
+}
+
+#[test]
+fn gamma_distribution_output() {
+    let expected = refdata::reals("random/GammaDistributionTest_Output.xml").unwrap();
+    assert_eq!(expected.len(), 30);
+    let mut rng = ThreeFry2x64::<8>::new(123456, RandomDomain::Other);
+    for (alpha, part) in [0.1, 1.0, 2.0].into_iter().zip(expected.chunks(10)) {
+        let mut dist = GammaDistribution::new(alpha, 5.0).unwrap();
+        for e in part {
+            // Upstream's tolerance: four ulp of 1, relative to the larger of 1 and the value.
+            let got = f64::from(dist.sample(&mut rng).unwrap());
+            let tolerance = 4.0 * f64::from(f32::EPSILON) * e.abs().max(1.0);
+            assert!((got - e).abs() <= tolerance, "alpha {alpha}: {got} vs {e}");
+        }
+    }
+}
+
+#[test]
+fn exponential_distribution_output() {
+    let expected = refdata::reals("random/ExponentialDistributionTest_Output.xml").unwrap();
+    assert_eq!(expected.len(), 10);
+    let mut rng = ThreeFry2x64::<8>::new(123456, RandomDomain::Other);
+    let mut dist = ExponentialDistribution::new(5.0);
+    for e in &expected {
+        let got = f64::from(dist.sample(&mut rng).unwrap());
+        assert!((got - e).abs() <= 1e-6, "{got} vs {e}");
+    }
+}
+
+#[test]
+fn tabulated_normal_distribution_output() {
+    let expected =
+        refdata::reals("random/TabulatedNormalDistributionTest_OutputDouble14.xml").unwrap();
+    assert_eq!(expected.len(), 10);
+    let mut rng = ThreeFry2x64::<2>::new(123456, RandomDomain::Other);
+    let mut dist = TabulatedNormalDistribution::new(2.0, 5.0);
+    for e in &expected {
+        let got = dist.sample(&mut rng).unwrap();
+        // Half an ulp of the table value times 5, of the product and of the sum. Upstream's
+        // file for `float` is 2e-6 off the exact quantile in one value.
+        assert!((f64::from(got) - e).abs() <= 1.6e-6, "{got} vs {e}");
+    }
+    // The table is odd and has variance 1 (upstream HasValidProperties).
+    let table = TabulatedNormalDistribution::table();
+    let variance = table.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / 16384.0;
+    assert!((variance - 1.0).abs() < 1e-7, "{variance}");
+    assert!(table.iter().zip(table.iter().rev()).all(|(a, b)| *a == -b));
+    assert!(table.windows(2).all(|w| w[0] < w[1]));
 }
 
 #[test]

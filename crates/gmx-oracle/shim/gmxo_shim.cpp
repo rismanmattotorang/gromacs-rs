@@ -52,7 +52,9 @@
 #include "gromacs/utility/vec.h"
 #include "gromacs/pbcutil/ishift.h"
 #include "gromacs/pbcutil/pbc.h"
+#include "gromacs/random/gammadistribution.h"
 #include "gromacs/random/normaldistribution.h"
+#include "gromacs/random/tabulatednormaldistribution.h"
 #include "gromacs/random/threefry.h"
 #include "gromacs/random/uniformintdistribution.h"
 #include "gromacs/random/uniformrealdistribution.h"
@@ -179,6 +181,9 @@ GMXO_DIST(gmxo_uniform_real_f32, float, gmx::UniformRealDistribution<float>, a, 
 GMXO_DIST(gmxo_uniform_real_f64, double, gmx::UniformRealDistribution<double>, a, b)
 GMXO_DIST(gmxo_normal_f32, float, gmx::NormalDistribution<float>, mean, stddev)
 GMXO_DIST(gmxo_normal_f64, double, gmx::NormalDistribution<double>, mean, stddev)
+//! Caller guarantees alpha > 0 and theta > 0.
+GMXO_DIST(gmxo_gamma_f32, float, gmx::GammaDistribution<float>, alpha, theta)
+GMXO_DIST(gmxo_tabulated_normal_f32, float, gmx::TabulatedNormalDistribution<float>, mean, stddev)
 //! Caller guarantees a <= b and that b - a does not overflow.
 GMXO_DIST(gmxo_uniform_int_i32, int32_t, gmx::UniformIntDistribution<int32_t>, a, b)
 GMXO_DIST(gmxo_uniform_int_i64, int64_t, gmx::UniformIntDistribution<int64_t>, a, b)

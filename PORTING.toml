@@ -503,3 +503,66 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-nbnxm/tests/dispersion.rs", "crates/gmx-oracle/tests/differential_dispersion.rs"]
 note = "Without Buckingham and user tables, which the Verlet scheme does not have"
+
+[[item]]
+rust = "crates/gmx-core/src/erfinv.rs"
+upstream = ["src/gromacs/utility/functions.cpp"]
+symbols = ["erfinv(double)"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_random.rs"]
+note = "Compared through the table of the tabulated normal distribution; unit tests against erfc"
+
+[[item]]
+rust = "crates/gmx-core/src/random/gamma.rs"
+upstream = ["src/gromacs/random/gammadistribution.h", "src/gromacs/random/exponentialdistribution.h"]
+symbols = ["gmx::GammaDistribution", "gmx::ExponentialDistribution"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-core/tests/refdata.rs", "crates/gmx-oracle/tests/differential_random.rs"]
+note = "Single precision only. T0 on the same host (same libm)"
+
+[[item]]
+rust = "crates/gmx-core/src/random/tabulated_normal.rs"
+upstream = ["src/gromacs/random/tabulatednormaldistribution.h", "src/gromacs/random/tabulatednormaldistribution.cpp"]
+symbols = ["gmx::TabulatedNormalDistribution"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-core/tests/refdata.rs", "crates/gmx-oracle/tests/differential_random.rs"]
+note = "float with 14 bits only. T0 on the same host (same libm)"
+
+[[item]]
+rust = "crates/gmx-integrate/src/coupling/mod.rs"
+upstream = ["src/gromacs/mdlib/coupling.cpp"]
+symbols = ["calc_pres", "calc_temp", "NPT_energy", "energyVrescale"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/coupling.rs", "crates/gmx-oracle/tests/differential_coupling.rs"]
+note = "T0 on the same host (same libm). Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/coupling/temperature.rs"
+upstream = ["src/gromacs/mdlib/coupling.cpp"]
+symbols = ["berendsen_tcoupl", "vrescale_tcoupl", "vrescale_resamplekin", "vrescale_sumnoises", "nosehoover_tcoupl", "update_tcouple", "rescale_velocities", "update_randomize_velocities", "andersen_tcoupl", "computeAnnealingTargetTemperature"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/coupling.rs", "crates/gmx-oracle/tests/differential_coupling.rs"]
+note = "Findings F-54, F-55. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/coupling/pressure.rs"
+upstream = ["src/gromacs/mdlib/coupling.cpp", "src/gromacs/mdtypes/state.cpp", "src/gromacs/pbcutil/boxutilities.cpp", "src/gromacs/math/include/gromacs/math/boxmatrix.h"]
+symbols = ["parrinellorahman_pcoupl", "init_parrinellorahman", "pressureCouplingCalculateScalingMatrix", "pressureCouplingScaleBoxAndCoordinates", "update_pcouple_before_coordinates", "update_pcouple_after_coordinates", "preserveBoxShape", "do_box_rel", "invertBoxMatrix"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/coupling.rs", "crates/gmx-oracle/tests/differential_coupling.rs"]
+note = "Not ported: BoxDeformation::apply, several threads. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/coupling/trotter.rs"
+upstream = ["src/gromacs/mdlib/coupling.cpp"]
+symbols = ["trotter_update", "NHC_trotter", "boxv_trotter", "init_npt_masses", "init_npt_vars", "energyNoseHoover", "energyPressureMTTK"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/coupling.rs", "crates/gmx-oracle/tests/differential_coupling.rs"]
+note = "The sequences for MTTK without Nose-Hoover coupling, which upstream cannot reach, are left out. Not benchmarked"

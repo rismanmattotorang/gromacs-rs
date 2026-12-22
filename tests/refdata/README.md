@@ -9,6 +9,7 @@ XML reference data copied unchanged from the GROMACS test suite at the pinned co
 | `pbcutil/` | `src/gromacs/pbcutil/tests/refdata/` |
 | `fileio/` | `src/gromacs/fileio/tests/refdata/` (XML); `src/testutils/simulationdatabase/` and `src/gromacs/trajectoryanalysis/tests/` (`.xtc`, `.trr` and `.gro` files) |
 | `listed_forces/` | `src/gromacs/listed_forces/tests/refdata/` (listed pairs and position restraints) |
+| `mdlib/` | `src/gromacs/mdlib/tests/refdata/` (Parrinello-Rahman coupling, 48 of the 672 files) |
 | `tpr/` | written here by the pinned GROMACS (`gmx grompp`) from `src/testutils/simulationdatabase/` systems; `generate.sh` holds the inputs and regenerates the files byte for byte |
 
 Do not edit these files. To add data, copy the upstream file and name it in the test

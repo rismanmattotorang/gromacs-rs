@@ -175,6 +175,15 @@ dist_wrapper!(
     normal_f64, gmxo_normal_f64, f64, mean, stddev, |_, _| true
 );
 dist_wrapper!(
+    /// `GammaDistribution<float>(alpha, theta)`; requires finite, positive parameters.
+    gamma_f32, gmxo_gamma_f32, f32, alpha, theta,
+    |a, t| a > 0.0 && t > 0.0 && a.is_finite() && t.is_finite()
+);
+dist_wrapper!(
+    /// `TabulatedNormalDistribution<float>(mean, stddev)`.
+    tabulated_normal_f32, gmxo_tabulated_normal_f32, f32, mean, stddev, |_, _| true
+);
+dist_wrapper!(
     /// `UniformIntDistribution<int32_t>(a, b)`; requires `a <= b` without overflow of `b - a`.
     uniform_int_i32, gmxo_uniform_int_i32, i32, a, b, |a, b| a <= b && b.checked_sub(a).is_some()
 );

@@ -145,3 +145,10 @@ upstream accepts; that is restored.
 |---|---|---|---|---|
 | F-52 | `Constraints::Impl` (`constr.cpp`), `constrain_lincs` | With `fcstep = 0`, the default, the log file says that flexible constraints are kept at their original length. The number of flexible constraints is then set to zero, so LINCS skips the step that replaces their length of zero by the present one, and pulls the two atoms of each to the same point. This happens only where a log file is open. | both: `Lincs::from_mtop` takes the number, and zero gives the upstream result | `differential_lincs.rs` (both), `gmx-constraints/tests/lincs.rs` (kept lengths) |
 | F-53 | `constrain_lincs`, `makeLincsDeviations` | When a constraint rotated too much but every length is exact, or all deviations are NaN, there is no constraint with the largest deviation and its index stays −1. The warning then reads the atoms of constraint −1, before the start of the array. | `max_atoms` is `None` | the wrapper excludes these calls when warnings are on |
+
+## Phase 3: temperature coupling (2026-12-22)
+
+| # | Where | What upstream does | What gromacs-rs does | Test |
+|---|---|---|---|---|
+| F-54 | `vrescale_sumnoises` (`coupling.cpp`) | The gamma distribution is constructed before it is known whether it is needed, with half the number of remaining degrees of freedom as its shape. For a group with one degree of freedom that is zero, and the constructor throws, although the code below would handle the case. | an error, as upstream | `differential_coupling.rs::a_single_degree_of_freedom_is_refused_by_both` |
+| F-55 | `vrescale_tcoupl` (`coupling.cpp`) | The random stream depends on the seed and the step, not on the group, so all groups draw from the same sequence and their noise is correlated. Each group by itself is sampled correctly. | as upstream (T0) | `differential_coupling.rs::temperature_coupling_is_identical` |

@@ -71,6 +71,22 @@ unsafe extern "C" {
         out: *mut f64,
         n: usize,
     ) -> c_int;
+    pub(crate) fn gmxo_gamma_f32(
+        k0: u64,
+        k1: u64,
+        alpha: f32,
+        theta: f32,
+        out: *mut f32,
+        n: usize,
+    ) -> c_int;
+    pub(crate) fn gmxo_tabulated_normal_f32(
+        k0: u64,
+        k1: u64,
+        mean: f32,
+        stddev: f32,
+        out: *mut f32,
+        n: usize,
+    ) -> c_int;
     pub(crate) fn gmxo_uniform_int_i32(
         k0: u64,
         k1: u64,

@@ -4,8 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use gmx_core::random::{
-    NormalDistribution, RandomDomain, ThreeFry2x64, ThreeFry2x64General, UniformIntDistribution,
-    UniformRealDistribution, generate_canonical,
+    GammaDistribution, NormalDistribution, RandomDomain, TabulatedNormalDistribution, ThreeFry2x64,
+    ThreeFry2x64General, UniformIntDistribution, UniformRealDistribution, generate_canonical,
 };
 use gmx_oracle::oracle;
 use gmx_testkit::Gen;
@@ -230,5 +230,32 @@ fn unit_constants_are_bit_identical() {
     let theirs = oracle::units();
     for (i, name) in gmx_oracle::UNIT_NAMES.iter().enumerate() {
         assert_eq!(ours[i].to_bits(), theirs[i].to_bits(), "{name}: {} vs {}", ours[i], theirs[i]);
+    }
+}
+
+#[test]
+fn gamma_and_tabulated_normal_are_bit_identical() {
+    let mut g = Gen::new(0x7f2f_0007);
+    // Shapes below, at and above 1, and those of large temperature coupling groups.
+    let mut shapes = vec![0.1f32, 0.5, 1.0, 1.0 + f32::EPSILON, 2.0, 1.0e6, 3.0e8];
+    shapes.extend((0..60).map(|i| 10f32.powf(g.f32(-1.5, 1.5 + 0.1 * i as f32))));
+    for alpha in shapes {
+        let key = [g.u64(), g.u64()];
+        let theta = g.pick(&[1.0f32, 5.0, 0.3]);
+        let n = 4000;
+        let mut rng = ThreeFry2x64::<64>::from_key(key[0], key[1]);
+        let mut d = GammaDistribution::new(alpha, theta).unwrap();
+        let ours: Vec<f32> = (0..n).map(|_| d.sample(&mut rng).unwrap()).collect();
+        let theirs = oracle::gamma_f32(key, alpha, theta, n).unwrap();
+        assert_bits_eq(&ours, &theirs, &(key, alpha, theta));
+    }
+    for _ in 0..20 {
+        let key = [g.u64(), g.u64()];
+        let (mean, stddev) = (g.f32(-10.0, 10.0), g.f32(0.01, 50.0));
+        let mut rng = ThreeFry2x64::<64>::from_key(key[0], key[1]);
+        let mut d = TabulatedNormalDistribution::new(mean, stddev);
+        let ours: Vec<f32> = (0..40_001).map(|_| d.sample(&mut rng).unwrap()).collect();
+        let theirs = oracle::tabulated_normal_f32(key, mean, stddev, 40_001).unwrap();
+        assert_bits_eq(&ours, &theirs, &(key, mean, stddev));
     }
 }

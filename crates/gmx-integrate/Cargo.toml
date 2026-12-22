@@ -1,6 +1,6 @@
 [package]
 name = "gmx-integrate"
-description = "gromacs-rs integrators: leap-frog"
+description = "gromacs-rs integrators: leap-frog, temperature and pressure coupling"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -15,18 +15,21 @@
 //! | [`ThreeFry2x64General`] output, all rounds and counter widths | T0 |
 //! | [`generate_canonical`], [`UniformRealDistribution`], [`UniformIntDistribution`] | T0 |
 //! | [`NormalDistribution`] | T0 on a host whose `logf`/`log` equal the oracle's |
-//!
-//! `TabulatedNormalDistribution` is not ported yet: its table needs `erfinv`, which is
-//! scheduled with the integrators that use it (roadmap Phase 3; see `docs/parity.md`).
+//! | [`GammaDistribution`], [`ExponentialDistribution`] | T0 on such a host |
+//! | [`TabulatedNormalDistribution`] | T0 on such a host |
 
 mod domain;
+mod gamma;
 mod normal;
+mod tabulated_normal;
 mod threefry;
 mod uniform_int;
 mod uniform_real;
 
 pub use domain::RandomDomain;
+pub use gamma::{ExponentialDistribution, GammaDistribution};
 pub use normal::{NormalDistribution, NormalReal};
+pub use tabulated_normal::TabulatedNormalDistribution;
 pub use threefry::{DefaultRandomEngine, ThreeFry2x64, ThreeFry2x64Fast, ThreeFry2x64General};
 pub use uniform_int::{UniformInt, UniformIntDistribution};
 pub use uniform_real::{CanonicalReal, UniformRealDistribution, generate_canonical};
