@@ -52,7 +52,8 @@
 //!
 //! Not ported: lists for GPUs, multiple time steps, and the environment variables
 //! `GMX_VERLET_BUFFER_PRESSURE_TOLERANCE`, `GMX_VERLET_BUFFER_RES` and
-//! `GMX_NSTLIST_DYNAMICPRUNING`.
+//! `GMX_NSTLIST_DYNAMICPRUNING`. The log has the error of the pressure for lists of clusters
+//! only; upstream estimates it for lists of single atoms, too.
 
 use gmx_core::pbc::{PbcType, max_cutoff2};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
@@ -130,8 +131,11 @@ fn keeps_energy(ir: &InputRec) -> bool {
     integrator::is_md(ir.e_i) && ir.etc == 0
 }
 
-/// `maxReferenceTemperature`, for dynamics that do not keep the energy.
+/// `maxReferenceTemperature` for dynamics; negative if the energy is constant.
 fn reference_temperature(ir: &InputRec) -> f32 {
+    if keeps_energy(ir) {
+        return -1.0;
+    }
     let coupled = ir.opts.ref_t.iter().zip(&ir.opts.tau_t).filter(|(_, tau)| **tau >= 0.0);
     coupled.fold(0.0, |max, (&t, _)| if max < t { t } else { max })
 }
@@ -292,6 +296,17 @@ struct Buffer<'a> {
 }
 
 impl Buffer<'_> {
+    /// Unlike for the cut-off, a constant temperature of the ensemble goes before those of the
+    /// groups, as upstream.
+    fn pressure_error(&self, steps: i32, rlist: f32, sizes: ClusterSizes) -> GmxResult<f32> {
+        const CONSTANT: i32 = 1;
+        let temperature = match self.ir.ensemble_temperature_setting {
+            CONSTANT => self.ir.ensemble_temperature,
+            _ => self.temperature,
+        };
+        pressure_error(self.mtop, self.density, self.ir, steps, rlist, temperature, sizes)
+    }
+
     fn cutoff(&self, tolerance: f32, steps: i32, sizes: ClusterSizes) -> GmxResult<f32> {
         let mut ir = self.ir.clone();
         ir.verlet_buffer_pressure_tolerance = tolerance;
@@ -305,8 +320,7 @@ impl Buffer<'_> {
         if tolerance.is_nan() || tolerance <= 0.0 {
             return Ok(-1.0);
         }
-        let (steps, t) = (self.ir.nstlist, self.temperature);
-        Ok(tolerance - pressure_error(self.mtop, self.density, self.ir, steps, rlist, t, sizes)?)
+        Ok(tolerance - self.pressure_error(self.ir.nstlist, rlist, sizes)?)
     }
 
     /// `setDynamicPairlistPruningParameters`: takes longer intervals between prunings as long
@@ -335,7 +349,7 @@ impl Buffer<'_> {
             }
             best = next;
         }
-        let useful = best.0.radius + increase < 0.99 * (rlist + increase);
+        let useful = f64::from(best.0.radius + increase) < 0.99 * f64::from(rlist + increase);
         Ok((useful && best.0.interval < steps - 1).then_some(best.0))
     }
 }
@@ -350,7 +364,8 @@ fn describe(name: &str, steps: i32, width: usize, rlist: f32, cutoff: f32) -> St
 }
 
 /// Chooses the inner list for a run that starts at `x` in the box `b`, and describes the lists
-/// for the log (`setupDynamicPairlistPruning`). Without `prune` there is no inner list.
+/// for the log (`setupDynamicPairlistPruning`, `printNbnxmPressureError`). Without `prune` there
+/// is no inner list.
 ///
 /// # Errors
 /// As [`tune_pair_list`].
@@ -396,6 +411,16 @@ pub fn list_setup(
             general(ir.verletbuf_tol)
         );
         text += &lists(outer, inner);
+    }
+    if integrator::is_dynamics(ir.e_i) {
+        let mut error = buffer.pressure_error(ir.nstlist, ir.rlist, clusters)?;
+        if let Some(p) = pruning {
+            error += buffer.pressure_error(p.interval, p.radius, clusters)?;
+        }
+        text += &format!(
+            "\nThe average pressure is off by at most {error:.2} bar due to missing LJ \
+             interactions\n"
+        );
     }
     Ok((pruning, text))
 }

@@ -194,8 +194,10 @@ impl<'a> Dynamics<'a> {
         options: DynamicsOptions,
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<Self> {
-        let mut run =
-            Self::prepare(&continuation.ir, mtop, start, options, Some(continuation.first_state))?;
+        let state = &continuation.checkpoint.state;
+        let now = state.x.as_deref().zip(state.box_.as_ref());
+        let first = Some(continuation.first_state);
+        let mut run = Self::prepare(&continuation.ir, mtop, start, options, now, first)?;
         run.resumed = true;
         run.restore(continuation)?;
         run.start(out)?;

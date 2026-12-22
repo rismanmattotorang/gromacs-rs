@@ -36,6 +36,7 @@ fn cases(rlist: f32, efep: i32) -> Vec<Tuning> {
                                 pressure_tolerance,
                                 rlist,
                                 box_factor,
+                                ensemble_temperature: [-1.0, 250.0, 400.0][out.len() % 3],
                                 ..Tuning::default()
                             });
                         }
@@ -82,6 +83,8 @@ fn intervals_and_cutoffs_are_those_of_upstream() {
             ir.verletbuf_tol = c.tolerance;
             ir.verlet_buffer_pressure_tolerance = c.pressure_tolerance;
             ir.rlist = c.rlist;
+            ir.ensemble_temperature = c.ensemble_temperature;
+            ir.ensemble_temperature_setting = i32::from(c.ensemble_temperature >= 0.0);
             let b = input.state.box_.map(|v| v.map(|e| c.box_factor * e));
             let density = effective_atom_density(&x, &b, ir.rcoulomb.max(ir.rvdw)).unwrap();
             assert_eq!(density, c.density, "{settings:?}");

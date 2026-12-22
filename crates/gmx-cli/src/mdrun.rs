@@ -588,7 +588,10 @@ fn wanted_threads(options: &Options, omp_num_threads: Option<&str>) -> GmxResult
     };
     let (total, mut threads) = (number("nt")?, number("ntomp")?);
     if let Some(text) = omp_num_threads {
-        let wanted = text.trim().parse().ok().filter(|n| (1..=MAX_THREADS as usize).contains(n));
+        // As `sscanf` reads it: "4,1" is a list for nested levels.
+        let number = text.trim_start();
+        let end = number.find(|c: char| !c.is_ascii_digit()).unwrap_or(number.len());
+        let wanted = number[..end].parse().ok().filter(|n| (1..=MAX_THREADS as usize).contains(n));
         let wanted =
             wanted.ok_or_else(|| invalid(format!("OMP_NUM_THREADS is invalid: \"{text}\"")))?;
         if threads > 0 && threads != wanted {
@@ -1208,5 +1211,24 @@ mod tests {
         assert_eq!(at(951_782_399), "2000-02-28 23:59:59 UTC");
         assert_eq!(at(951_782_400), "2000-02-29 00:00:00 UTC");
         assert_eq!(at(1_798_761_599), "2026-12-31 23:59:59 UTC");
+    }
+
+    #[test]
+    fn numbers_of_threads() {
+        let wanted = |args: &str, variable: Option<&str>| {
+            let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+            wanted_threads(&Options::parse(&OPTIONS, &args).unwrap(), variable).ok()
+        };
+        assert_eq!(wanted("", None), Some(0));
+        assert_eq!(wanted("-nt 3", None), Some(3));
+        assert_eq!(wanted("-ntomp 3 -nt 3", Some("3")), Some(3));
+        for (text, number) in [("4", Some(4)), (" 4,1", Some(4)), ("0", None), ("-2", None)] {
+            assert_eq!(wanted("", Some(text)), number, "{text}");
+        }
+        for args in ["-nt 2 -ntomp 3", "-nt 200", "-ntomp -1"] {
+            assert_eq!(wanted(args, None), None, "{args}");
+        }
+        assert_eq!(wanted("-ntomp 2", Some("4")), None);
+        assert_eq!(wanted("-nt 2", Some("4")), None);
     }
 }

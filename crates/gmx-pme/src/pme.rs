@@ -33,7 +33,8 @@
 //! Smooth particle-mesh Ewald on one rank (`gmx_pme_do`).
 //!
 //! Tolerance class **T1**: see [`crate::solve`] and [`gmx_fft`]; the particle side is
-//! T0 ([`crate::grid`]).
+//! T0 ([`crate::grid`]) but for the order in which atoms are spread on the grid
+//! ([`grid::spread_in_slabs`]).
 //!
 //! # Differences from upstream
 //!

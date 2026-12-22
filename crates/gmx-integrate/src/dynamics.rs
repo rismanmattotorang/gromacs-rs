@@ -778,18 +778,20 @@ impl<'a> Dynamics<'a> {
         options: DynamicsOptions,
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<Self> {
-        let mut run = Self::prepare(ir, mtop, start, options, None)?;
+        let mut run = Self::prepare(ir, mtop, start, options, None, None)?;
         run.start(out)?;
         Ok(run)
     }
 
-    /// The run before anything is computed. `mass_state` is the λ state of the masses if it is
-    /// not that of the start.
+    /// The run before anything is computed. `now` has the positions and the box with which the
+    /// run goes on, and `mass_state` is the λ state of the masses, if they are not those of the
+    /// start.
     fn prepare(
         ir: &'a InputRec,
         mtop: &'a Mtop,
         start: &TprState,
         mut options: DynamicsOptions,
+        now: Option<(&[RVec], &Matrix3)>,
         mass_state: Option<i32>,
     ) -> GmxResult<Self> {
         check_supported(ir)?;
@@ -801,7 +803,8 @@ impl<'a> Dynamics<'a> {
         forces.set_team(&team);
         let mut pair_lists = String::new();
         if forces.use_vector_kernel(options.vector_kernel)? {
-            let density = effective_atom_density(&x, &start.box_, ir.rcoulomb.max(ir.rvdw))?;
+            let (x, b) = now.unwrap_or((&x, &start.box_));
+            let density = effective_atom_density(x, b, ir.rcoulomb.max(ir.rvdw))?;
             let (clusters, prune) = (list_tuning::clusters(ir, true), options.dynamic_pruning);
             let pruning;
             (pruning, pair_lists) = list_tuning::list_setup(ir, mtop, density, clusters, prune)?;

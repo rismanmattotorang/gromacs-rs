@@ -459,14 +459,14 @@ impl WithSimd for Prune<'_> {
             });
             js.in_range(|cj| {
                 let xj = &x[3 * cj..3 * cj + 3];
-                let mut nearest = radius2;
+                let mut any = s.0.less_than_f32s(radius2, radius2);
                 for xi in &xi {
                     let (dx, dy, dz) =
                         (s.sub(xi[0], xj[0]), s.sub(xi[1], xj[1]), s.sub(xi[2], xj[2]));
                     let rsq = s.fma(dz, dz, s.fma(dy, dy, s.mul(dx, dx)));
-                    nearest = s.0.min_f32s(nearest, rsq);
+                    any = s.0.or_m32s(any, s.0.less_than_f32s(rsq, radius2));
                 }
-                s.0.first_true_m32s(s.0.less_than_f32s(nearest, radius2)) < n
+                s.0.first_true_m32s(any) < n
             });
         });
     }

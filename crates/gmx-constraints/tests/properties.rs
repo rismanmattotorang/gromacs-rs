@@ -179,6 +179,7 @@ fn parameters_come_from_the_topology_and_bad_input_is_an_error() {
     assert!(s.set_constraints(&[0, 0, -1, 2], 6, &m, &im).is_err());
     s.set_constraints(&il, 6, &m, &im).unwrap();
     // Arrays shorter than the constrained atoms.
+    assert!(s.clone().set_constraints(&[0, 0, 1, 2, 0, 1, 3, 4], m.len(), &m, &im).is_err());
     assert!(csettle(&s, None, &x[..5], &mut xp, 1.0, None, None).is_err());
     assert!(csettle(&s, None, &x, &mut xp[..5], 1.0, None, None).is_err());
     let mut short_v = vec![[0.0f32; 3]; 5];

@@ -863,6 +863,36 @@ fn energy_is_conserved() {
     assert!(drift.abs() < 5e-5, "{drift}");
 }
 
+/// Settings with which a run makes a list for many steps and shorter ones from it.
+fn allow_pruning(ir: &mut InputRec) -> bool {
+    (ir.nstlist, ir.verletbuf_tol, ir.verlet_buffer_pressure_tolerance) = (20, 0.005, 0.5);
+    ir.rlist = ir.rcoulomb.max(ir.rvdw) + 0.03;
+    ir.e_i != 9
+}
+
+/// The inner list is that for the box of the checkpoint, not of the input.
+#[test]
+fn a_restart_prunes_for_its_own_density() {
+    let (mut ir, mtop, state) = load("md-vrescale");
+    assert!(allow_pruning(&mut ir));
+    ir.nsteps = 60;
+    let options = || DynamicsOptions { vector_kernel: true, ..options() };
+    let mut out = Record { at: vec![20], ..Record::default() };
+    let mut run = Dynamics::new(&ir, &mtop, &state, options(), &mut out).unwrap();
+    (0..22).for_each(|_| assert!(run.step(false, &mut out).unwrap()));
+    let continuation = Continuation::new(&ir, &out.checkpoints[0], true).unwrap();
+    let mut before = state.clone();
+    before.box_ = state.box_.map(|row| row.map(|v| 3.0 * v));
+    let of = |start: &TprState| {
+        let out = &mut Record::default();
+        let run = Dynamics::resume(&continuation, &mtop, start, options(), out).unwrap();
+        run.pair_lists().to_owned()
+    };
+    assert_eq!(of(&before), of(&state));
+    let other = Dynamics::new(&ir, &mtop, &before, options(), &mut Record::default()).unwrap();
+    assert_ne!(other.pair_lists(), of(&state));
+}
+
 /// Twice the system in each direction.
 fn eight_times(
     (mut ir, mut mtop, mut state): (InputRec, Mtop, TprState),
@@ -909,6 +939,12 @@ fn threads_change_nothing() {
     ];
     let mut systems: Vec<_> = names.map(|name| (name, load(name))).into();
     systems.push(("eight times", eight_times(load("md-vrescale"))));
+    // With an inner list.
+    for name in ["md-vrescale", "vv-mttk"] {
+        let (mut ir, mtop, state) = load(name);
+        assert!(allow_pruning(&mut ir) && ir.nstlist > 10);
+        systems.push(("pruned", eight_times((ir, mtop, state))));
+    }
     for (name, (ir, mtop, state)) in &systems {
         let run = |threads: usize| {
             let options = DynamicsOptions {
@@ -920,6 +956,7 @@ fn threads_change_nothing() {
             let mut out = Record::default();
             let mut dynamics = Dynamics::new(ir, mtop, state, options, &mut out).unwrap();
             assert_eq!(dynamics.threads(), threads);
+            assert_eq!(*name == "pruned", dynamics.pair_lists().contains("inner list"));
             for _ in 0..12 {
                 if !dynamics.step(false, &mut out).unwrap() {
                     break;

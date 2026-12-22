@@ -11,7 +11,7 @@ use crate::oracle::{api, serial};
 use crate::text::c_path;
 
 const LOG: usize = 512;
-const SETUP: usize = 768;
+const SETUP: usize = 1024;
 
 /// Settings in place of those of a run input file, and the results.
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +35,8 @@ pub struct Tuning {
     pub rlist: f32,
     /// Factor on the box of the file.
     pub box_factor: f32,
+    /// The constant temperature of the ensemble, or negative for none.
+    pub ensemble_temperature: f32,
     /// Result: the effective density.
     pub density: f32,
     /// Result: the cut-off for `nstlist`.
@@ -75,6 +77,7 @@ impl Default for Tuning {
             pressure_tolerance: 0.0,
             rlist: 0.0,
             box_factor: 1.0,
+            ensemble_temperature: -1.0,
             density: 0.0,
             rlist_first: 0.0,
             rlist_last: 0.0,
@@ -99,7 +102,7 @@ impl Tuning {
         text(&self.log)
     }
 
-    /// What `setupDynamicPairlistPruning` wrote to the log.
+    /// What `setupDynamicPairlistPruning` and `printNbnxmPressureError` wrote to the log.
     #[must_use]
     pub fn setup_text(&self, kernel: usize) -> String {
         text(&self.setup[kernel])

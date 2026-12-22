@@ -262,7 +262,8 @@ impl SettleData {
     ///
     /// # Errors
     /// `InvalidInput` for a list whose length is not a multiple of four or whose atoms
-    /// are outside the mass arrays.
+    /// are outside the mass arrays, and for an atom that is in two molecules: the result would
+    /// depend on their order and, upstream, on the vectors and threads.
     pub fn set_constraints(
         &mut self,
         il_settle: &[i32],
@@ -284,6 +285,10 @@ impl SettleData {
                     .ok_or_else(|| bad("SETTLE atom index out of range"))
             };
             atoms.push([a(e[1])?, a(e[2])?, a(e[3])?]);
+        }
+        let mut seen = vec![false; n];
+        if atoms.iter().flatten().any(|&a| std::mem::replace(&mut seen[a], true)) {
+            return Err(bad("an atom is part of two SETTLE constraints"));
         }
         self.ow1.clear();
         self.hw2.clear();

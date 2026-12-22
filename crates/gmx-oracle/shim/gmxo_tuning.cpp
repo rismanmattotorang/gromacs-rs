@@ -53,6 +53,8 @@ extern "C"
         // Settings that replace those of the file; the last is the interval of the user or 0.
         int   nstlist, integrator, etc, efep, wanted;
         float tolerance, pressureTolerance, rlist, boxFactor;
+        // Constant temperature of the ensemble, or negative for none.
+        float ensembleTemperature;
         // Results: the density, the cut-off before and after, and the volume of 1/density 1.
         float density, rlistFirst, rlistLast, increase;
         int   nstlistLast, clusterI, clusterJ, error;
@@ -62,7 +64,7 @@ extern "C"
         int   nstlistPrune[2];
         float rlistInner[2];
         int   sizeJ[2];
-        char  setup[2][768];
+        char  setup[2][1024];
     };
 
     //! Runs all cases with one file. Returns 0, or negative on an exception elsewhere.
@@ -86,6 +88,10 @@ extern "C"
                 ir.verletbuf_tol               = c->tolerance;
                 ir.verletBufferPressureTolerance = c->pressureTolerance;
                 ir.rlist                       = c->rlist;
+                ir.ensembleTemperature         = c->ensembleTemperature;
+                ir.ensembleTemperatureSetting  = c->ensembleTemperature < 0
+                                                         ? EnsembleTemperatureSetting::NotAvailable
+                                                         : EnsembleTemperatureSetting::Constant;
                 matrix box;
                 for (int i = 0; i < 9; i++)
                 {
@@ -158,6 +164,7 @@ extern "C"
                         gmx::LoggerOwner owner(builder.build());
                         gmx::setupDynamicPairlistPruning(
                                 owner.logger(), ir, mtop, c->density, ic, false, &params);
+                        gmx::printNbnxmPressureError(owner.logger(), ir, mtop, c->density, params);
                     }
                     c->nstlistPrune[k] = params.useDynamicPruning ? params.nstlistPrune : -1;
                     c->rlistInner[k]   = params.rlistInner;
