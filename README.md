@@ -243,7 +243,7 @@ criteria: [`SPECS.md` §15](SPECS.md#15-roadmap-and-exit-gates).
 ```
 crates/gmx-core      L0 substrate: errors, units, math, Threefry, distributions, PBC, sums
 crates/gmx-topology  L0 topology data model, local topology
-crates/gmx-io        L0 file formats: XDR, XTC, TRR, EDR, GRO, G96, PDB, index files, run input files (reading)
+crates/gmx-io        L0 file formats: XDR, XTC, TRR, EDR, checkpoints, GRO, G96, PDB, index files, run input files (reading)
 crates/gmx-bonded    L1 bonded forces, listed pairs, position restraints (scalar)
 crates/gmx-nbnxm     L1 non-bonded parameters, tables, pair search, reference kernel
 crates/gmx-pme       L1 PME, plain Ewald sum, long-range corrections

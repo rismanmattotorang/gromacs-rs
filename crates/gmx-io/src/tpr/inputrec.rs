@@ -38,100 +38,10 @@
 //! rotation and computational electrophysiology are not read yet: a file that uses one of
 //! them gives [`GmxError::NotImplemented`].
 
-use super::serializer::Decoder;
 use super::version::tpxv;
+use crate::kvt::{KvtObject, KvtValue, read_object};
+use crate::serializer::Decoder;
 use gmx_core::{GmxError, GmxResult, IVec, Matrix3, RVec};
-
-/// A value of a key-value tree (`KeyValueTreeValue`).
-#[derive(Debug, Clone, PartialEq)]
-#[allow(missing_docs)]
-pub enum KvtValue {
-    Object(KvtObject),
-    Array(Vec<KvtValue>),
-    String(String),
-    Bool(bool),
-    Char(i8),
-    UChar(u8),
-    Int(i32),
-    Int64(i64),
-    Float(f32),
-    Double(f64),
-}
-
-/// An object of a key-value tree: properties in the order they were stored
-/// (`KeyValueTreeObject`).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct KvtObject {
-    /// Key and value of each property.
-    pub properties: Vec<(String, KvtValue)>,
-}
-
-impl KvtObject {
-    /// The value of `key`, if present.
-    #[must_use]
-    pub fn get(&self, key: &str) -> Option<&KvtValue> {
-        self.properties.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-    }
-
-    /// The value at a path of nested objects.
-    #[must_use]
-    pub fn get_path(&self, path: &[&str]) -> Option<&KvtValue> {
-        let (first, rest) = path.split_first()?;
-        let v = self.get(first)?;
-        if rest.is_empty() {
-            return Some(v);
-        }
-        match v {
-            KvtValue::Object(o) => o.get_path(rest),
-            _ => None,
-        }
-    }
-}
-
-const KVT_MAX_DEPTH: usize = 64;
-
-fn kvt_value(d: &mut Decoder<'_>, depth: usize) -> GmxResult<KvtValue> {
-    if depth > KVT_MAX_DEPTH {
-        return Err(GmxError::InvalidInput(
-            "key-value tree in the run input file is nested too deeply".into(),
-        ));
-    }
-    Ok(match d.uchar()? {
-        b'O' => KvtValue::Object(kvt_object(d, depth + 1)?),
-        b'A' => {
-            let n = d.count_or_zero(d.uchar_size(), "key-value tree array items")?;
-            let mut items = Vec::with_capacity(n.min(256));
-            for _ in 0..n {
-                items.push(kvt_value(d, depth + 1)?);
-            }
-            KvtValue::Array(items)
-        }
-        b's' => KvtValue::String(d.string()?),
-        b'b' => KvtValue::Bool(d.bool()?),
-        b'c' => KvtValue::Char(d.uchar()? as i8),
-        b'u' => KvtValue::UChar(d.uchar()?),
-        b'i' => KvtValue::Int(d.int()?),
-        b'l' => KvtValue::Int64(d.int64()?),
-        b'f' => KvtValue::Float(d.float()?),
-        b'd' => KvtValue::Double(d.double()?),
-        tag => {
-            return Err(GmxError::InvalidInput(format!(
-                "unknown type tag {tag} in the key-value tree of the run input file"
-            )));
-        }
-    })
-}
-
-/// `deserializeKeyValueTree`.
-fn kvt_object(d: &mut Decoder<'_>, depth: usize) -> GmxResult<KvtObject> {
-    let n = d.count_or_zero(d.uchar_size(), "key-value tree properties")?;
-    let mut properties = Vec::with_capacity(n.min(256));
-    for _ in 0..n {
-        let key = d.string()?;
-        properties.push((key, kvt_value(d, depth)?));
-    }
-    Ok(KvtObject { properties })
-}
 
 /// Number of free-energy components (`FreeEnergyPerturbationCouplingType::Count`).
 pub const NUM_FEP_COMPONENTS: usize = 7;
@@ -899,7 +809,7 @@ pub(crate) fn do_inputrec(d: &mut Decoder<'_>, fv: i32) -> GmxResult<InputRec> {
     if fv >= tpxv::GENERIC_PARAMS_FOR_ELECTRIC_FIELD {
         // mergeObject: the stored properties follow the ones built above, in the order of
         // their keys (upstream walks a std::map), not in the order of the file.
-        let mut stored = kvt_object(d, 0)?;
+        let mut stored = read_object(d, 0)?;
         stored.properties.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         for (key, value) in stored.properties {
             if params.get(&key).is_some() {
@@ -912,7 +822,7 @@ pub(crate) fn do_inputrec(d: &mut Decoder<'_>, fv: i32) -> GmxResult<InputRec> {
     }
     ir.params = params;
     if fv >= tpxv::GENERIC_INTERNAL_PARAMETERS {
-        ir.internal_parameters = kvt_object(d, 0)?;
+        ir.internal_parameters = read_object(d, 0)?;
     }
     if fv < tpxv::ENSEMBLE_TEMPERATURE {
         // doSimulatedAnnealing, integratorHasReferenceTemperature

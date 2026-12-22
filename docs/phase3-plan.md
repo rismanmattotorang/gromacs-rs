@@ -11,7 +11,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 |---|---|
 | Run input (topology, coordinates, parameters) | `gmx-io::tpr` reads GROMACS-written files, T0. `grompp` is not ported, so inputs are prepared by the pinned GROMACS. That is enough for an engine; it is not enough for Phase 2's own gate |
 | Trajectory output and comparison | XTC, TRR, GRO read and write, T0 |
-| Energy file, checkpoint | not ported (unit 3-12) |
+| Energy file, checkpoint | files read and written; energy bookkeeping open (unit 3-12) |
 | PBC, RNG, units | `gmx-core`, T0 |
 | Pull, AWH, rotation, swap parameters | not read; such runs are out of scope until their readers exist |
 
@@ -27,7 +27,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-7 | pair search done (exact pair set); Verlet buffer and lists for perturbed atoms open |
 | 3-8 | done, T0, for unperturbed atoms. Gate G3b holds for water and argon. A peptide in vacuum exceeds the 1e-5 of T1 by the rounding explained in F-41; 3-14 has to calibrate it |
 | 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. P3M and walls are not ported |
-| 3-12 | energy files read and written; energy bookkeeping and checkpoints open |
+| 3-12 | energy files and checkpoints read and written; energy bookkeeping open |
 | 3-13, 3-14 | open |
 
 ## Two oracles

@@ -48,7 +48,7 @@ pub(crate) struct Decoder<'a> {
 }
 
 fn eof() -> GmxError {
-    GmxError::FileIo("unexpected end of the run input data".into())
+    GmxError::FileIo("unexpected end of the data".into())
 }
 
 impl<'a> Decoder<'a> {
@@ -127,12 +127,12 @@ impl<'a> Decoder<'a> {
     /// damaged count cannot ask for an absurd allocation.
     pub(crate) fn check_count(&self, n: i64, item_bytes: usize, what: &str) -> GmxResult<usize> {
         let n = usize::try_from(n).map_err(|_| {
-            GmxError::InvalidInput(format!("negative number of {what} ({n}) in the run input file"))
+            GmxError::InvalidInput(format!("negative number of {what} ({n}) in the file"))
         })?;
         match n.checked_mul(item_bytes) {
             Some(bytes) if bytes <= self.remaining() => Ok(n),
             _ => Err(GmxError::InvalidInput(format!(
-                "the run input file claims {n} {what}, more than it has data for"
+                "the file claims {n} {what}, more than it has data for"
             ))),
         }
     }
@@ -187,13 +187,13 @@ impl<'a> Decoder<'a> {
             let with_nul = self.int()?;
             if with_nul < 1 {
                 return Err(GmxError::InvalidInput(format!(
-                    "string length {with_nul} in the run input file"
+                    "string length {with_nul} in the file"
                 )));
             }
             let len = u32::from_be_bytes(self.array()?) as usize;
             if len > with_nul as usize {
                 return Err(GmxError::FileIo(
-                    "a string in the run input file is longer than announced".into(),
+                    "a string in the file is longer than announced".into(),
                 ));
             }
             let s = self.take(len)?;

@@ -33,8 +33,8 @@
 
 //! The topology part of a run input file (`do_mtop` and what it calls).
 
-use super::serializer::Decoder;
 use super::version::{FTUPD, tpxv};
+use crate::serializer::Decoder;
 use gmx_core::{GmxError, GmxResult};
 use gmx_topology::atoms::atomic_number_to_element;
 use gmx_topology::ifunc::{NR_CBTDIHS, NR_RBDIHS};

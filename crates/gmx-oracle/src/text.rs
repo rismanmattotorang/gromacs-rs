@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Safe wrappers over `shim/gmxo_text.cpp`, `shim/gmxo_edr.cpp` and
+//! Safe wrappers over `shim/gmxo_text.cpp`, `shim/gmxo_edr.cpp`, `shim/gmxo_cpt.cpp` and
 //! `shim/gmxo_pdb.cpp`: index files, default index groups, GROMOS-96 files, energy files and
 //! PDB files. Every wrapper holds the process-wide oracle lock.
 //!
@@ -70,6 +70,13 @@ mod sys {
             path: *const c_char,
             rewrite: *const c_char,
             force_nsum: c_int,
+            out: *mut u8,
+            cap: c_int,
+        ) -> c_int;
+        pub(super) fn gmxo_cpt_read(
+            path: *const c_char,
+            rewrite: *const c_char,
+            header_only: c_int,
             out: *mut u8,
             cap: c_int,
         ) -> c_int;
@@ -278,6 +285,36 @@ pub unsafe fn edr_read(
         // SAFETY: the strings are NUL-terminated, `out` has `cap` bytes, and the caller
         // vouches for the file.
         unsafe { sys::gmxo_edr_read(path.as_ptr(), rewrite, nsum, out, cap) }
+    })
+}
+
+/// `read_checkpoint_simulation_part_and_filenames` and, if the file is to be read as a whole,
+/// `load_checkpoint`. With `rewrite` the content, without the data of the modular simulator,
+/// is also written to that file by `write_checkpoint_data`.
+///
+/// The text has a line per item: its name upstream and its values.
+///
+/// # Safety
+/// The file must be a checkpoint that GROMACS can read: it exits on others. Without
+/// `header_only` it must be of version 6 or newer, and the Nosé-Hoover and thermostat
+/// vectors must have the length that follows from the header. For `rewrite` the flags of the
+/// expanded ensemble history must be a set that GROMACS writes.
+///
+/// # Errors
+/// [`gmx_core::GmxError::Api`] if GROMACS throws or a string is not UTF-8.
+pub unsafe fn cpt_read(
+    path: &Path,
+    rewrite: Option<&Path>,
+    header_only: bool,
+) -> GmxResult<String> {
+    let path = c_path(path)?;
+    let rewrite = rewrite.map(c_path).transpose()?;
+    let rewrite = rewrite.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+    let _guard = serial();
+    text(|out, cap| {
+        // SAFETY: the strings are NUL-terminated, `out` has `cap` bytes, and the caller
+        // vouches for the file.
+        unsafe { sys::gmxo_cpt_read(path.as_ptr(), rewrite, c_int::from(header_only), out, cap) }
     })
 }
 

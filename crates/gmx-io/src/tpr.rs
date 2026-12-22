@@ -54,19 +54,19 @@
 //! * The notes upstream prints to `stderr` are not printed.
 
 mod inputrec;
-mod serializer;
 mod topology;
 pub mod version;
 
 pub use inputrec::{
-    ExpandedVals, FepVals, GroupOptions, InputRec, KvtObject, KvtValue, MtsLevel,
-    NUM_FEP_COMPONENTS, SimTempVals,
+    ExpandedVals, FepVals, GroupOptions, InputRec, MtsLevel, NUM_FEP_COMPONENTS, SimTempVals,
 };
 
+pub use crate::kvt::{KvtObject, KvtValue};
+
+use crate::serializer::Decoder;
 use crate::xtc::io_error;
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_topology::{InteractionFunction, Mtop};
-use serializer::Decoder;
 use std::path::Path;
 use version::{
     GENERATION_ADD_SIZE_FIELD, TPX_GENERATION, TPX_INCOMPATIBLE_VERSION, TPX_TAG_RELEASE,

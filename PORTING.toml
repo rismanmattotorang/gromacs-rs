@@ -241,7 +241,7 @@ tests = ["crates/gmx-oracle/tests/differential_tpr.rs"]
 note = "version constants generated from the upstream enumeration"
 
 [[item]]
-rust = "crates/gmx-io/src/tpr/serializer.rs"
+rust = "crates/gmx-io/src/serializer.rs"
 upstream = [
     "src/gromacs/serialization/inmemoryserializer.cpp",
     "src/gromacs/fileio/xdr_serializer.cpp",
@@ -249,7 +249,7 @@ upstream = [
 symbols = ["InMemoryDeserializer", "XdrSerializer"]
 tolerance = "T0"
 status = "verified"
-tests = ["crates/gmx-io/src/tpr/serializer.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
+tests = ["crates/gmx-io/src/serializer.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
 note = "reading side of both encodings; counts are checked against the remaining data"
 
 [[item]]
@@ -461,6 +461,27 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-io/tests/edr.rs", "crates/gmx-oracle/tests/differential_edr.rs"]
 note = "Precision kept as stored; blocks of old files in the precision of the file (F-60); strings work (F-61). get_enx_state and comp_enx are not ported"
+
+[[item]]
+rust = "crates/gmx-io/src/kvt.rs"
+upstream = ["src/gromacs/serialization/keyvaluetreeserializer.cpp"]
+symbols = ["serializeKeyValueTree", "deserializeKeyValueTree"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_tpr.rs", "crates/gmx-oracle/tests/differential_cpt.rs"]
+note = "Read in both encodings, written in XDR"
+
+[[item]]
+rust = "crates/gmx-io/src/cpt.rs"
+upstream = ["src/gromacs/fileio/checkpoint.cpp", "src/gromacs/fileio/checkpoint.h"]
+symbols = [
+    "CheckpointHeaderContents", "read_checkpoint_part_and_step", "read_checkpoint_simulation_part_and_filenames",
+    "load_checkpoint", "write_checkpoint_data",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/cpt.rs", "crates/gmx-oracle/tests/differential_cpt.rs"]
+note = "Format only: list_checkpoint, read_checkpoint_trxframe, check_match and the changes load_checkpoint makes to the input record are not ported. Findings F-66 to F-68"
 
 [[item]]
 rust = "crates/gmx-io/src/pdb.rs"
