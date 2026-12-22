@@ -309,7 +309,7 @@ pub fn constrain_shake(
     let ncon = pairs.len();
     if shaked.sblock.first() != Some(&0)
         || shaked.sblock.windows(2).any(|w| w[0] > w[1])
-        || shaked.sblock.last().is_some_and(|&l| l > ncon)
+        || shaked.sblock.last().is_none_or(|&l| l != ncon)
     {
         return Err(bad("SHAKE: block boundaries do not fit the constraint list"));
     }

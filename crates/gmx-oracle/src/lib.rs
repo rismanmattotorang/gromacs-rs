@@ -95,6 +95,12 @@ pub fn rust_units() -> [f64; 30] {
 }
 
 #[cfg(gmx_oracle)]
+pub mod engine;
+#[cfg(gmx_oracle)]
 mod ffi;
+#[cfg(gmx_oracle)]
+pub mod listed;
+#[cfg(gmx_oracle)]
+pub mod nonbonded;
 #[cfg(gmx_oracle)]
 pub mod oracle;

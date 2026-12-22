@@ -18,7 +18,7 @@ use crate::ffi;
 
 /// Holds the process-wide oracle lock unless this thread already holds it (wrappers
 /// call each other).
-struct Serial(Option<std::sync::MutexGuard<'static, ()>>);
+pub(crate) struct Serial(Option<std::sync::MutexGuard<'static, ()>>);
 
 thread_local! {
     static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -33,7 +33,7 @@ impl Drop for Serial {
 }
 
 /// Serialises the calls that can reach `guessPbcType` (see the module docs).
-fn serial() -> Serial {
+pub(crate) fn serial() -> Serial {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     if HELD.with(std::cell::Cell::get) {
         return Serial(None);
@@ -43,7 +43,7 @@ fn serial() -> Serial {
     Serial(Some(guard))
 }
 
-fn api(msg: &str) -> GmxError {
+pub(crate) fn api(msg: &str) -> GmxError {
     GmxError::Api(format!("gmx-oracle precondition: {msg}"))
 }
 
@@ -1532,7 +1532,7 @@ pub struct BondedOut {
 
 /// Function types whose upstream kernel is a plain bond, angle or dihedral kernel that
 /// needs no table and no restraint data.
-const SIMPLE_BONDED: [(i32, usize); 26] = [
+const SIMPLE_BONDED: [(i32, usize); 29] = [
     (0, 2),
     (1, 2),
     (2, 2),
@@ -1546,7 +1546,10 @@ const SIMPLE_BONDED: [(i32, usize); 26] = [
     (14, 3),
     (15, 3),
     (16, 3),
+    (12, 3),
     (17, 3),
+    (21, 4),
+    (22, 4),
     (19, 4),
     (20, 4),
     (23, 4),

@@ -67,6 +67,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gmx-nbnxm"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-testkit",
+ "gmx-topology",
+]
+
+[[package]]
 name = "gmx-oracle"
 version = "0.1.0"
 dependencies = [
@@ -76,6 +85,7 @@ dependencies = [
  "gmx-core",
  "gmx-integrate",
  "gmx-io",
+ "gmx-nbnxm",
  "gmx-testkit",
  "gmx-topology",
 ]

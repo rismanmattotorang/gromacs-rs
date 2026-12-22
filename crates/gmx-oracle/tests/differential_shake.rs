@@ -23,6 +23,7 @@ fn shake_equals_the_reference_bit_for_bit() {
     let pbcs: Vec<Option<(PbcType, Matrix3)>> = vec![
         None,
         Some((PbcType::Xyz, boxes::rectangular(3.0, 4.0, 5.0))),
+        Some((PbcType::XY, boxes::rectangular(3.0, 4.0, 5.0))),
         Some((PbcType::Xyz, [[3.0, 0.0, 0.0], [0.5, 3.0, 0.0], [-0.7, 0.9, 3.0]])),
     ];
     for pbc in &pbcs {
@@ -42,6 +43,7 @@ fn shake_equals_the_reference_bit_for_bit() {
                         let (mut x, mut iatoms, mut sblock) =
                             (Vec::<RVec>::new(), Vec::<i32>::new(), vec![0i32]);
                         for _ in 0..g.int(1, 6) {
+                            let first = x.len() as i32;
                             let len = g.int(2, 7) as usize;
                             let mut p = g.point(0.0, 3.0);
                             for k in 0..len {
@@ -68,7 +70,15 @@ fn shake_equals_the_reference_bit_for_bit() {
                                 }
                                 x.push(p);
                             }
+                            // Some rings, which rarely close, and some empty blocks.
+                            if len > 2 && g.chance(0.15) {
+                                let t = g.below(ntypes as u64) as i32;
+                                iatoms.extend_from_slice(&[t, x.len() as i32 - 1, first]);
+                            }
                             sblock.push((iatoms.len() / 3) as i32);
+                            if g.chance(0.1) {
+                                sblock.push((iatoms.len() / 3) as i32);
+                            }
                         }
                         let n = x.len();
                         // Rounds 0..30: a normal step; later rounds: displacements large
@@ -91,7 +101,10 @@ fn shake_equals_the_reference_bit_for_bit() {
                         let v: Vec<RVec> = (0..n).map(|_| g.point(-1.0, 1.0)).collect();
                         let with_v = g.chance(0.6);
                         let with_vir = g.chance(0.6);
-                        let invmass: Vec<f32> = (0..n).map(|_| 1.0 / g.f32(1.0, 16.0)).collect();
+                        // Frozen atoms have no inverse mass.
+                        let invmass: Vec<f32> = (0..n)
+                            .map(|_| if g.chance(0.04) { 0.0 } else { 1.0 / g.f32(1.0, 16.0) })
+                            .collect();
                         let shake_tol = g.pick(&[1.0e-4f32, 1.0e-5, 1.0e-6]);
                         let delta_t = g.pick(&[0.002f64, 0.001]);
                         let invdt = (1.0 / delta_t) as f32;

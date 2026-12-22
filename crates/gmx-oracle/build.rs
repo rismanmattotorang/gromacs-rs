@@ -19,6 +19,10 @@ fn main() -> ExitCode {
         println!("cargo::rerun-if-env-changed={var}");
     }
     println!("cargo::rerun-if-changed=shim/gmxo_shim.cpp");
+    println!("cargo::rerun-if-changed=shim/gmxo_engine.cpp");
+    println!("cargo::rerun-if-changed=shim/gmxo_listed.cpp");
+    println!("cargo::rerun-if-changed=shim/gmxo_nonbonded.cpp");
+    println!("cargo::rerun-if-changed=shim/gmxo_libm.cpp");
     println!("cargo::rerun-if-changed=build.rs");
 
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
@@ -53,6 +57,9 @@ fn main() -> ExitCode {
     cc.cpp(true)
         .std("c++17")
         .file("shim/gmxo_shim.cpp")
+        .file("shim/gmxo_engine.cpp")
+        .file("shim/gmxo_listed.cpp")
+        .file("shim/gmxo_nonbonded.cpp")
         .define("HAVE_CONFIG_H", None)
         .define("GMX_DOUBLE", "0")
         // The oracle is built without floating-point contraction (ADR 0004); the shim's
@@ -61,6 +68,16 @@ fn main() -> ExitCode {
         .warnings(false);
     for dir in include_dirs(&src, &build) {
         cc.include(dir);
+    }
+    // Rust links its own cbrt on Linux; send it to the C library GROMACS uses (F-31).
+    let share_libm = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|v| v == "linux")
+        && env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|v| v == "gnu");
+    if share_libm {
+        cc.file("shim/gmxo_libm.cpp");
+        // -u: the references are weak and would not load the shim from its archive.
+        println!(
+            "cargo::rustc-link-arg=-Wl,--wrap=cbrtf,--wrap=cbrt,-u,__wrap_cbrtf,-u,__wrap_cbrt"
+        );
     }
     cc.compile("gmxo_shim");
 

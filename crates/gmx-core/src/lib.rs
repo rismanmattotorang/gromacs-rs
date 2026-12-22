@@ -18,6 +18,7 @@ pub mod math;
 pub mod pbc;
 pub mod precision;
 pub mod random;
+pub mod special;
 pub mod sum;
 pub mod units;
 

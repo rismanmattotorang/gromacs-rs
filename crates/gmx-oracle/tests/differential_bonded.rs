@@ -45,6 +45,18 @@ fn params(g: &mut Gen, ftype: F, perturbed: bool) -> IParams {
                 kr_b: b(g, k, 50.0, 900.0),
             }
         }
+        F::RestrictedBendingPotential => {
+            let (r, k) = (g.f32(60.0, 180.0), g.f32(5.0, 200.0));
+            IParams::Harmonic { r_a: r, kr_a: k, r_b: r, kr_b: k }
+        }
+        F::RestrictedTorsionPotential => {
+            let (p, c) = (g.f32(-180.0, 180.0), g.f32(-40.0, 40.0));
+            IParams::ProperDihedral { phi_a: p, cp_a: c, mult: 1, phi_b: p, cp_b: c }
+        }
+        F::CombinedBendingTorsionPotential => {
+            let a = core::array::from_fn(|_| g.f32(-20.0, 20.0));
+            IParams::CombinedBendingTorsion { cbtc_a: a, cbtc_b: a }
+        }
         F::Gromos96Angles => {
             let (r, k) = (g.f32(-0.9, 0.9), g.f32(50.0, 900.0));
             IParams::Harmonic {
@@ -408,7 +420,7 @@ fn every_kernel_equals_the_reference_bit_for_bit() {
     let mut interactions = 0usize;
     let mut cases = 0usize;
     let kinds = implemented();
-    assert_eq!(kinds.len(), 26, "function types with a kernel");
+    assert_eq!(kinds.len(), 29, "function types with a kernel");
     for &ftype in &kinds {
         for pbc in pbc_cases() {
             for flavor in flavors {
@@ -444,6 +456,9 @@ fn degenerate_geometries_equal_the_reference() {
                 | F::RestraintBonds
                 | F::WaterPolarization
                 | F::TholePolarization
+                | F::RestrictedBendingPotential
+                | F::RestrictedTorsionPotential
+                | F::CombinedBendingTorsionPotential
         );
         for pbc in [None, Some((PbcType::Xyz, boxes::rectangular(3.0, 4.0, 5.0)))] {
             for flavor in [Flavor::ForcesAndVirialAndEnergy, Flavor::Forces] {
@@ -613,6 +628,9 @@ fn unusual_lists_equal_the_reference() {
                 | F::RestraintBonds
                 | F::WaterPolarization
                 | F::TholePolarization
+                | F::RestrictedBendingPotential
+                | F::RestrictedTorsionPotential
+                | F::CombinedBendingTorsionPotential
         );
         for pbc in [None, Some((PbcType::Xyz, boxes::rectangular(3.0, 4.0, 5.0)))] {
             for flavor in [Flavor::ForcesAndVirialAndEnergy, Flavor::Forces] {
