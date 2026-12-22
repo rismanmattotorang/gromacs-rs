@@ -50,7 +50,8 @@ fn density_of_atoms_far_outside_of_the_box() {
 fn clusters_of_more_than_four_atoms_change_nothing() {
     let input = tpr::read_file(refdata::path("tpr/spc216-pme-npt.tpr")).unwrap();
     let (mtop, mut ir) = (input.mtop.unwrap(), input.ir.unwrap());
-    ir.verletbuf_tol = 0.005;
+    // With 0.005 the clusters of four need no buffer at all.
+    ir.verletbuf_tol = 0.0005;
     let x = input.state.x.unwrap();
     let density = effective_atom_density(&x, &input.state.box_, ir.rcoulomb).unwrap();
     let of_size = |n, nstlist, temperature| {
