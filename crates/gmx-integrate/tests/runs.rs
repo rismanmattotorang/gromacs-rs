@@ -13,6 +13,7 @@ use gmx_integrate::dynamics::{
 use gmx_integrate::walls::read_wall_tables;
 use gmx_io::cpt::Checkpoint;
 use gmx_io::edr::{Block, EdrFrame, SubBlock, block_id};
+use gmx_io::kvt::KvtValue;
 use gmx_io::tpr::{InputRec, TprState};
 use gmx_io::{edr, tpr, trr, xvg};
 use gmx_testkit::refdata;
@@ -176,11 +177,14 @@ fn compare_run(
     // the positions, 2e-7 nm, is a force of m * 0.2 nm/ps² in a constraint of 0.1 nm, which is
     // 0.01 kJ/mol in the virial for a mass of 1 u. All atoms of state B have 10 u. With velocity
     // Verlet and the light atoms of `fep-expanded-minvar` it reaches 0.24 kJ/mol after 20 steps.
+    // In `fep-tempering-chains` two builds of GROMACS differ by 0.39 kJ/mol from each other.
     let virial_factor = |term: &str| {
         let virial = ["Vir", "Pres", "#Surf"].iter().any(|start| term.starts_with(start));
         match name {
             _ if !virial => 1.0,
-            "fep-a-to-b" | "fep-sd" | "fep-vv" | "fep-expanded-minvar" => 15.0,
+            "fep-a-to-b" | "fep-sd" | "fep-vv" | "fep-expanded-minvar" | "fep-tempering-chains" => {
+                15.0
+            }
             _ if name.contains("fep-lengths") => 15.0,
             _ if name.contains("fep") => 5.0,
             _ => 1.0,
@@ -314,6 +318,8 @@ runs! {
     fep_slow_lincs: "fep-slow-lincs",
     fep_tempering: "fep-tempering",
     fep_tempering_both: "fep-tempering-both",
+    fep_tempering_chains: "fep-tempering-chains",
+    fep_tempering_mttk: "fep-tempering-mttk",
     fep_together: "fep-together",
     fep_vdw: "fep-vdw",
     fep_vdw_alone: "fep-vdw-alone",
@@ -533,7 +539,13 @@ fn md_nmr_linked() {
 /// The masses depend on λ in two of them.
 #[test]
 fn expanded_ensembles_go_on() {
-    for name in ["fep-expanded", "fep-expanded-bar", "fep-tempering", "fep-tempering-both"] {
+    for name in [
+        "fep-expanded",
+        "fep-expanded-bar",
+        "fep-tempering",
+        "fep-tempering-both",
+        "fep-tempering-chains",
+    ] {
         let (ir, mtop, state) = load(name);
         let mut whole = Record { at: vec![10], ..Record::default() };
         let mut run = Dynamics::new(&ir, &mtop, &state, options(), &mut whole).unwrap();
@@ -682,6 +694,18 @@ fn what_is_missing_is_refused() {
         new(&ir, &mtop, &state).is_err()
     };
     assert!(refused("vv-andersen", |ir| ir.etc = 4));
+    let no_energies = |ir: &mut InputRec| {
+        for (_, section) in &mut ir.params.properties {
+            let KvtValue::Object(section) = section else { continue };
+            for (name, value) in &mut section.properties {
+                if name == "nstcalcenergy" {
+                    *value = KvtValue::Int(0);
+                }
+            }
+        }
+    };
+    assert!(!refused("fep-tempering", |_| ()));
+    assert!(refused("fep-tempering", no_energies));
     assert!(refused("vv-mttk", |ir| ir.ensemble_temperature_setting = 2));
     assert!(!refused("vv-nosehoover", |ir| ir.ensemble_temperature_setting = 2));
     let short = TprState { x: Some(vec![[0.0; 3]; 3]), ..state.clone() };

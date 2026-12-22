@@ -1072,3 +1072,16 @@ fn check_acceptance(averages: &[f32]) -> GmxResult<()> {
         "By definition, the acceptance factors should all be nonnegative.".to_owned(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_of_equal_guesses_is_taken() {
+        let guess =
+            |mismatch, free_energy| Estimate { mismatch, free_energy, ..Estimate::default() };
+        let found = best(&[guess(2.0, 1.0), guess(1.0, 2.0), guess(1.0, 3.0)]);
+        assert_eq!(found.free_energy.to_bits(), 2.0_f32.to_bits());
+    }
+}

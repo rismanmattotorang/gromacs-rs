@@ -801,7 +801,11 @@ impl<'a> Dynamics<'a> {
         let output_options =
             EnergyOutputOptions { dhdl_file: writes_dhdl_file(ir), ..Default::default() };
         let intervals = Intervals::new(ir)?;
-        if expanded.as_ref().is_some_and(|e| e.interval() % intervals.calc_energy.max(1) != 0) {
+        // Without energies there is nothing to choose a state by; upstream divides by zero (F-146).
+        if expanded.is_some() && intervals.calc_energy == 0 {
+            return Err(bad("an expanded ensemble needs nstcalcenergy > 0"));
+        }
+        if expanded.as_ref().is_some_and(|e| e.interval() % intervals.calc_energy != 0) {
             return Err(bad(
                 "With expanded ensemble, nstexpanded should be a multiple of nstcalcenergy",
             ));
@@ -1376,10 +1380,16 @@ impl<'a> Dynamics<'a> {
                 &mut self.mass,
             );
             let chains = &mut state.nose_hoover;
-            // Upstream means other elements, but stops before it gets here (F-145).
-            for (group, factor) in scaling.iter().enumerate() {
-                for link in 0..chains.chain_length {
-                    if let Some(vxi) = chains.vxi.get_mut(group * chains.chain_length + link) {
+            // Upstream takes element `i + j` for link `j` of chain `i`, so that the chains
+            // overlap and most links of the later ones are left alone (F-145). There is one
+            // chain for the barostat, which gets the factor of the first group.
+            let length = chains.chain_length;
+            for (vxi, factors) in [
+                (&mut chains.barostat_vxi, scaling.get(..1).unwrap_or_default()),
+                (&mut chains.vxi, scaling.as_slice()),
+            ] {
+                for (i, factor) in factors.iter().enumerate() {
+                    for vxi in vxi.iter_mut().skip(i).take(length) {
                         *vxi *= f64::from(*factor);
                     }
                 }

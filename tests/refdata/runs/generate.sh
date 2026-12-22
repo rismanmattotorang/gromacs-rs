@@ -349,5 +349,8 @@ fep fep-expanded-minvar relative "$EXPANDED;lmc-forced-nstart=1;init-lambda-stat
 TEMPERING="integrator=md-vv;nstexpanded=1;nstcalcenergy=1;nstdhdl=1;lmc-seed=52435;lmc-weights-equil=no;weight-equil-wl-delta=-1;sim-temp-high=304;tc-grps=Protein SOL;tau-t=0.5 0.5;ref-t=300 300"
 fep fep-tempering     simtemp "$TEMPERING;tcoupl=berendsen;init-wl-delta=1"
 fep fep-tempering-both transformAtoB "$TEMPERING;$EXPANDED;tcoupl=v-rescale;pcoupl=c-rescale;tau-p=1;ref-p=1;compressibility=4.5e-5;init-lambda-state=2;simulated-tempering=yes;simulated-tempering-scaling=linear;sim-temp-low=300;fep-lambdas=0 0.01 0.02 0.03 0.04;temperature-lambdas=0 0.2 0.5 0.8 1;sc-coul=yes;lmc-stats=weighted-wang-landau;init-wl-delta=3;lmc-move=metropolized-gibbs;separate-dhdl-file=no"
+# The velocities of the thermostat's and the barostat's chains change with the temperature.
+fep fep-tempering-chains simtemp "$TEMPERING;tcoupl=nose-hoover;nh-chain-length=3;tau-p=0;pcoupl=no;tau-t=0.05 0.05;init-wl-delta=1;sim-temp-high=330"
+fep fep-tempering-mttk flexible "$TEMPERING;$EXPANDED;constraints=none;dt=0.0005;tc-grps=System;tau-t=0.005;ref-t=300;tcoupl=nose-hoover;nh-chain-length=3;pcoupl=mttk;tau-p=0.2;ref-p=1;compressibility=4.5e-5;ensemble-temperature-setting=constant;ensemble-temperature=300;nsttcouple=1;nstpcouple=1;init-lambda-state=2;simulated-tempering=yes;simulated-tempering-scaling=linear;sim-temp-low=300;sim-temp-high=600;fep-lambdas=0 0 0 0 0;temperature-lambdas=0 0.2 0.5 0.8 1;sc-coul=yes;lmc-stats=weighted-wang-landau;init-wl-delta=3;lmc-move=metropolized-gibbs;separate-dhdl-file=no"
 
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'
