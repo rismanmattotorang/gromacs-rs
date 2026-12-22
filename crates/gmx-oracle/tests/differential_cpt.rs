@@ -638,8 +638,8 @@ fn generated_files_are_read_and_written_identically() {
     for case in 0..400 {
         let mut c = checkpoint(&mut g);
         if case % 8 == 0 {
-            c.header.modular_simulator = true;
             c.modular_simulator = tree(&mut g, 2);
+            c.header.modular_simulator = !c.modular_simulator.properties.is_empty();
             c.free_energy_history = None;
         }
         let bytes = c.to_bytes().unwrap();
@@ -774,7 +774,14 @@ fn old_versions_are_read_identically() {
                 ..c.state
             };
         }
-        c.awh = None;
+        if v < 17 {
+            c.awh = None;
+        }
+        // A number of its own marks what versions before 23 lack.
+        let marker = f64::from_bits(0x4142_4344_4546_4748);
+        for p in c.awh.iter_mut().flat_map(|a| &mut a.biases).flat_map(|b| &mut b.points) {
+            p.local_weight_sum = marker;
+        }
         c.md_modules = KvtObject::default();
         let files = std::mem::take(&mut c.output_files);
 
@@ -788,7 +795,11 @@ fn old_versions_are_read_identically() {
 
         let mut bytes = old_header(v, &c.header, flags).into_bytes();
         // Without the number of files, two empty trees and the magic number.
-        bytes.extend_from_slice(&now[len..now.len() - 16]);
+        let mut rest = now[len..now.len() - 16].to_vec();
+        while let Some(at) = rest.windows(8).position(|w| w == marker.to_be_bytes()) {
+            rest.drain(at..at + 8);
+        }
+        bytes.extend(rest);
         let mut w = XdrWriter::new();
         w.write_i32(files.len() as i32);
         for f in &files {
@@ -824,4 +835,64 @@ fn old_versions_are_read_identically() {
         state_text(&mut t[1], &c.state);
         assert_same(&t[0].0, &t[1].0, &what);
     }
+}
+
+/// Kinetic energies and running averages with any of their items.
+#[test]
+fn partial_histories_are_read_identically() {
+    let _one = LOCK.lock().unwrap();
+    let mut g = Gen::new(0x6370_7405);
+    let mut old_kinetic_energies = 0;
+    for case in 0..300 {
+        let ekin = g.below(1 << 9) as i32 | 1;
+        // Differences need their number.
+        let mut energy = g.below(1 << 12) as i32;
+        if energy & 1 << 8 == 0 {
+            energy &= 0xff;
+        }
+        let h = Header { num_lambda: 1, ..header(&mut g) };
+        let mut w = old_header(23, &h, [0, ekin, energy, 0, 0, 0, 0, 0, 0]);
+        let vector = |w: &mut XdrWriter, g: &mut Gen, n: usize| {
+            let double = g.chance(0.5);
+            w.write_i32(n as i32);
+            w.write_i32(if double { 2 } else { 1 });
+            for _ in 0..n {
+                if double { w.write_f64(self::double(g)) } else { w.write_f32(float(g)) }
+            }
+        };
+        let one_int = |w: &mut XdrWriter, v: i32| [1, 0, v].iter().for_each(|&v| w.write_i32(v));
+        let n = small(&mut g, 3);
+        for bit in (0..9).filter(|bit| ekin & 1 << bit != 0) {
+            match bit {
+                0 => one_int(&mut w, n as i32),
+                1 | 4 | 5 => {
+                    w.write_i32(n as i32);
+                    vector(&mut w, &mut g, 9 * n);
+                }
+                2 | 3 => vector(&mut w, &mut g, 1),
+                _ => vector(&mut w, &mut g, n),
+            }
+        }
+        for bit in (0..12).filter(|bit| energy & 1 << bit != 0) {
+            match bit {
+                0 => one_int(&mut w, n as i32),
+                1 | 2 | 4 => vector(&mut w, &mut g, n),
+                8 => w.write_i32(2),
+                9 => (0..2).for_each(|_| vector(&mut w, &mut g, n)),
+                10 | 11 => vector(&mut w, &mut g, 1),
+                _ => w.write_i64(g.int(0, 1 << 40)),
+            }
+        }
+        // No output files, two empty trees, the magic number.
+        [0, 0, 0, 171_819].into_iter().for_each(|v| w.write_i32(v));
+        let what = format!("case {case}: {ekin:#x} and {energy:#x}");
+        let ours = Checkpoint::from_bytes(w.as_bytes()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        old_kinetic_energies += ours.ekin.as_ref().map_or(0, |e| e.half_step_old.len());
+        let path = scratch("partial.cpt");
+        std::fs::write(&path, w.as_bytes()).unwrap();
+        // SAFETY: the port has read the file; every vector has the length its history tells.
+        let theirs = unsafe { oracle::cpt_read(&path, None, false) }.unwrap();
+        assert_same(&text(&ours), &theirs, &what);
+    }
+    assert!(old_kinetic_energies > 100);
 }

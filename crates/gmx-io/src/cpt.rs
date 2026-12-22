@@ -49,7 +49,9 @@
 //! * The positions of essential dynamics and swapping are read in the precision of the
 //!   file. Upstream reads them in that of the program, so that `gmx dump` misreads files
 //!   of the other precision (finding F-66).
-//! * More ions of a type than atoms are an error: upstream stores the history of only the
+//! * AWH grid points without their values, correlation grids of negative size and key-value
+//!   trees nested deeper than 64 are errors.
+//! * More ions of a type than atoms, or of all types than 16 times the atoms, are an error: upstream stores the history of only the
 //!   first ion (see [`SwapIonType::channel_label`]), so that their number cannot be checked.
 //! * The number of atoms of both swap channels is written; upstream writes that of the
 //!   first twice (finding F-67).
@@ -1015,8 +1017,10 @@ fn read_awh_bias(r: &mut Reader<'_>, flags: i32, file_version: i32) -> GmxResult
     }
     let local = file_version >= version::AWH_LOCAL_WEIGHT_SUM;
     if has(3) {
-        let size = if has(4) { 88 + 8 * usize::from(local) } else { 1 };
-        let n = r.d.count(size, "AWH grid points")?;
+        let n = r.d.count(88 + 8 * usize::from(local), "AWH grid points")?;
+        if n > 0 && !has(4) {
+            return Err(bad("the checkpoint file has AWH grid points without their values"));
+        }
         b.points = vec![AwhPoint::default(); n];
     }
     if has(4) {
@@ -1134,12 +1138,15 @@ fn read_swap(
         }
     }
     s.flux_leak = r.int()?;
+    // An atom may be in several groups, but not in very many.
+    let mut left = max_ions.saturating_mul(16);
     for ion in &mut s.ion_types {
         let n = r.int()?;
         let n = usize::try_from(n)
             .ok()
-            .filter(|&n| n <= max_ions)
+            .filter(|&n| n <= max_ions && n <= left)
             .ok_or_else(|| bad(format!("{n} ions of a type in the checkpoint file")))?;
+        left -= n;
         for history in [&mut ion.channel_label, &mut ion.came_from] {
             *history = vec![0; n];
             // `do_cpt_n_enum_as_int` takes success for failure and stops after one item.
@@ -1340,6 +1347,13 @@ impl Writer {
     }
 
     fn checkpoint(mut self, c: &Checkpoint) -> GmxResult<Vec<u8>> {
+        // Upstream sets the flag from the data, and leaves out that history with it.
+        if c.header.modular_simulator == c.modular_simulator.properties.is_empty() {
+            return Err(bad("the header and the data of the modular simulator contradict"));
+        }
+        if c.header.modular_simulator && c.free_energy_history.is_some() {
+            return Err(bad("free energy history of the legacy simulator in a modular checkpoint"));
+        }
         let energy_history = c.energy_history.as_ref().filter(|e| e.is_written());
         let pull_history = c
             .pull_history
@@ -1370,7 +1384,7 @@ impl Writer {
             self.awh(a)?;
         }
         if let Some(s) = &c.swap {
-            self.swap(s)?;
+            self.swap(s, c.state.x.as_ref().map_or(0, Vec::len))?;
         }
         self.count(c.output_files.len())?;
         for f in &c.output_files {
@@ -1380,8 +1394,8 @@ impl Writer {
             self.int(f.checksum_size);
             f.checksum.iter().for_each(|&b| self.w.write_u32(u32::from(b)));
         }
-        kvt::write_object(&mut self.w, &c.md_modules)?;
-        kvt::write_object(&mut self.w, &c.modular_simulator)?;
+        kvt::write_object(&mut self.w, &c.md_modules, 0)?;
+        kvt::write_object(&mut self.w, &c.modular_simulator, 0)?;
         self.int(MAGIC_END);
         Ok(self.w.into_bytes())
     }
@@ -1689,7 +1703,7 @@ impl Writer {
     }
 
     /// `do_cpt_swapstate`, writing.
-    fn swap(&mut self, s: &SwapHistory) -> GmxResult<()> {
+    fn swap(&mut self, s: &SwapHistory, max_ions: usize) -> GmxResult<()> {
         self.int(2); // Version of this part.
         self.int(s.num_average);
         self.count(s.ion_types.len())?;
@@ -1710,6 +1724,9 @@ impl Writer {
         for ion in &s.ion_types {
             if ion.channel_label.len() != ion.came_from.len() {
                 return Err(bad("the histories of the ions differ in length"));
+            }
+            if ion.channel_label.len() > max_ions {
+                return Err(bad("more ions of a type than atoms with positions"));
             }
             self.count(ion.channel_label.len())?;
             // Only the first, see `SwapIonType::channel_label`.

@@ -8,7 +8,7 @@ use gmx_io::cpt::{
     AwhBias, AwhHistory, Checkpoint, EkinState, EnergyHistory, EssentialDynamicsHistory,
     FreeEnergyHistory, Header, OutputFile, State, SwapHistory, SwapIonType,
 };
-use gmx_io::kvt::KvtValue;
+use gmx_io::kvt::{KvtObject, KvtValue};
 use gmx_testkit::{Gen, refdata};
 
 fn file(name: &str) -> Vec<u8> {
@@ -240,4 +240,91 @@ fn empty_histories_are_not_written() {
     let c = Checkpoint::from_bytes(&bytes).unwrap();
     assert!(c.energy_history.is_none() && c.pull_history.is_none() && c.awh.is_none());
     assert_eq!(c.ekin.unwrap().full_step, vec![[[0.0; 3]; 3]; 2]);
+}
+
+/// Counts that are small enough one by one, but not together.
+#[test]
+fn repeated_counts_do_not_exhaust_memory() {
+    let bytes = Checkpoint::default().to_bytes().unwrap();
+    // The end: flags of AWH, pulling and the modular simulator, output files, two trees, magic number.
+    let start = bytes.len() - 7 * 4;
+    let words = |v: &[i32]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+    // Only the number of points of each of 4,000 biases.
+    let mut awh = bytes[..start].to_vec();
+    awh.extend(words(&[1 << 3, 0, 4000]));
+    awh.extend(words(&[5; 4000]));
+    let error = Checkpoint::from_bytes(&awh).unwrap_err().to_string();
+    assert!(error.contains("without their values"), "{error}");
+
+    let ion = |n: usize| SwapIonType {
+        channel_label: vec![0; n],
+        came_from: vec![0; n],
+        ..SwapIonType::default()
+    };
+    let swap = |types: usize| {
+        write(|c| {
+            c.header.num_atoms = 10;
+            c.state.x = Some(vec![[0.0; 3]; 10]);
+            let ion_types = vec![ion(10); types];
+            c.swap = Some(SwapHistory { swap_type: 1, ion_types, ..SwapHistory::default() });
+        })
+        .unwrap()
+    };
+    Checkpoint::from_bytes(&swap(16)).unwrap();
+    Checkpoint::from_bytes(&swap(17)).unwrap_err();
+}
+
+#[test]
+fn trees_that_cannot_be_read_are_not_written() {
+    let tree = |properties: &[(&str, KvtValue)]| KvtObject {
+        properties: properties.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect(),
+    };
+    let int = KvtValue::Int(1);
+    write(|c| c.md_modules = tree(&[("a", int.clone()), ("b", int.clone())])).unwrap();
+    write(|c| c.md_modules = tree(&[("a", int.clone()), ("a", int.clone())])).unwrap_err();
+    write(|c| c.md_modules = tree(&[("a\0", int.clone())])).unwrap_err();
+    write(|c| c.md_modules = tree(&[("a", KvtValue::String("b\0".into()))])).unwrap_err();
+    let nested = |n: usize| (0..n).fold(int.clone(), |v, _| KvtValue::Array(vec![v]));
+    let deepest = write(|c| c.md_modules = tree(&[("a", nested(64))])).unwrap();
+    Checkpoint::from_bytes(&deepest).unwrap();
+    write(|c| c.md_modules = tree(&[("a", nested(65))])).unwrap_err();
+    // The header tells whether there is data of the modular simulator.
+    write(|c| c.header.modular_simulator = true).unwrap_err();
+    write(|c| c.modular_simulator = tree(&[("a", int.clone())])).unwrap_err();
+    write(|c| {
+        c.header.modular_simulator = true;
+        c.modular_simulator = tree(&[("a", int.clone())]);
+        c.free_energy_history = Some(FreeEnergyHistory::default());
+    })
+    .unwrap_err();
+
+    // GROMACS stops on such a file.
+    let mut bytes =
+        write(|c| c.md_modules = tree(&[("aa", int.clone()), ("ab", int.clone())])).unwrap();
+    let at = bytes.windows(2).position(|w| w == b"ab").unwrap();
+    bytes[at + 1] = b'a';
+    let error = Checkpoint::from_bytes(&bytes).unwrap_err().to_string();
+    assert!(error.contains("duplicate key"), "{error}");
+}
+
+#[test]
+fn old_swap_protocols_and_wrong_types_are_refused() {
+    let swap = SwapHistory { swap_type: 1, flux_leak: 77, ..SwapHistory::default() };
+    let bytes = write(|c| c.swap = Some(swap)).unwrap();
+    let at = bytes.windows(4).rposition(|w| w == 77i32.to_be_bytes()).unwrap() - 12;
+    assert_eq!(bytes[at + 3], 2);
+    let mut old = bytes.clone();
+    old[at + 3] = 1;
+    let error = Checkpoint::from_bytes(&old).unwrap_err().to_string();
+    assert!(error.contains("old version of the ion"), "{error}");
+
+    // One integer: its count, its type and itself.
+    let mut bytes = write(|c| c.state.fep_state = Some(0x1234)).unwrap();
+    let at = bytes.windows(4).position(|w| w == 0x1234i32.to_be_bytes()).unwrap() - 1;
+    assert_eq!(bytes[at], 0);
+    for ty in [1, 2] {
+        bytes[at] = ty;
+        let error = Checkpoint::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(error.contains("has type"), "{error}");
+    }
 }
