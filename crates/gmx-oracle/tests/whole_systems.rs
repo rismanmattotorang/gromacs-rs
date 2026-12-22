@@ -13,6 +13,7 @@ use gmx_bonded::pairs::PairTable;
 use gmx_bonded::{BondedTables, Flavor};
 use gmx_core::RVec;
 use gmx_core::pbc::{NUM_SHIFT_VECTORS, Pbc, PbcType, calc_shifts, put_atoms_in_box};
+use gmx_core::units::ENM2DEBYE;
 use gmx_io::xdr::XdrReader;
 use gmx_io::{tpr, trr};
 use gmx_nbnxm::constants::{
@@ -25,6 +26,8 @@ use gmx_nbnxm::pairlist::{SearchAtoms, atom_pair_list};
 use gmx_nbnxm::{EwaldTables, InteractionConstants};
 // Links the C library wrapper that the build script asks for (F-31).
 use gmx_oracle as _;
+use gmx_pme::ewald::{DipoleSettings, Geometry, charge_correction, dipole_correction};
+use gmx_pme::pme::{Pme, lj_coefficients};
 use gmx_testkit::refdata;
 use gmx_topology::mtop::AtomGroupType;
 use gmx_topology::{InteractionFunction as F, LocalTopology};
@@ -47,6 +50,8 @@ struct Forces {
     swapped: Vec<RVec>,
     nonbonded: KernelOutput,
     listed: ListedOutput,
+    /// Long-range energies: Coulomb with its corrections, Lennard-Jones.
+    recip: [f64; 2],
     pairs: usize,
     entries: usize,
 }
@@ -162,17 +167,61 @@ fn evaluate(path: &str) -> Forces {
     }
     .calculate(&x, Some(&pbc), None, &[0.0; coupling::COUNT], Flavor::ForcesAndEnergy, &mut listed)
     .unwrap();
-    let f = nonbonded
+    let mut f: Vec<RVec> = nonbonded
         .f
         .iter()
         .zip(&listed.f)
         .map(|(a, b)| std::array::from_fn(|d| a[d] + b[d]))
         .collect();
+    let mut recip = [0.0; 2];
+    if ic.coulomb.type_ == CoulombType::Ewald || ic.vdw.type_ == VdwType::Pme {
+        let grid = [ir.nkx, ir.nky, ir.nkz].map(|n| n as usize);
+        let pme = Pme::new(grid, ir.pme_order as usize).unwrap();
+        let atoms = pme.place(&x, &b).unwrap();
+        if ic.coulomb.type_ == CoulombType::Ewald {
+            let (beta, eps) = (ic.coulomb.ewald_coeff, ir.epsilon_r);
+            let mesh = pme.coulomb(&atoms, &charge, beta, eps, true, 1.0, &mut f).unwrap();
+            let total: f64 = charge.iter().map(|&q| f64::from(q)).sum();
+            let dipole = std::array::from_fn(|d| {
+                let m = x.iter().zip(&charge).map(|(x, &q)| f64::from(x[d]) * f64::from(q));
+                (m.sum::<f64>() * ENM2DEBYE) as f32
+            });
+            let settings = DipoleSettings {
+                geometry: [Geometry::ThreeD, Geometry::ThreeDC][ir.ewald_geometry as usize],
+                epsilon_r: eps,
+                epsilon_surface: ir.epsilon_surface,
+            };
+            let surface =
+                dipole_correction(&x, &charge, total, dipole, &b, &settings, 1.0, &mut f).unwrap();
+            let net = charge_correction(total, &b, beta, eps).unwrap();
+            recip[0] = mesh.unwrap().energy + f64::from(surface.0) + f64::from(net.0);
+        }
+        if ic.vdw.type_ == VdwType::Pme {
+            let beta = ic.vdw.ewald_coeff;
+            let (c6, sigma): (Vec<f32>, Vec<f32>) = atom_type
+                .iter()
+                .map(|&t| {
+                    let p = &mtop.ffparams.iparams[t as usize * (num_types + 1)];
+                    let gmx_topology::IParams::Lj { c6, c12 } = p else { panic!() };
+                    lj_coefficients(*c6, *c12)
+                })
+                .unzip();
+            let out = match rule {
+                LjPmeCombination::Geometric => {
+                    pme.lennard_jones_geometric(&atoms, &c6, beta, true, 1.0, &mut f)
+                }
+                LjPmeCombination::LorentzBerthelot => pme
+                    .lennard_jones_lorentz_berthelot(&atoms, &c6, &sigma, beta, true, 1.0, &mut f),
+            };
+            recip[1] = out.unwrap().unwrap().energy;
+        }
+    }
     Forces {
         f,
         swapped: other.f,
         nonbonded,
         listed,
+        recip,
         pairs: list.j.len() - n,
         entries: list.i.len(),
     }
@@ -200,20 +249,33 @@ fn assert_energy(name: &str, term: &str, ours: f64, theirs: f64, additions: usiz
 
 #[test]
 fn forces_and_energies_match_mdrun() {
-    for name in ["villin-rf", "spc216-rf"] {
+    for name in [
+        "villin-rf",
+        "spc216-rf",
+        "spc216-pme",
+        "villin-pme",
+        "spc216-3dc",
+        "spc216-ljpme",
+        "spc216-ljpme-lb",
+    ] {
         let ours = evaluate(&format!("mdrun/{name}.tpr"));
         let data = std::fs::read(refdata::path(&format!("mdrun/{name}.trr"))).unwrap();
         let frame = trr::read_frame(&mut XdrReader::new(&data)).unwrap().unwrap();
         let theirs = frame.f.unwrap().to_f32();
         let largest = theirs.iter().map(|&f| size(f)).fold(0.0, f64::max);
         let zero = vec![[0.0; 3]; theirs.len()];
-        let norm = norm_of_difference(&theirs, &zero);
+        // The structure of villin is a minimum of the energy with PME: bonded and other
+        // forces cancel to at most 1.4. There the bonded ones are the measure.
+        let norm = match name {
+            "villin-pme" => norm_of_difference(&ours.listed.f, &zero),
+            _ => norm_of_difference(&theirs, &zero),
+        };
         let worst = largest_difference(&ours.f, &theirs);
         let rms = norm_of_difference(&ours.f, &theirs) / norm;
         let worst_swap = largest_difference(&ours.nonbonded.f, &ours.swapped);
         let rms_swap = norm_of_difference(&ours.nonbonded.f, &ours.swapped) / norm;
         println!(
-            "{name}: {} atoms, {} pairs, largest force {largest:.1}. Largest difference \
+            "{name}: {} atoms, {} pairs, largest force {largest:.1}, norm {norm:.1}. Largest difference \
              {worst:.1e}, relative RMS {rms:.1e}. When the atoms of the pairs swap: \
              {worst_swap:.1e}, {rms_swap:.1e}",
             theirs.len(),
@@ -227,12 +289,21 @@ fn forces_and_energies_match_mdrun() {
         assert!(rms <= 1e-5_f64.max(1.5 * rms_swap), "{name}: {rms}");
         assert!(rms_swap < 2.5e-5, "{name}: {rms_swap}");
 
-        let want = energies(name);
+        let mut want = energies(name);
+        if name == "villin-pme" {
+            // GROMACS loses 0.265 of the sum over the large grid to single precision (F-48,
+            // `energy_of_a_large_grid` in `differential_pme.rs` shows both sums).
+            for term in ["Coul. recip.", "Potential"] {
+                *want.get_mut(term).unwrap() += 749.296 - 749.031;
+            }
+        }
         let e = &ours.listed;
         let term = |f: F| f64::from(e.term[f.index()]);
         let terms = [
             ("LJ (SR)", sum(&ours.nonbonded.vdw)),
             ("Coulomb (SR)", sum(&ours.nonbonded.coulomb)),
+            ("Coul. recip.", ours.recip[0]),
+            ("LJ recip.", ours.recip[1]),
             ("LJ-14", sum(&e.vdw_14)),
             ("Coulomb-14", sum(&e.coulomb_14)),
             ("Bond", term(F::Bonds)),

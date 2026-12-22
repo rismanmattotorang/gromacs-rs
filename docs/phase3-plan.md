@@ -26,7 +26,8 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-11 | leap-frog done; the rest open |
 | 3-7 | pair search done (exact pair set); Verlet buffer and lists for perturbed atoms open |
 | 3-8 | done, T0, for unperturbed atoms. Gate G3b holds for water and argon. A peptide in vacuum exceeds the 1e-5 of T1 by the rounding explained in F-41; 3-14 has to calibrate it |
-| 3-9, 3-12 to 3-14 | open |
+| 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. P3M and walls are not ported |
+| 3-12 to 3-14 | open |
 
 ## Two oracles
 

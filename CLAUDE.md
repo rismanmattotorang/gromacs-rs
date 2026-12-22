@@ -22,6 +22,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-io       L0    XDR, XTC, TRR, GRO, G96, index files, TPR reader (Phase 2 in progress)
                gmx-bonded   L1    scalar bonded kernels, pairs, restraints, listed-forces driver
                gmx-nbnxm    L1    non-bonded parameters, tables, pair search, reference kernel (Phase 3 in progress)
+               gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3)
                gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE
                gmx-integrate L2   leap-frog update (integrator md)
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
@@ -43,7 +44,8 @@ that needs no topology, XDR, the XTC codec, XTC/TRR/GRO/G96 and index files, the
 topology data model (`gmx-topology`), the run input file **reader** (`gmx-io::tpr`,
 versions 58–140) and, from Phase 3, the local topology, all listed forces except
 distance and orientation restraints (`gmx-bonded`), the non-bonded constants, tables and
-reference kernel (`gmx-nbnxm`, with a pair search whose pair set is exact), SETTLE and
+reference kernel (`gmx-nbnxm`, with a pair search whose pair set is exact), PME and the
+plain Ewald sum (`gmx-pme`; transform and solver T1, the rest bit-exact), SETTLE and
 SHAKE (`gmx-constraints`) and the leap-frog update (`gmx-integrate`). Not started: TPR
 writing, pull/AWH/rotation/swap parameters, PDB, EDR, checkpoint, and all of 2d
 (`grompp`, `pdb2gmx`). `docs/parity.md` says what exists; `docs/phase3-plan.md` is the

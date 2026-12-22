@@ -86,8 +86,17 @@ dependencies = [
  "gmx-integrate",
  "gmx-io",
  "gmx-nbnxm",
+ "gmx-pme",
  "gmx-testkit",
  "gmx-topology",
+]
+
+[[package]]
+name = "gmx-pme"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-testkit",
 ]
 
 [[package]]

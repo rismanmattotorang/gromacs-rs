@@ -40,7 +40,7 @@ run() {
     "$GMX" -quiet mdrun -s "$tpr" -nsteps 0 -deffnm "$name.run" -ntmpi 1 -ntomp 1 > "$name.md.log" 2>&1 \
         || { echo "FAIL  $name"; tail -30 "$name.md.log"; exit 1; }
     "$GMX" -quiet dump -e "$name.run.edr" 2>/dev/null \
-        | grep -E '(\(SR\)|SR:|-14|Bond|U-B|Angle|Dih|Potential)' | grep -E 'e[+-][0-9]+' \
+        | grep -E '(\(SR\)|SR:|-14|Bond|U-B|Angle|Dih|recip|Potential)' | grep -E 'e[+-][0-9]+' \
         > "$OUT/$name.energies" || true
     [ -f "$name.run.trr" ] && cp "$name.run.trr" "$OUT/$name.trr"
     echo "ok    $name"
@@ -49,5 +49,10 @@ run() {
 make villin-rf   villin           "nstfout=1;coulombtype=Reaction-Field;epsilon-rf=78;rcoulomb=0.9;rvdw=0.9;vdw-modifier=force-switch;rvdw-switch=0.7"
 make spc216-rf   spc216           "nstfout=1;coulombtype=Reaction-Field;epsilon-rf=0;rcoulomb=0.85;rvdw=0.85"
 make methanol-pme spc-and-methanol "coulombtype=PME;rcoulomb=1.0;rvdw=0.8;fourier-spacing=0.12;energygrps=Methanol SOL"
+make spc216-pme  spc216           "nstfout=1;coulombtype=PME;rcoulomb=0.85;rvdw=0.85;fourier-spacing=0.12"
+make villin-pme  villin           "nstfout=1;coulombtype=PME;rcoulomb=0.9;rvdw=0.9;fourier-spacing=0.12;pme-order=6"
+make spc216-3dc  spc216           "nstfout=1;coulombtype=PME;rcoulomb=0.85;rvdw=0.85;fourier-spacing=0.12;ewald-geometry=3dc"
+make spc216-ljpme spc216          "nstfout=1;coulombtype=PME;vdwtype=PME;rcoulomb=0.85;rvdw=0.85;fourier-spacing=0.12;pme-order=5"
+make spc216-ljpme-lb spc216       "nstfout=1;coulombtype=PME;vdwtype=PME;lj-pme-comb-rule=Lorentz-Berthelot;rcoulomb=0.85;rvdw=0.85;fourier-spacing=0.12"
 run  argon5832-ljpme "$ROOT/tests/refdata/tpr/argon5832-ljpme.tpr"
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

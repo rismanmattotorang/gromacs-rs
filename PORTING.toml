@@ -440,3 +440,39 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-io/tests/index_g96.rs", "crates/gmx-oracle/tests/differential_text.rs"]
 note = "Short atom lines, incomplete time steps and unequal numbers of velocities are errors; long names are cut in velocity blocks too (F-44)"
+
+[[item]]
+rust = "crates/gmx-pme/src/grid.rs"
+upstream = ["src/gromacs/ewald/calculate_spline_moduli.cpp", "src/gromacs/ewald/pme_spread.cpp", "src/gromacs/ewald/pme_gather.cpp", "src/gromacs/ewald/pme_grid.cpp"]
+symbols = ["make_bspline_moduli", "make_dft_mod", "calc_interpolation_idx", "make_bsplines", "spread_coefficients_bsplines_thread", "wrap_periodic_pmegrid", "unwrap_periodic_pmegrid", "gather_f_bsplines"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
+note = "T0 for the scalar code of upstream (all orders but 4 and 5); upstream uses SIMD with fused operations for 4 and 5, where the port is within 2e-7. No threads or domains. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-pme/src/solve.rs"
+upstream = ["src/gromacs/ewald/pme_solve.cpp"]
+symbols = ["PmeSolve::solveCoulombYZX", "PmeSolve::solveLJYZX"]
+tolerance = "T1"
+status = "verified"
+tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
+note = "Sums in double precision (F-48). P3M and scaling for walls are not ported. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-pme/src/pme.rs"
+upstream = ["src/gromacs/ewald/pme.cpp", "src/gromacs/mdtypes/mdatoms.cpp"]
+symbols = ["gmx_pme_do", "calc_initial_lb_coeffs", "calc_next_lb_coeffs", "MDAtoms::reinitialize"]
+tolerance = "T1"
+status = "verified"
+tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
+note = "One call per state of a perturbed system. Transforms are in-house (fft.rs), in double precision. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-pme/src/ewald.rs"
+upstream = ["src/gromacs/ewald/ewald.cpp", "src/gromacs/ewald/long_range_correction.cpp"]
+symbols = ["do_ewald", "ewald_charge_correction", "ewald_LRcorrection"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
+note = "Virials of the corrections as upstream, which are not the derivative of the energy (F-47). Sums in single precision, as T0 requires; an independent check of PME, not meant for runs. Scaling for walls is not ported"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gmx-core", "crates/gmx-io", "crates/gmx-topology", "crates/gmx-bonded", "crates/gmx-constraints", "crates/gmx-integrate", "crates/gmx-nbnxm", "crates/gmx-oracle", "crates/gmx-testkit", "xtask"]
+members = ["crates/gmx-core", "crates/gmx-io", "crates/gmx-topology", "crates/gmx-bonded", "crates/gmx-constraints", "crates/gmx-integrate", "crates/gmx-nbnxm", "crates/gmx-pme", "crates/gmx-oracle", "crates/gmx-testkit", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,6 +18,7 @@ gmx-bonded = { path = "crates/gmx-bonded", version = "0.1.0" }
 gmx-constraints = { path = "crates/gmx-constraints", version = "0.1.0" }
 gmx-integrate = { path = "crates/gmx-integrate", version = "0.1.0" }
 gmx-nbnxm = { path = "crates/gmx-nbnxm", version = "0.1.0" }
+gmx-pme = { path = "crates/gmx-pme", version = "0.1.0" }
 gmx-testkit = { path = "crates/gmx-testkit" }
 
 [workspace.lints.rust]
