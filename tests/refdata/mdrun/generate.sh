@@ -61,7 +61,7 @@ make spc216-disp  spc216          "coulombtype=Reaction-Field;epsilon-rf=0;rcoul
 make villin-disp  villin          "coulombtype=Reaction-Field;epsilon-rf=78;rcoulomb=0.9;rvdw=0.9;vdw-modifier=force-switch;rvdw-switch=0.7;DispCorr=AllEnerPres"
 make spc216-ewald spc216          "nstfout=1;coulombtype=Ewald;rcoulomb=0.85;rvdw=0.85;fourier-spacing=0.2"
 run  argon5832-ljpme "$ROOT/tests/refdata/tpr/argon5832-ljpme.tpr"
-# With domain decomposition, which one rank uses too, the short-range forces of the first step
+# With domain decomposition, which one rank uses too when it has PME, the short-range forces of the first step
 # are those of the virtual sites where the input has them (F-77).
 export GMX_DD_SINGLE_RANK=0
 make alanine-field alanine_vsite_solvated "nstfout=1;define=-DPOSRES_WATER;refcoord-scaling=all;coulombtype=PME;rcoulomb=0.9;rvdw=0.9;fourier-spacing=0.12;electric-field-x=2 0 0 0;electric-field-z=1.5 3 0.1 0.2"

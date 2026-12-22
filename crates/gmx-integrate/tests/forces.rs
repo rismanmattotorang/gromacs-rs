@@ -9,7 +9,7 @@ use gmx_integrate::forces::{ForceCalculator, ForceStep, StepForces, check_potent
 use gmx_io::kvt::{KvtObject, KvtValue};
 use gmx_io::tpr::{self, InputRec};
 use gmx_testkit::refdata;
-use gmx_topology::{InteractionFunction as F, Mtop};
+use gmx_topology::{InteractionFunction as F, Mtop, ParticleType};
 
 const ALL: ForceStep = ForceStep { search: true, virial: true, energy: true };
 
@@ -34,7 +34,7 @@ fn system(name: &str) -> System {
 fn first_step(s: &System, t: f64) -> (f64, StepForces) {
     let mut c = ForceCalculator::new(&s.ir, &s.mtop).unwrap();
     let (mut e, mut out) = (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
-    c.calculate(ALL, t, &s.b, &mut s.x.clone(), &mut e, &mut out).unwrap();
+    c.calculate(ALL, t, &s.b, &mut s.x.clone(), None, &mut e, &mut out).unwrap();
     let sum = |i: usize| f64::from(e.term[i]);
     ((0..F::PotentialEnergy.index()).map(sum).sum(), out)
 }
@@ -83,20 +83,21 @@ fn a_search_must_come_first_and_arrays_must_fit() {
     let (mut e, mut out) = (EnergyData::new(1, 0), StepForces::default());
     let later = ForceStep { search: false, ..ALL };
     let mut x = s.x.clone();
-    let r = c.calculate(later, 0.0, &s.b, &mut x, &mut e, &mut out);
+    let r = c.calculate(later, 0.0, &s.b, &mut x, None, &mut e, &mut out);
     assert!(matches!(r, Err(GmxError::InconsistentInput(_))));
     // The search puts the atoms into the box.
     x[5][0] += 2.0 * s.b[0][0];
-    c.calculate(ALL, 0.0, &s.b, &mut x, &mut e, &mut out).unwrap();
+    c.calculate(ALL, 0.0, &s.b, &mut x, None, &mut e, &mut out).unwrap();
     assert!((x[5][0] - s.x[5][0]).abs() < 1e-5);
-    c.calculate(later, 0.0, &s.b, &mut x, &mut e, &mut out).unwrap();
+    c.calculate(later, 0.0, &s.b, &mut x, None, &mut e, &mut out).unwrap();
     let mut two = EnergyData::new(2, 0);
-    assert!(c.calculate(later, 0.0, &s.b, &mut x, &mut two, &mut out).is_err());
-    assert!(c.calculate(later, 0.0, &s.b, &mut x[1..], &mut e, &mut out).is_err());
+    assert!(c.calculate(later, 0.0, &s.b, &mut x, None, &mut two, &mut out).is_err());
+    assert!(c.calculate(later, 0.0, &s.b, &mut x[1..], None, &mut e, &mut out).is_err());
     // Another radius needs another search.
-    c.set_list_radius(0.9);
+    assert!(c.set_list_radius(0.8).is_err());
+    c.set_list_radius(0.9).unwrap();
     assert_eq!(c.list_radius(), 0.9);
-    assert!(c.calculate(later, 0.0, &s.b, &mut x, &mut e, &mut out).is_err());
+    assert!(c.calculate(later, 0.0, &s.b, &mut x, None, &mut e, &mut out).is_err());
 }
 
 #[test]
@@ -106,7 +107,7 @@ fn what_is_not_ported_is_refused() {
         let module = KvtObject { properties: vec![(module.into(), KvtValue::Object(active))] };
         ir.params.properties = vec![("applied-forces".into(), KvtValue::Object(module))];
     }
-    let changes: [fn(&mut InputRec); 16] = [
+    let changes: [fn(&mut InputRec); 18] = [
         |ir| ir.efep = 1,
         |ir| ir.use_mts = true,
         |ir| ir.nwall = 1,
@@ -118,7 +119,9 @@ fn what_is_not_ported_is_refused() {
         |ir| ir.opts.egp_flags = vec![1],
         |ir| ir.implicit_solvent = true,
         |ir| ir.qmmm = true,
-        |ir| ir.pbc_type = 3,
+        |ir| ir.pbc_type = 1,
+        |ir| ir.e_i = 7,
+        |ir| ir.rvdw = 1.0,
         |ir| activate(ir, "density-guided-simulation"),
         |ir| activate(ir, "qmmm-cp2k"),
         |ir| activate(ir, "colvars"),
@@ -134,6 +137,35 @@ fn what_is_not_ported_is_refused() {
 }
 
 #[test]
+fn topologies_that_need_more_are_refused() {
+    let s = system("spc216-pme");
+    let new = |mtop: &Mtop, ir: &InputRec| ForceCalculator::new(ir, mtop);
+    let mut shell = s.mtop.clone();
+    shell.moltype[0].atoms.atom[1].ptype = ParticleType::Shell;
+    assert!(matches!(new(&shell, &s.ir), Err(GmxError::NotImplemented(_))));
+    let mut power = s.mtop.clone();
+    power.ffparams.reppow = 9.0;
+    assert!(matches!(new(&power, &s.ir), Err(GmxError::NotImplemented(_))));
+    let mut ir = s.ir;
+    ir.rlist = 0.8;
+    assert!(matches!(new(&s.mtop, &ir), Err(GmxError::InvalidInput(_))));
+}
+
+/// In a box that is sheared, an atom that is put back gets the velocity of the image.
+#[test]
+fn a_search_in_a_deforming_box_corrects_velocities() {
+    let mut s = system("spc216-rf");
+    s.ir.deform[1][0] = 0.5;
+    let mut c = ForceCalculator::new(&s.ir, &s.mtop).unwrap();
+    let (mut e, mut out) = (EnergyData::new(1, 0), StepForces::default());
+    let mut v = vec![[0.0; 3]; s.x.len()];
+    let inside = (0..s.x.len()).find(|&i| (0.1..1.5).contains(&s.x[i][1])).unwrap();
+    s.x[inside][1] += s.b[1][1];
+    c.calculate(ALL, 0.0, &s.b, &mut s.x, Some(&mut v), &mut e, &mut out).unwrap();
+    assert_eq!(v[inside], [-0.5, 0.0, 0.0]);
+}
+
+#[test]
 fn a_potential_energy_out_of_bounds_ends_the_run() {
     let mut ir = system("spc216-rf").ir;
     // The reference temperature gives 0.5 * 100 * 300 K * k = 125 kJ/mol.
@@ -146,6 +178,9 @@ fn a_potential_energy_out_of_bounds_ends_the_run() {
     assert!(check(1.2e8, true, &ir) && !check(1.3e8, true, &ir));
     assert!(check(1.3e8, false, &ir) && check(-1.3e8, true, &ir));
     assert!(!check(f32::NAN, false, &ir) && !check(f32::INFINITY, false, &ir));
+    // Nor is it known for a minimisation.
+    let steep = InputRec { e_i: 1, ..ir.clone() };
+    assert!(check(1.3e8, true, &steep));
     // Without coupling there is no temperature to compare with.
     ir.opts.tau_t = vec![-1.0];
     assert!(check(1.3e8, true, &ir));

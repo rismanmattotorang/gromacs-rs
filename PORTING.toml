@@ -723,9 +723,9 @@ note = "Reading, views, colours and boxes are not ported"
 
 [[item]]
 rust = "crates/gmx-integrate/src/forces.rs"
-upstream = ["src/gromacs/mdlib/sim_util.cpp", "src/gromacs/mdlib/force.cpp", "src/gromacs/mdlib/forcerec.cpp", "src/gromacs/mdlib/dispersioncorrection.cpp", "src/gromacs/applied_forces/electricfield.cpp"]
+upstream = ["src/gromacs/mdlib/sim_util.cpp", "src/gromacs/mdlib/force.cpp", "src/gromacs/mdlib/forcerec.cpp", "src/gromacs/mdlib/calcmu.cpp", "src/gromacs/applied_forces/electricfield.cpp"]
 symbols = ["do_force", "doPairSearch", "calc_virial", "postProcessForceWithShiftForces", "postProcessForces", "CpuPpLongRangeNonbondeds::calculate", "init_forcerec", "calc_mu", "checkPotentialEnergyValidity", "averageKineticEnergyEstimate", "ElectricField::calculateForces"]
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/forces.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Not ported and refused: free-energy perturbation, multiple time steps, walls, pull, AWH, rotation, P3M, epsilon-surface other than 0, distance and orientation restraints, tabulated bonded interactions, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
+note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Not ported and refused: free-energy perturbation, multiple time steps, walls, pull, AWH, rotation, P3M, epsilon-surface other than 0, distance and orientation restraints, tabulated bonded interactions, shells, test-particle insertion, boxes not periodic in all dimensions, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"

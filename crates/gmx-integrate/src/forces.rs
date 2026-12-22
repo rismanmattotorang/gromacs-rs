@@ -31,7 +31,7 @@
 //
 // Ported to Rust for gromacs-rs by the Gaussian R&D Team.
 // Ported from: src/gromacs/mdlib/sim_util.cpp, src/gromacs/mdlib/force.cpp,
-//   src/gromacs/mdlib/forcerec.cpp, src/gromacs/mdlib/dispersioncorrection.cpp (calc_mu),
+//   src/gromacs/mdlib/forcerec.cpp, src/gromacs/mdlib/calcmu.cpp,
 //   src/gromacs/applied_forces/electricfield.cpp @ ee69e670
 
 //! All forces of a step, with the energies and the virial (`do_force`).
@@ -44,7 +44,8 @@
 //!
 //! Not ported, and refused by [`ForceCalculator::new`]: free-energy perturbation, multiple
 //! time steps, walls, pulling, AWH, enforced rotation, P3M, a finite permittivity at the
-//! surface (it needs whole molecules), density-guided simulation, QM/MM, Colvars and neural
+//! surface (it needs whole molecules), boxes that are not periodic in all dimensions,
+//! shells, test-particle insertion, density-guided simulation, QM/MM, Colvars and neural
 //! network potentials. Essential dynamics and interactive MD are options of `mdrun`.
 
 use gmx_bonded::listed::{ListedOutput, ListedSetup, coupling};
@@ -69,9 +70,12 @@ use gmx_pme::ewald::{
 };
 use gmx_pme::pme::{Pme, lj_coefficients};
 use gmx_topology::mtop::AtomGroupType;
-use gmx_topology::{FfParams, IParams, InteractionFunction as F, LocalTopology, Mtop};
+use gmx_topology::{
+    FfParams, IParams, InteractionFunction as F, LocalTopology, Mtop, ParticleType,
+};
 
 use crate::energy::data::{EnergyData, PairEnergy};
+use crate::energy::integrator;
 use crate::leapfrog::bad;
 use crate::virial::calc_vir;
 
@@ -130,7 +134,8 @@ enum LongRange {
 /// (`t_forcerec`).
 #[derive(Debug, Clone)]
 pub struct ForceCalculator {
-    pbc_type: PbcType,
+    /// Velocities of the box vectors.
+    deform: Matrix3,
     top: LocalTopology,
     ffparams: FfParams,
     charge: Vec<f32>,
@@ -171,6 +176,13 @@ fn is_active(params: &KvtObject, module: &str) -> bool {
     matches!(params.get_path(&["applied-forces", module, "active"]), Some(KvtValue::Bool(true)))
 }
 
+fn check_list_radius(rlist: f32, constants: &InteractionConstants) -> GmxResult<()> {
+    if rlist >= constants.coulomb.cutoff.max(constants.vdw.cutoff) {
+        return Ok(());
+    }
+    Err(bad("the radius of the pair list is shorter than a cut-off"))
+}
+
 /// Refuses what the module does not have.
 fn check_supported(ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
     let params = &ir.params;
@@ -188,6 +200,11 @@ fn check_supported(ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
         (is_active(params, "qmmm-cp2k") || ir.qmmm, "QM/MM"),
         (is_active(params, "colvars"), "Colvars"),
         (is_active(params, "nnpot"), "a neural network potential"),
+        (matches!(ir.e_i, integrator::TPI | integrator::TPIC), "test-particle insertion"),
+        (mtop.atoms().any(|a| a.atom.ptype == ParticleType::Shell), "a shell particle"),
+        ((mtop.ffparams.reppow - 12.0).abs() > 1e-10, "a repulsion power other than 12"),
+        // `grompp` wants walls for the others.
+        (ir.pbc_type != 0, "a box that is not periodic in all dimensions"),
         (mtop.ffparams.functype.first() == Some(&F::BuckinghamShortRange), "Buckingham"),
     ] {
         if used {
@@ -234,12 +251,6 @@ impl ForceCalculator {
     /// `InconsistentInput` for settings and topologies that make no sense.
     pub fn new(ir: &InputRec, mtop: &Mtop) -> GmxResult<Self> {
         check_supported(ir, mtop)?;
-        let pbc_type = match ir.pbc_type {
-            0 => PbcType::Xyz,
-            1 => PbcType::No,
-            2 => PbcType::XY,
-            other => return Err(unsupported(&format!("periodic boundary condition {other}"))),
-        };
         for (ftype, what) in [
             (F::DistanceRestraints, "a distance restraint"),
             (F::OrientationRestraints, "an orientation restraint"),
@@ -277,6 +288,10 @@ impl ForceCalculator {
             rvdw_switch: ir.rvdw_switch,
             ewald_rtol_lj: ir.ewald_rtol_lj,
         })?;
+        if constants.coulomb.cutoff < constants.vdw.cutoff {
+            return Err(unsupported("a Lennard-Jones cut-off beyond the one for Coulomb"));
+        }
+        check_list_radius(ir.rlist, &constants)?;
         let ewald = constants.coulomb.type_ == CoulombType::Ewald;
         let lj_pme = constants.vdw.type_ == VdwType::Pme;
         let num_types = usize::try_from(mtop.ffparams.atnr)
@@ -347,7 +362,7 @@ impl ForceCalculator {
         let restraints = mtop.ftype_count(F::PositionRestraints)
             + mtop.ftype_count(F::FlatBottomedPositionRestraints);
         Ok(Self {
-            pbc_type,
+            deform: ir.deform,
             energy_group,
             num_energy_groups,
             has_lj,
@@ -405,26 +420,35 @@ impl ForceCalculator {
     }
 
     /// Sets the radius of the pair list, for another interval between searches.
-    pub fn set_list_radius(&mut self, rlist: f32) {
+    ///
+    /// # Errors
+    /// `InvalidInput` for a radius shorter than a cut-off.
+    pub fn set_list_radius(&mut self, rlist: f32) -> GmxResult<()> {
+        check_list_radius(rlist, &self.constants)?;
         self.rlist = rlist;
         self.pairs = None;
+        Ok(())
     }
 
     /// Computes the forces at time `t`, and what `step` asks for (`do_force`).
     ///
-    /// With a search the atoms are put into the box first; `x` is not changed otherwise.
+    /// With a search the atoms are put into the box first, and in a box that deforms their
+    /// velocities `v` corrected; `x` and `v` are not changed otherwise. Check the energy with
+    /// [`check_potential_energy`].
     /// `energies` is reset. Without energies its potential terms stay zero, but for those
     /// that come with the forces.
     ///
     /// # Errors
     /// `InconsistentInput` when no search was done before or the numbers of atoms differ,
     /// and those of the parts.
+    #[allow(clippy::too_many_arguments)]
     pub fn calculate(
         &mut self,
         step: ForceStep,
         t: f64,
         b: &Matrix3,
         x: &mut [RVec],
+        v: Option<&mut [RVec]>,
         energies: &mut EnergyData,
         out: &mut StepForces,
     ) -> GmxResult<()> {
@@ -434,7 +458,7 @@ impl ForceCalculator {
         }
         energies.reset();
         if step.search {
-            self.search(b, x)?;
+            self.search(b, x, v)?;
         }
         let x = &*x;
         out.virial = [[0.0; 3]; 3];
@@ -446,8 +470,7 @@ impl ForceCalculator {
         add_group_energies(energies, PairEnergy::CoulombShortRange, &nonbonded.coulomb);
         add_group_energies(energies, PairEnergy::LennardJonesShortRange, &nonbonded.vdw);
 
-        let pbc = Pbc::new(self.pbc_type, b)?;
-        let molecule_pbc = (self.pbc_type != PbcType::No).then_some(&pbc);
+        let pbc = Pbc::new(PbcType::Xyz, b)?;
         self.listed_forces(step, b, x, &pbc)?;
         add(&mut out.f, &self.listed.f);
         add(&mut fshift, &self.listed.fshift);
@@ -493,10 +516,10 @@ impl ForceCalculator {
         if !self.vsites.is_empty() {
             let virial =
                 if step.virial { VsiteVirial::Pbc(&mut fshift) } else { VsiteVirial::None };
-            self.vsites.spread_forces(x, &mut out.f, virial, molecule_pbc)?;
+            self.vsites.spread_forces(x, &mut out.f, virial, Some(&pbc))?;
             if apart {
                 let virial = VsiteVirial::NonLinear(&mut direct_virial);
-                self.vsites.spread_forces(x, &mut direct, virial, molecule_pbc)?;
+                self.vsites.spread_forces(x, &mut direct, virial, Some(&pbc))?;
             }
         }
         if step.virial {
@@ -512,16 +535,15 @@ impl ForceCalculator {
     }
 
     /// `doPairSearch`.
-    fn search(&mut self, b: &Matrix3, x: &mut [RVec]) -> GmxResult<()> {
-        if self.pbc_type != PbcType::No {
-            put_atoms_in_box(self.pbc_type, b, x, None)?;
-        }
+    fn search(&mut self, b: &Matrix3, x: &mut [RVec], v: Option<&mut [RVec]>) -> GmxResult<()> {
+        let deforms = self.deform != [[0.0; 3]; 3];
+        put_atoms_in_box(PbcType::Xyz, b, x, v.filter(|_| deforms).map(|v| (&self.deform, v)))?;
         let atoms = SearchAtoms {
             has_lj: &self.has_lj,
             has_charge: &self.has_charge,
             exclusions: &self.top.excls,
         };
-        self.pairs = Some(atom_pair_list(x, self.pbc_type, b, self.rlist, &atoms)?);
+        self.pairs = Some(atom_pair_list(x, PbcType::Xyz, b, self.rlist, &atoms)?);
         Ok(())
     }
 
@@ -571,7 +593,7 @@ impl ForceCalculator {
         };
         let frame = RestraintFrame {
             pbc,
-            pbc_type: self.pbc_type,
+            pbc_type: PbcType::Xyz,
             box_: b,
             scaling: self.refcoord_scaling,
             com_a: &self.restraint_com[0],
@@ -591,7 +613,7 @@ impl ForceCalculator {
         }
         .calculate(
             x,
-            (self.pbc_type != PbcType::No).then_some(pbc),
+            Some(pbc),
             Some(&frame),
             &[0.0; coupling::COUNT],
             flavor,
@@ -710,7 +732,7 @@ fn add_group_energies(energies: &mut EnergyData, pair: PairEnergy, e: &[f32]) {
     }
 }
 
-/// Refuses a potential energy that is not finite, or in the first step (`initial`) more
+/// Refuses a potential energy that is not finite, or in the first step (`initial`) of dynamics more
 /// than a million times the kinetic energy of the reference temperature
 /// (`checkPotentialEnergyValidity`).
 ///
@@ -725,7 +747,8 @@ pub fn check_potential_energy(
     const FACTOR: f32 = 1e6;
     let term = |f: F| energies.term[f.index()];
     let potential = term(F::PotentialEnergy);
-    let kinetic = if initial { average_kinetic_energy(ir) } else { 0.0 };
+    let dynamics = initial && integrator::is_dynamics(ir.e_i);
+    let kinetic = if dynamics { average_kinetic_energy(ir) } else { 0.0 };
     if potential.is_finite() && !(kinetic > 0.0 && potential > FACTOR * kinetic) {
         return Ok(());
     }

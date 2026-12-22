@@ -102,7 +102,7 @@ fn evaluate(path: &str) -> Forces {
     let mut energies = EnergyData::new(calculator.num_energy_groups(), 0);
     let mut step = StepForces::default();
     let all = ForceStep { search: true, virial: true, energy: true };
-    calculator.calculate(all, 0.0, &b, &mut x, &mut energies, &mut step).unwrap();
+    calculator.calculate(all, 0.0, &b, &mut x, None, &mut energies, &mut step).unwrap();
     check_potential_energy(0, true, &energies, &ir).unwrap();
 
     // The non-bonded forces alone, twice.
@@ -163,7 +163,7 @@ fn without_virial(
         let mut e = EnergyData::new(calculator.num_energy_groups(), 0);
         let mut out = StepForces::default();
         let mut same = x.to_vec();
-        calculator.calculate(step, 0.0, b, &mut same, &mut e, &mut out).unwrap();
+        calculator.calculate(step, 0.0, b, &mut same, None, &mut e, &mut out).unwrap();
         assert_eq!(same, x);
         assert_eq!((out.virial, out.dipole), ([[0.0; 3]; 3], all.dipole));
         let difference = norm_of_difference(&out.f, &all.f) / norm;

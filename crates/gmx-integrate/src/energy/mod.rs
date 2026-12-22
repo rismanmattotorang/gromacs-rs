@@ -88,19 +88,20 @@ fn has_lambda_moves(ir: &InputRec, awh_has_lambda_dimension: bool) -> bool {
 }
 
 /// The integrators, by number (`IntegrationAlgorithm`).
-mod integrator {
-    pub(super) const TPI: i32 = 7;
+pub(crate) mod integrator {
+    pub(crate) const TPI: i32 = 7;
+    pub(crate) const TPIC: i32 = 8;
     const MIMIC: i32 = 12;
 
-    pub(super) fn is_velocity_verlet(i: i32) -> bool {
+    pub(crate) fn is_velocity_verlet(i: i32) -> bool {
         matches!(i, 10 | 11)
     }
     /// `EI_MD`.
-    pub(super) fn is_md(i: i32) -> bool {
+    pub(crate) fn is_md(i: i32) -> bool {
         i == 0 || is_velocity_verlet(i) || i == MIMIC
     }
     /// `EI_DYNAMICS`: also stochastic and Brownian dynamics.
-    pub(super) fn is_dynamics(i: i32) -> bool {
+    pub(crate) fn is_dynamics(i: i32) -> bool {
         is_md(i) || matches!(i, 9 | 3)
     }
 }
