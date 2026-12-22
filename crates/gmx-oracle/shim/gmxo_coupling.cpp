@@ -196,6 +196,12 @@ int gmxo_andersen(int massive, double dt, int seed, int64_t step, int ngtc, cons
         clear_mat(ir.deform);
         gmx_ekindata_t ekind = makeEkinData(ngtc, groups, 300);
         gmx::Update    update(ir, ekind, nullptr);
+        // As annealing does; it has no effect on this thermostat.
+        for (int i = 0; i < ngtc; i++)
+        {
+            ekind.setCurrentReferenceTemperature(i, 1.5 * ir.opts.ref_t[i]);
+        }
+        update.update_temperature_constants(ir, ekind);
         *randomized = gmx::update_randomize_velocities(
                 &ir, step, nullptr, natoms, groupIndex(cTC, natoms), gmx::constArrayRefFromArray(invMass, natoms),
                 gmx::arrayRefFromArray(reinterpret_cast<gmx::RVec*>(v), natoms), &update, nullptr);

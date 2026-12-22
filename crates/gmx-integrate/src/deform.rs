@@ -68,6 +68,18 @@ pub fn flow_matrix(deform: &Matrix3, b: &Matrix3) -> Matrix3 {
     m
 }
 
+/// Adds box vector `j` times `sign` to vector `i`.
+fn shift(b: &mut Matrix3, i: usize, j: usize, sign: f32) -> GmxResult<()> {
+    let before = b[i][j];
+    for k in 0..3 {
+        b[i][k] += sign * b[j][k];
+    }
+    if b[i][j] == before {
+        return Err(GmxError::Range("a box vector is too long".to_owned()));
+    }
+    Ok(())
+}
+
 /// A box that changes at constant velocity (`BoxDeformation`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoxDeformation {
@@ -89,8 +101,9 @@ impl BoxDeformation {
     /// back by box vectors, so that shift vectors keep their meaning.
     ///
     /// # Errors
-    /// `InvalidInput` when a diagonal element of the new box is not positive, `Range` when
-    /// an off-diagonal element is too large to be reduced; upstream does not end then.
+    /// `InvalidInput` when a diagonal element of the new box is not positive, which
+    /// upstream does not check, and `Range` when an off-diagonal element is too large to
+    /// be reduced, where upstream does not end.
     pub fn apply(&self, b: &mut Matrix3, step: i64) -> GmxResult<()> {
         let elapsed = ((step + 1 - self.initial_step) as f64 * self.dt) as f32;
         let mut new = *b;
@@ -108,22 +121,13 @@ impl BoxDeformation {
         }
         for i in 1..3 {
             for j in (0..i).rev() {
-                loop {
-                    let change = new[i][j] - b[i][j];
-                    let sign = if change > 0.5 * new[j][j] {
-                        -1.0
-                    } else if change < -0.5 * new[j][j] {
-                        1.0
-                    } else {
-                        break;
-                    };
-                    let before = new[i][j];
-                    for k in 0..3 {
-                        new[i][k] += sign * new[j][k];
-                    }
-                    if new[i][j] == before {
-                        return Err(GmxError::Range("a box vector is too long".to_owned()));
-                    }
+                // Two loops, as upstream: within rounding of half a box length both
+                // directions can be possible in turn.
+                while new[i][j] - b[i][j] > 0.5 * new[j][j] {
+                    shift(&mut new, i, j, -1.0)?;
+                }
+                while new[i][j] - b[i][j] < -0.5 * new[j][j] {
+                    shift(&mut new, i, j, 1.0)?;
                 }
             }
         }

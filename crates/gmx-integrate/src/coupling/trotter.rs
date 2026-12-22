@@ -118,8 +118,9 @@ pub type TrotterSequences = [Vec<TrotterPart>; 5];
 /// Sets the inverse masses (`init_npt_masses`), and `vol0` when it is 0.
 /// `ensemble_temperature` is used with velocity Verlet only.
 ///
-/// Upstream sets `vol0` only at the start of a run, not when annealing changes the
-/// masses; it is not 0 then.
+/// Call it at the start of a run, after annealing has set the first reference
+/// temperatures. Upstream does not repeat it when annealing changes them later, only when
+/// simulated tempering does; `vol0` is not 0 then and stays.
 pub fn init_npt_masses(
     integrator: Integrator,
     options: &PressureOptions,

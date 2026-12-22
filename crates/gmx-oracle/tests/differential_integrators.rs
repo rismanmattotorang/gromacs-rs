@@ -609,7 +609,7 @@ fn box_deformation_is_identical() {
     let mut g = Gen::new(0x6266_0007);
     let mut moved_back = 0;
     for case in 0..20_000 {
-        let reference_box = random_box(&mut g);
+        let mut reference_box = random_box(&mut g);
         let mut deform = ZERO;
         for (i, j) in [(0, 0), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2)] {
             if g.chance(0.5) {
@@ -621,6 +621,20 @@ fn box_deformation_is_identical() {
         let dt = g.pick(&[0.002, 0.001]);
         // The box of the step before, or an earlier one.
         let mut b = if g.chance(0.5) { reference_box } else { random_box(&mut g) };
+        // Skewed boxes that jump by half a box length, where rounding decides.
+        let (mut dt, mut step) = (dt, step);
+        if g.chance(0.5) {
+            (dt, step) = (1.0, initial_step);
+            for (i, j) in [(1, 0), (2, 0), (2, 1)] {
+                let length = reference_box[j][j];
+                reference_box[i][j] = g.f32(-6.0, 6.0) * length;
+                deform[i][j] = g.pick(&[0.5, -0.5, 1.5, -1.5]) * length;
+            }
+            for d in 0..3 {
+                deform[d][d] = 0.0;
+            }
+            b = reference_box;
+        }
         let mut rb = b;
         if oracle::deform_box(dt, initial_step, &deform, &reference_box, &mut rb, step).is_err() {
             continue;

@@ -313,7 +313,7 @@ symbols = [
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/properties.rs", "crates/gmx-oracle/tests/differential_update.rs", "crates/gmx-oracle/tests/differential_integrators.rs"]
-note = "integrator md, one thread; the other integrators are in update.rs. Finding F-57. The SIMD kernel is reproduced with a scalar fused multiply-add; verified against a reference build with fused SIMD (ARM Neon) only, the unfused and no-SIMD variants are untested against a reference. do_per_step is from mdlib/stat.h. Not benchmarked"
+note = "integrator md, one thread; the other integrators are in update.rs. Finding F-57. The SIMD kernel is reproduced with a scalar fused multiply-add; verified against reference builds with fused SIMD (ARM Neon, AVX-512) only, the unfused and no-SIMD variants are untested against a reference. do_per_step is from mdlib/stat.h. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-constraints/src/shake.rs"

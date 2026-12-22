@@ -262,16 +262,29 @@ fn andersen_is_identical() {
     let mut g = Gen::new(0x6370_0004);
     let (mut calls, mut changed) = (0, 0);
     for case in 0..4000 {
-        let (ours, theirs) = random_groups(&mut g);
+        let (mut ours, theirs) = random_groups(&mut g);
+        let input: Vec<f32> = ours.iter().map(|t| t.reference_temperature).collect();
+        // Annealing changes the current temperature; the shim does the same.
+        ours.iter_mut().for_each(|t| t.reference_temperature *= 1.5);
         let (index, inv_mass, v) = atoms(&mut g, ours.len());
         let massive = case % 2 == 0;
         let dt = g.pick(&[0.002, 0.004]);
         let seed = g.u64() as i32;
         let step = g.pick(&[0i64, 1, 25, 50, 250, 500, 1000]);
         let (mut a, mut b) = (v.clone(), v.clone());
-        let done =
-            andersen_randomize(&ours, massive, dt, seed, step, &[], &index, &inv_mass, &mut a)
-                .unwrap();
+        let done = andersen_randomize(
+            &ours,
+            &input,
+            massive,
+            dt,
+            seed,
+            step,
+            &[],
+            &index,
+            &inv_mass,
+            &mut a,
+        )
+        .unwrap();
         let expected =
             oracle::andersen(&theirs, massive, dt, seed, step, &index, &inv_mass, &mut b).unwrap();
         assert_eq!(done, expected, "case {case} {ours:?}");
@@ -423,7 +436,6 @@ fn pressure_coupling_is_identical() {
             box_rel: box_shape(&options, &theirs.box_),
             boxv,
             baros_integral: theirs.baros,
-            veta: theirs.veta,
         };
         assert_eq!(mat(&ours.box_rel), mat(&theirs.box_rel), "case {case} {options:?}");
         let (mut x, mut v) = (theirs.x.clone(), theirs.v.clone());
@@ -458,6 +470,7 @@ fn pressure_coupling_is_identical() {
                 pres: &pres,
                 force_virial: &fvir,
                 constraint_virial: &cvir,
+                veta: theirs.veta,
             };
             let freeze = Freeze { dims: &dims, groups: &groups };
             let large = update_pcouple_after_coordinates(

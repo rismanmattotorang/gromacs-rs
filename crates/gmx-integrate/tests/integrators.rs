@@ -386,6 +386,14 @@ fn a_box_that_cannot_exist_is_refused() {
     p.apply(&mut new, 499).unwrap();
     assert_eq!(new[0][0], 1.0);
     assert!(p.apply(&mut new, 999).is_err());
+    // Half a box length within rounding: this does not go back and forth.
+    let skewed = [[4.999_999_5, 0.0, 0.0], [27.5, 5.0, 0.0], [0.0, 0.0, 5.0]];
+    let mut deform = ZERO;
+    deform[1][0] = 2.5;
+    let half = BoxDeformation { dt: 1.0, initial_step: 0, deform, reference_box: skewed };
+    let mut new = skewed;
+    half.apply(&mut new, 0).unwrap();
+    assert_eq!(new[1][0], 30.0);
     // A shear that single precision cannot reduce by box vectors.
     let mut deform = ZERO;
     deform[1][0] = 1.0e12;

@@ -381,7 +381,7 @@ fn general(
 }
 
 /// Positions after a step whose velocities are not kept, for the virial of the constraints
-/// at the start of a run (`doUpdateMDDoNotUpdateVelocities`). Reads `dt`, the masses,
+/// on the steps of a run with multiple time stepping that need the virial or dH/dλ (`doUpdateMDDoNotUpdateVelocities`). Reads `dt`, the masses,
 /// `have_partially_frozen_atoms`, `simd` and the scaling factor of the first temperature
 /// group, which upstream applies to all atoms.
 ///

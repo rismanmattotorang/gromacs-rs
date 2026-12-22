@@ -353,6 +353,8 @@ pub struct PressureStep<'a> {
     pub force_virial: &'a Matrix3,
     /// Virial of the constraints.
     pub constraint_virial: &'a Matrix3,
+    /// Velocity of the MTTK barostat ([`super::trotter::NoseHooverState::veta`]).
+    pub veta: f32,
 }
 
 /// The scaling matrix µ of Berendsen or C-rescale coupling
@@ -550,12 +552,10 @@ pub struct BarostatState {
     pub boxv: Matrix3,
     /// See [`super::CoupledState::baros_integral`].
     pub baros_integral: f64,
-    /// Velocity of the MTTK barostat.
-    pub veta: f32,
 }
 
 /// The part of pressure coupling before the coordinate update, for Parrinello-Rahman
-/// coupling on the step before a coupling step
+/// coupling one step after each multiple of the coupling period (steps 1, n + 1, …)
 /// (`update_pcouple_before_coordinates`). `pres` is the pressure of the previous step.
 /// Returns `None` when there is nothing to do; the matrices of the last call then stay
 /// in use.
@@ -588,7 +588,7 @@ pub fn update_pcouple_before_coordinates(
 /// [`update_pcouple_before_coordinates`]; Berendsen and C-rescale coupling set it.
 /// Returns whether the box was scaled by more than 1% (Berendsen and C-rescale only).
 ///
-/// Not ported: the box deformation (`BoxDeformation::apply`), which upstream does last.
+/// Upstream deforms the box last; call [`crate::deform::BoxDeformation::apply`] after it.
 ///
 /// # Errors
 /// As [`scaling_matrix`]; `InvalidInput` when arrays do not match.
@@ -639,9 +639,9 @@ pub fn update_pcouple_after_coordinates(
         }
         PressureCoupling::Mttk => {
             if options.kind == PressureCouplingType::Isotropic {
-                let growth = (state.veta * p.dt).exp();
+                let growth = (p.veta * p.dt).exp();
                 state.box_ = state.box_.map(|row| row.map(|c| growth * c));
-                state.boxv = state.box_.map(|row| row.map(|c| state.veta * c));
+                state.boxv = state.box_.map(|row| row.map(|c| p.veta * c));
             }
             Ok(false)
         }

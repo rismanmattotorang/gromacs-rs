@@ -54,7 +54,7 @@ use crate::{TemperatureCoupling, do_per_step};
 
 /// One temperature coupling group: its options and its kinetic energy
 /// (`t_grpopts`, `t_grp_tcstat`).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TemperatureGroup {
     /// Degrees of freedom.
     pub nrdf: f32,
@@ -80,6 +80,26 @@ pub struct TemperatureGroup {
     pub ekinscaleh_nhc: f64,
     /// Velocity scaling factor of the last Nosé-Hoover chain update.
     pub vscale_nhc: f64,
+}
+
+impl Default for TemperatureGroup {
+    /// Zeros, and 1 for all scaling factors (`gmx_ekindata_t` at the start of a run).
+    fn default() -> Self {
+        Self {
+            nrdf: 0.0,
+            tau_t: 0.0,
+            reference_temperature: 0.0,
+            ekinh: [[0.0; 3]; 3],
+            ekinh_old: [[0.0; 3]; 3],
+            ekinf: [[0.0; 3]; 3],
+            temperature_half: 0.0,
+            temperature: 0.0,
+            lambda: 1.0,
+            ekinscalef_nhc: 1.0,
+            ekinscaleh_nhc: 1.0,
+            vscale_nhc: 1.0,
+        }
+    }
 }
 
 impl TemperatureGroup {
@@ -263,8 +283,9 @@ pub struct TemperatureOptions {
     pub nsttcouple: i32,
     /// Time step (ps).
     pub dt: f64,
-    /// Whether the integrator is `md-vv` or `md-vv-avek`: coupling happens on the step
-    /// itself, not one step ahead, and the caller scales the velocities.
+    /// Whether the integrator is `md-vv` or `md-vv-avek`: coupling happens on the
+    /// multiples of the period and the caller scales the velocities. Leap-frog couples one
+    /// step after each multiple (steps 1, n + 1, 2n + 1, …).
     pub velocity_verlet: bool,
     /// See [`FullStepEkin`].
     pub full_step: FullStepEkin,
@@ -355,6 +376,10 @@ pub(crate) fn check_groups(ngroups: usize, index: &[u16], natoms: usize) -> GmxR
 /// group. `global_index` holds the global number of each atom; empty when they are in
 /// order. Returns whether velocities may have changed.
 ///
+/// `reference_temperatures` are those of the run input file (`ref_t`), one per group:
+/// upstream computes the width of the distribution once and annealing does not change it
+/// (finding F-59). To follow annealing, pass the current ones.
+///
 /// The plain Andersen thermostat cannot be combined with constraints; upstream refuses it.
 ///
 /// # Errors
@@ -362,6 +387,7 @@ pub(crate) fn check_groups(ngroups: usize, index: &[u16], natoms: usize) -> GmxR
 #[allow(clippy::too_many_arguments)]
 pub fn andersen_randomize(
     groups: &[TemperatureGroup],
+    reference_temperatures: &[f32],
     massive: bool,
     dt: f64,
     seed: i32,
@@ -372,6 +398,7 @@ pub fn andersen_randomize(
     v: &mut [RVec],
 ) -> GmxResult<bool> {
     let Some(first) = groups.first() else { return Err(bad("no temperature group")) };
+    check_len(reference_temperatures.len(), groups)?;
     check_groups(groups.len(), tc_groups, v.len())?;
     if inv_mass.len() < v.len() || (!global_index.is_empty() && global_index.len() < v.len()) {
         return Err(bad("arrays of different lengths"));
@@ -384,10 +411,8 @@ pub fn andersen_randomize(
     // k T of each group, or none for groups without coupling.
     let kt: Vec<Option<f32>> = groups
         .iter()
-        .map(|g| {
-            (g.tau_t > 0.0 && g.reference() > 0.0)
-                .then(|| (BOLTZ * f64::from(g.reference_temperature)) as f32)
-        })
+        .zip(reference_temperatures)
+        .map(|(g, &t)| (g.tau_t > 0.0 && t > 0.0).then(|| (BOLTZ * f64::from(t)) as f32))
         .collect();
     let mut rng = ThreeFry2x64::<0>::new(i64::from(seed) as u64, RandomDomain::Thermostat);
     let mut uniform = UniformRealDistribution::<f32>::standard();

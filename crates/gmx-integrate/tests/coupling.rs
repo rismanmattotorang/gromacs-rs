@@ -250,6 +250,7 @@ fn step<'a>(pres: &'a Matrix3, dt: f32) -> PressureStep<'a> {
         pres,
         force_virial: &ZERO,
         constraint_virial: &ZERO,
+        veta: 0.0,
     }
 }
 
@@ -263,13 +264,8 @@ fn scaling_goes_the_right_way_and_keeps_the_shape() {
         PressureCoupling::ParrinelloRahman,
     ] {
         let o = options(pcoupl, PressureCouplingType::Isotropic);
-        let mut state = BarostatState {
-            box_: b,
-            box_rel: box_shape(&o, &b),
-            boxv: ZERO,
-            baros_integral: 0.0,
-            veta: 0.0,
-        };
+        let mut state =
+            BarostatState { box_: b, box_rel: box_shape(&o, &b), boxv: ZERO, baros_integral: 0.0 };
         // An atom at the corner of the box stays there.
         let corner = |b: &Matrix3| [0, 1, 2].map(|d| b[0][d] + b[1][d] + b[2][d]);
         let (mut x, mut v) = ([corner(&b)], [[1.0; 3]]);
@@ -340,7 +336,7 @@ fn andersen_gives_maxwell_boltzmann_velocities() {
     let n = 40_000;
     let inv_mass = vec![1.0 / 18.0; n];
     let mut v = vec![[9.0_f32; 3]; n];
-    andersen_randomize(&g, false, 0.002, 5, 3, &[], &[], &inv_mass, &mut v).unwrap();
+    andersen_randomize(&g, &[300.0], false, 0.002, 5, 3, &[], &[], &inv_mass, &mut v).unwrap();
     let changed: Vec<_> = v.iter().filter(|v| v[0] != 9.0).collect();
     // One in four, within five standard deviations.
     assert!((changed.len() as f64 - 1.0e4).abs() < 5.0 * (n as f64 * 0.1875).sqrt());
@@ -350,7 +346,7 @@ fn andersen_gives_maxwell_boltzmann_velocities() {
     // The same atoms in another order get the same velocities.
     let order: Vec<i32> = (0..100).rev().collect();
     let mut w = vec![[9.0_f32; 3]; 100];
-    andersen_randomize(&g, false, 0.002, 5, 3, &order, &[], &inv_mass, &mut w).unwrap();
+    andersen_randomize(&g, &[300.0], false, 0.002, 5, 3, &order, &[], &inv_mass, &mut w).unwrap();
     assert!((0..100).all(|i| w[i] == v[99 - i]));
 }
 
@@ -388,8 +384,10 @@ fn bad_input_is_an_error() {
     assert!(berendsen_tcoupl(&mut [group(3.0, 1.0)], false, 0.1, &mut []).is_err());
     let v = &mut [[0.0; 3]; 2];
     let groups = [group(3.0, 1.0)];
-    assert!(andersen_randomize(&groups, true, 0.1, 1, 0, &[], &[0, 1], &[1.0; 2], v).is_err());
-    assert!(andersen_randomize(&[], true, 0.1, 1, 0, &[], &[], &[1.0; 2], v).is_err());
+    assert!(
+        andersen_randomize(&groups, &[300.0], true, 0.1, 1, 0, &[], &[0, 1], &[1.0; 2], v).is_err()
+    );
+    assert!(andersen_randomize(&[], &[], true, 0.1, 1, 0, &[], &[], &[1.0; 2], v).is_err());
     let options = TemperatureOptions {
         tcoupl: TemperatureCoupling::NoseHoover,
         nsttcouple: 1,
