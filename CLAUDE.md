@@ -25,6 +25,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3)
                gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE, LINCS, all together, virtual sites
                gmx-integrate L2   leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output
+               gmx-prep     L3   preparation: the preprocessor of topology files
                gmx-cli      L6   the program `gmx`: `mdrun` (one thread)
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata
@@ -50,8 +51,8 @@ plain Ewald sum (`gmx-pme`; transform and solver T1, the rest bit-exact), SETTLE
 SHAKE, LINCS and virtual sites (`gmx-constraints`), the integrators (leap-frog, velocity
 Verlet, SD, BD), temperature and pressure coupling, removal of centre-of-mass motion,
 energy output and the step loop with checkpoints (`gmx-integrate`), and `gmx mdrun` on one
-thread (`gmx-cli`). Not started: all of 2d
-(`grompp`, `pdb2gmx`). `docs/parity.md` says what exists; `docs/phase3-plan.md` is the
+thread (`gmx-cli`). Of 2d only the
+preprocessor of topology files exists (`gmx-prep`), not `grompp` or `pdb2gmx`. `docs/parity.md` says what exists; `docs/phase3-plan.md` is the
 plan for the reference engine.
 
 ## Commands

@@ -25,6 +25,7 @@ gmx-constraints.workspace = true
 gmx-integrate.workspace = true
 gmx-nbnxm.workspace = true
 gmx-pme.workspace = true
+gmx-prep.workspace = true
 gmx-testkit.workspace = true
 
 [lints]

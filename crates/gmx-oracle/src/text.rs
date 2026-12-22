@@ -98,15 +98,15 @@ pub(crate) fn c_path(path: &Path) -> GmxResult<CString> {
     c_string(&path.to_string_lossy())
 }
 
-fn c_strings(v: &[&str]) -> GmxResult<Vec<CString>> {
+pub(crate) fn c_strings(v: &[&str]) -> GmxResult<Vec<CString>> {
     v.iter().map(|s| c_string(s)).collect()
 }
 
-fn pointers(v: &[CString]) -> Vec<*const c_char> {
+pub(crate) fn pointers(v: &[CString]) -> Vec<*const c_char> {
     v.iter().map(|s| s.as_ptr()).collect()
 }
 
-fn int(v: usize) -> GmxResult<c_int> {
+pub(crate) fn int(v: usize) -> GmxResult<c_int> {
     c_int::try_from(v).map_err(|_| api("too many entries"))
 }
 

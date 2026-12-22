@@ -1,0 +1,22 @@
+[package]
+name = "gmx-prep"
+description = "gromacs-rs preparation of simulations: topology files, run parameters, grompp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 3
+
+[dependencies]
+gmx-core.workspace = true
+gmx-io.workspace = true
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true

@@ -114,6 +114,8 @@ pub mod nonbonded;
 pub mod oracle;
 #[cfg(gmx_oracle)]
 pub mod pme;
+#[cfg(gmx_oracle)]
+pub mod prep;
 pub mod text;
 #[cfg(gmx_oracle)]
 pub mod update;

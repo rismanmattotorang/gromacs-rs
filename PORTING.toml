@@ -789,3 +789,12 @@ tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/forces.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
 note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Not ported and refused: free-energy perturbation, multiple time steps, walls, pull, AWH, rotation, P3M, epsilon-surface other than 0, distance and orientation restraints, tabulated bonded interactions, shells, test-particle insertion, boxes not periodic in all dimensions, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-prep/src/cpp.rs"
+upstream = ["src/gromacs/gmxpreprocess/gmxcpp.cpp"]
+symbols = ["cpp_open_file", "cpp_read_line", "cpp_cur_file", "cpp_cur_linenr", "cpp_find_define", "cpp_error", "checkAndWarnForUnusedDefines"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/src/cpp.rs", "crates/gmx-oracle/tests/differential_prep.rs"]
+note = "does not change the working directory of the process. Not benchmarked"
