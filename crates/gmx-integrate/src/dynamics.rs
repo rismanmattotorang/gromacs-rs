@@ -44,6 +44,9 @@
 //! the topology. What [`ForceCalculator`] refuses is refused here too, as are λ dynamics,
 //! simulated tempering, expanded ensembles, exchanging ions and interactive dynamics.
 //!
+//! Pairs of atoms that come into the cut-off between two searches are not missed, see
+//! [`crate::forces`].
+//!
 //! `mdrun` uses another implementation of `md-vv` where it can (the modular simulator).
 //! This is the one that it uses with `GMX_DISABLE_MODULAR_SIMULATOR`.
 
@@ -56,6 +59,7 @@ use gmx_core::{GmxResult, Matrix3, RVec};
 use gmx_io::edr::{EdrFrame, EnergyName};
 use gmx_io::tpr::{InputRec, TprState};
 use gmx_topology::mtop::AtomGroupType;
+use gmx_topology::whole::make_molecules_whole;
 use gmx_topology::{InteractionFunction as F, Mtop};
 
 use crate::com::{ComRemoval, ComRemovalMode, ComWarning, com_dimensions};
@@ -157,6 +161,14 @@ pub trait DynamicsOutput {
     fn log(&mut self, text: &str) -> GmxResult<()> {
         Ok(())
     }
+    /// The state that the last step starts from: what the final structure and the checkpoint
+    /// at the end have. [`Dynamics::state`] is one update further afterwards.
+    ///
+    /// # Errors
+    /// Ends the run.
+    fn last_state(&mut self, step: i64, time: f64, state: &DynamicsState) -> GmxResult<()> {
+        Ok(())
+    }
     /// Something unusual happened in `step`.
     fn notice(&mut self, step: i64, notice: Notice) {}
 }
@@ -204,6 +216,18 @@ fn groups_of(mtop: &Mtop, kind: AtomGroupType, n: usize) -> Vec<u16> {
     if groups.iter().all(|&g| g == 0) { Vec::new() } else { groups }
 }
 
+/// The mass of the system, with the rounding of upstream.
+fn total_mass(mtop: &Mtop) -> f32 {
+    let mut total = 0.0_f64;
+    for block in &mtop.molblock {
+        let kind = usize::try_from(block.type_).ok().and_then(|t| mtop.moltype.get(t));
+        for atom in kind.iter().flat_map(|k| &k.atoms.atom) {
+            total += f64::from(block.nmol as f32 * atom.m);
+        }
+    }
+    total as f32
+}
+
 impl Atoms {
     fn new(ir: &InputRec, mtop: &Mtop) -> GmxResult<Self> {
         let physical: Vec<f32> = mtop.atoms().map(|a| a.atom.m).collect();
@@ -218,7 +242,7 @@ impl Atoms {
             accelerations.push([0.0; 3]);
         }
         let mut atoms = Self {
-            total_mass: physical.iter().map(|&m| f64::from(m)).sum::<f64>() as f32,
+            total_mass: total_mass(mtop),
             freeze_dims,
             freeze: groups_of(mtop, AtomGroupType::Freeze, n),
             temperature: groups_of(mtop, AtomGroupType::TemperatureCoupling, n),
@@ -307,28 +331,27 @@ impl Intervals {
             energy: read("nstenergy")?,
             log: read("nstlog")?,
             calc_energy,
-            global: communication_period(
+            global: global_period(
                 calc_energy,
                 nstcouple(ir.etc != 0, ir.nsttcouple),
                 nstcouple(ir.epc != 0, ir.nstpcouple),
-            ),
+            )?,
         })
     }
 }
 
 /// `computeGlobalCommunicationPeriod`; the coupling periods are zero without coupling.
-fn communication_period(calc_energy: i64, temperature: i64, pressure: i64) -> i64 {
+fn global_period(calc_energy: i64, temperature: i64, pressure: i64) -> GmxResult<i64> {
     const MAXIMUM: i64 = 200;
     if calc_energy == 0 && temperature == 0 && pressure != 0 {
-        return MAXIMUM;
+        return Ok(MAXIMUM);
     }
     // The largest common divisor of those that are not zero (`lcd3`).
     let n = gcd(gcd(calc_energy.max(0), temperature.max(0)), pressure.max(0));
     match n {
-        // Upstream refuses it.
-        0 => 1,
-        n if n > MAXIMUM => gcd(n, MAXIMUM),
-        n => n,
+        0 => Err(bad("nstcalcenergy is zero and nothing is coupled")),
+        n if n > MAXIMUM => Ok(gcd(n, MAXIMUM)),
+        n => Ok(n),
     }
 }
 
@@ -489,6 +512,11 @@ fn check_supported(ir: &InputRec) -> GmxResult<()> {
         (ir.expanded || ir.sim_temp, "an expanded ensemble"),
         (ir.e_swap_coords != 0, "swapping of ions and water"),
         (ir.imd, "interactive molecular dynamics"),
+        // Upstream has it in the modular simulator only.
+        (
+            ir.e_i == integrator::VV && ir.epc == PressureCoupling::ParrinelloRahman as i32,
+            "Parrinello-Rahman pressure coupling with md-vv",
+        ),
     ] {
         if used {
             return Err(unsupported(what));
@@ -527,6 +555,12 @@ impl<'a> Dynamics<'a> {
         let trotter = integrator::is_velocity_verlet(ir.e_i)
             && (tcoupl == TemperatureCoupling::NoseHoover
                 || pressure_options.pcoupl == PressureCoupling::Mttk);
+        // The mass of the barostat chain depends on it. Without a barostat it is not needed,
+        // though upstream stops then too (F-78).
+        if pressure_options.pcoupl == PressureCoupling::Mttk && ir.ensemble_temperature_setting != 1
+        {
+            return Err(bad("the MTTK barostat needs a constant ensemble temperature"));
+        }
         let num_groups = ir.opts.tau_t.len();
         if ir.opts.nrdf.len() != num_groups || ir.opts.ref_t.len() != num_groups {
             return Err(bad("temperature groups without all parameters"));
@@ -566,6 +600,9 @@ impl<'a> Dynamics<'a> {
         if let Some(c) = &mut constraints {
             let (top, freeze) = (forces.topology(), &atoms.freeze);
             c.set_atoms(mtop, top, &atoms.mass, &atoms.inv_mass, 0.0, freeze)?;
+        }
+        if constraints.is_some() && tcoupl == TemperatureCoupling::Andersen {
+            return Err(unsupported("the Andersen thermostat with constraints"));
         }
         let com_mode = com_mode(ir)?;
         let com_kind = AtomGroupType::MassCenterVelocityRemoval;
@@ -625,6 +662,13 @@ impl<'a> Dynamics<'a> {
     /// What is done before the first step.
     fn start(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
         let ir = self.ir;
+        if !ir.continuation && !ir.periodic_mols {
+            let state = &mut self.state;
+            let deformation = self.deform.as_ref().map(|_| (&ir.deform, &mut state.v[..]));
+            let b = &state.barostat.box_;
+            make_molecules_whole(self.mtop, PbcType::Xyz, b, &mut state.x, deformation)?;
+            self.construct_virtual_sites(false)?;
+        }
         self.anneal(ir.init_t as f32)?;
         if self.pressure_options.pcoupl == PressureCoupling::ParrinelloRahman {
             let dt = (ir.delta_t * f64::from(ir.nstpcouple)) as f32;
@@ -962,6 +1006,9 @@ impl<'a> Dynamics<'a> {
             self.verlet_first_half(step, first, &plan, out)?;
         }
         self.write_trajectory(step, t, out)?;
+        if plan.last {
+            out.last_state(step, t, &self.state)?;
+        }
 
         if matches!(
             self.tcoupl,

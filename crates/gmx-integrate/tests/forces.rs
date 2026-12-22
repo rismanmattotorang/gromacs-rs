@@ -8,7 +8,7 @@ use gmx_integrate::energy::data::EnergyData;
 use gmx_integrate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy};
 use gmx_io::kvt::{KvtObject, KvtValue};
 use gmx_io::tpr::{self, InputRec};
-use gmx_testkit::refdata;
+use gmx_testkit::{Gen, refdata};
 use gmx_topology::{InteractionFunction as F, Mtop, ParticleType};
 
 const ALL: ForceStep = ForceStep { search: true, virial: true, energy: true };
@@ -21,7 +21,8 @@ struct System {
 }
 
 fn system(name: &str) -> System {
-    let tpr = tpr::read_file(refdata::path(&format!("mdrun/{name}.tpr"))).unwrap();
+    let folder = if name.contains('/') { "" } else { "mdrun/" };
+    let tpr = tpr::read_file(refdata::path(&format!("{folder}{name}.tpr"))).unwrap();
     System {
         ir: tpr.ir.unwrap(),
         mtop: tpr.mtop.unwrap(),
@@ -43,19 +44,66 @@ fn first_step(s: &System, t: f64) -> (f64, StepForces) {
 /// virial.
 #[test]
 fn the_virial_is_the_response_to_scaling() {
-    for name in ["spc216-pme", "spc216-ljpme", "spc216-ewald"] {
-        let s = system(name);
+    // With a net charge there is a background.
+    type Change = fn(&mut System);
+    let charge: Change = |s| s.mtop.moltype[0].atoms.atom[0].q += 0.02;
+    let changes: [(&str, Change); 4] = [
+        ("spc216-pme", |_| ()),
+        ("spc216-ljpme", |_| ()),
+        ("spc216-ewald", |_| ()),
+        ("spc216-ewald", charge),
+    ];
+    for (name, change) in changes {
+        let changed = || {
+            let mut s = system(name);
+            change(&mut s);
+            s
+        };
+        let s = changed();
         let virial = first_step(&s, 0.0).1.virial;
         let trace: f64 = (0..3).map(|d| f64::from(virial[d][d])).sum();
         let h = 2e-4_f32;
         let energy = |factor: f32| {
-            let mut s = system(name);
+            let mut s = changed();
             s.x.iter_mut().flatten().for_each(|x| *x *= factor);
             s.b.iter_mut().flatten().for_each(|x| *x *= factor);
             first_step(&s, 0.0).0
         };
         let slope = (energy(1.0 + h) - energy(1.0 - h)) / (2.0 * f64::from(h));
         assert!((slope - 2.0 * trace).abs() < 5e-3 * slope.abs() + 20.0, "{name}: {slope} {trace}");
+    }
+}
+
+/// The correction for slabs has a virial, though upstream divides it by the volume (F-47).
+#[test]
+fn the_slab_correction_has_a_virial() {
+    let mut s = system("spc216-ewald");
+    let before = first_step(&s, 0.0);
+    s.ir.ewald_geometry = 1;
+    let with = first_step(&s, 0.0);
+    let size = (with.0 - before.0) as f32 / (s.b[0][0] * s.b[1][1] * s.b[2][2]);
+    assert!(size > 1.0);
+    for (d, want) in [-size, -size, size].into_iter().enumerate() {
+        let change = with.1.virial[d][d] - before.1.virial[d][d];
+        assert!((change - want).abs() < 0.01, "{d}: {change} {want}");
+    }
+}
+
+/// The virial does not depend on where the boundary of the box is, also when it goes through
+/// a molecule with virtual sites.
+#[test]
+fn the_virial_does_not_depend_on_the_origin() {
+    for name in ["runs/md-shake", "runs/bd-friction"] {
+        let mut s = system(name);
+        let want = first_step(&s, 0.0).1.virial;
+        let scale = want.iter().flatten().fold(0.0_f32, |m, v| m.max(v.abs()));
+        // The centre of the solute goes to the corner of the box.
+        let corner = s.x[8];
+        s.x.iter_mut().for_each(|x| (0..3).for_each(|d| x[d] -= corner[d]));
+        let virial = first_step(&s, 0.0).1.virial;
+        for (a, b) in virial.iter().flatten().zip(want.iter().flatten()) {
+            assert!((a - b).abs() < 1e-3 * scale, "{name}: {a} {b}, {scale}");
+        }
     }
 }
 
@@ -98,6 +146,51 @@ fn a_search_must_come_first_and_arrays_must_fit() {
     c.set_list_radius(0.9).unwrap();
     assert_eq!(c.list_radius(), 0.9);
     assert!(c.calculate(later, 0.0, &s.b, &mut x, None, &mut e, &mut out).is_err());
+}
+
+/// Atoms can move between two searches, in and out of the box, and the box can change: forces,
+/// energies and virial are those after a new search, while the positions stay.
+#[test]
+fn pairs_are_not_missed_between_searches() {
+    for (name, drifts) in [("spc216-rf", true), ("spc216-pme", true), ("spc216-rf", false)] {
+        let mut s = system(name);
+        s.ir.rlist = if drifts { s.ir.rlist } else { s.ir.rcoulomb + 0.01 };
+        let mut c = ForceCalculator::new(&s.ir, &s.mtop).unwrap();
+        let (mut e, mut out) = (EnergyData::new(1, 0), StepForces::default());
+        c.calculate(ALL, 0.0, &s.b, &mut s.x.clone(), None, &mut e, &mut out).unwrap();
+        let mut g = Gen::new(0x9a15);
+        let mut moved = s;
+        for step in 1..=4 {
+            // All molecules drift, and the lattice shrinks a little with them. Or only the
+            // lattice shrinks.
+            let factor = if drifts { 1.0 - 1e-3 * step as f32 } else { 0.99 };
+            moved.b.iter_mut().flatten().for_each(|b| *b *= factor);
+            for molecule in moved.x.chunks_mut(if drifts { 3 } else { usize::MAX }) {
+                if !drifts {
+                    break;
+                }
+                let drift: RVec =
+                    [0, 1, 2].map(|d| (factor - 1.0) * molecule[0][d] + g.f32(0.26, 0.28));
+                molecule.iter_mut().for_each(|x| (0..3).for_each(|d| x[d] += drift[d]));
+            }
+            let before = moved.x.clone();
+            let later = ForceStep { search: false, ..ALL };
+            c.calculate(later, 0.0, &moved.b, &mut moved.x, None, &mut e, &mut out).unwrap();
+            assert_eq!(moved.x, before);
+            let energy: f64 =
+                e.term[..F::PotentialEnergy.index()].iter().map(|&t| f64::from(t)).sum();
+            let (want, fresh) = first_step(&moved, 0.0);
+            assert!((energy - want).abs() < 1e-4 * want.abs(), "{name}, {step}: {energy} {want}");
+            let largest = fresh.f.iter().flatten().fold(0.0_f32, |m, f| m.max(f.abs()));
+            for (a, b) in out.f.iter().flatten().zip(fresh.f.iter().flatten()) {
+                assert!((a - b).abs() < 1e-4 * largest, "{name}, {step}: {a} {b}");
+            }
+            let scale = fresh.virial.iter().flatten().fold(0.0_f32, |m, v| m.max(v.abs()));
+            for (a, b) in out.virial.iter().flatten().zip(fresh.virial.iter().flatten()) {
+                assert!((a - b).abs() < 1e-3 * scale, "{name}, {step}: {a} {b}");
+            }
+        }
+    }
 }
 
 #[test]

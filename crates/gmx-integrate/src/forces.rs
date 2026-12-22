@@ -42,6 +42,13 @@
 //! virial. Then the forces on virtual sites are spread, the virial is put together and the
 //! energies are summed.
 //!
+//! The pair list of upstream holds clusters of atoms, so it reaches further than `rlist`, and
+//! atoms that move further than the buffer between two searches are mostly still in it. The
+//! list here holds only the pairs within `rlist`. It is therefore renewed between searches as
+//! soon as two atoms may have come into the cut-off, which makes the short-range forces those
+//! of all pairs within the cut-off in every step. Positions and energies written to files keep
+//! their steps: the renewal does not move atoms into the box.
+//!
 //! Not ported, and refused by [`ForceCalculator::new`]: free-energy perturbation, multiple
 //! time steps, walls, pulling, AWH, enforced rotation, P3M, a finite permittivity at the
 //! surface (it needs whole molecules), boxes that are not periodic in all dimensions,
@@ -53,9 +60,9 @@ use gmx_bonded::pairs::PairTable;
 use gmx_bonded::posres::{RefCoordScaling, RestraintFrame};
 use gmx_bonded::{BondedTables, Flavor};
 use gmx_constraints::vsite::{VirtualSites, VsiteVirial};
-use gmx_core::pbc::{Pbc, PbcType, calc_shifts, put_atoms_in_box};
+use gmx_core::pbc::{Pbc, PbcType, calc_shifts, ivec_to_shift_index, put_atoms_in_box};
 use gmx_core::units::{BOLTZ, ENM2DEBYE, FIELDFAC};
-use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
+use gmx_core::{GmxError, GmxResult, IVec, Matrix3, RVec};
 use gmx_io::kvt::{KvtObject, KvtValue};
 use gmx_io::tpr::InputRec;
 use gmx_nbnxm::constants::{
@@ -130,6 +137,52 @@ enum LongRange {
     Ewald([usize; 3]),
 }
 
+/// A pair list, and what tells how long it holds.
+#[derive(Debug, Clone)]
+struct SearchedPairs {
+    list: PairList,
+    /// The positions and the box of the search.
+    x: Vec<RVec>,
+    b: Matrix3,
+    /// Box vectors between the positions and those of the search, if there are any.
+    shifts: Vec<IVec>,
+}
+
+impl SearchedPairs {
+    /// The positions of the short-range forces.
+    fn positions(&self, b: &Matrix3, x: &[RVec]) -> Option<Vec<RVec>> {
+        let vectors = calc_shifts(b);
+        (!self.shifts.is_empty()).then(|| {
+            x.iter()
+                .zip(&self.shifts)
+                .map(|(x, s)| {
+                    let v = &vectors[ivec_to_shift_index(*s) as usize];
+                    std::array::from_fn(|d| x[d] + v[d])
+                })
+                .collect()
+        })
+    }
+
+    /// Whether atoms or images may have come closer by more than `buffer`.
+    fn is_outdated(&self, b: &Matrix3, x: &[RVec], buffer: f32) -> bool {
+        let norm =
+            |a: &RVec, b: &RVec| (0..3).map(|d| (a[d] - b[d]) * (a[d] - b[d])).sum::<f32>().sqrt();
+        let mut furthest = [0.0_f32; 2];
+        for (x, old) in x.iter().zip(&self.x) {
+            let moved = norm(x, old);
+            if moved > furthest[0] {
+                furthest = [moved, furthest[0]];
+            } else if moved > furthest[1] {
+                furthest[1] = moved;
+            }
+        }
+        // Shifts have up to two vectors along x and one along y and z.
+        let images: f32 =
+            b.iter().zip(&self.b).zip([2.0, 1.0, 1.0]).map(|((b, old), n)| n * norm(b, old)).sum();
+        furthest[0] + furthest[1] + images > buffer
+    }
+}
+
 /// Everything about a system that its forces depend on, but for positions and box
 /// (`t_forcerec`).
 #[derive(Debug, Clone)]
@@ -164,7 +217,7 @@ pub struct ForceCalculator {
     field: Option<[FieldComponent; 3]>,
     /// Some forces have a virial of their own (`haveDirectVirialContributions`).
     separate_virial: bool,
-    pairs: Option<PairList>,
+    pairs: Option<SearchedPairs>,
     listed: ListedOutput,
 }
 
@@ -430,6 +483,44 @@ impl ForceCalculator {
         Ok(())
     }
 
+    /// Makes a new pair list when atoms may have come into the cut-off since the last search.
+    ///
+    /// Positions stay where they are: the list is made for a copy with all atoms in the box.
+    fn renew_pairs(&mut self, b: &Matrix3, x: &[RVec]) -> GmxResult<()> {
+        let cutoff = self.constants.coulomb.cutoff.max(self.constants.vdw.cutoff);
+        let buffer = self.rlist - cutoff;
+        let outdated = self.pairs.as_ref().is_some_and(|pairs| {
+            let moved = pairs.positions(b, x);
+            pairs.is_outdated(b, moved.as_deref().unwrap_or(x), buffer)
+        });
+        if !outdated {
+            return Ok(());
+        }
+        let mut inside = x.to_vec();
+        put_atoms_in_box(PbcType::Xyz, b, &mut inside, None)?;
+        // How often each box vector was added; the last component has only the last vector.
+        let shifts = x
+            .iter()
+            .zip(&inside)
+            .map(|(x, inside)| {
+                let mut shift = [0; 3];
+                let mut dx: RVec = std::array::from_fn(|d| inside[d] - x[d]);
+                for m in (0..3).rev() {
+                    let n = (dx[m] / b[m][m]).round();
+                    shift[m] = n as i32;
+                    (0..=m).for_each(|d| dx[d] -= n * b[m][d]);
+                }
+                shift
+            })
+            .collect::<Vec<IVec>>();
+        if shifts.iter().any(|s| s[0].abs() > 2 || s[1].abs() > 1 || s[2].abs() > 1) {
+            return Err(GmxError::SimulationInstability(
+                "an atom moved further than a box length since the last pair search".to_owned(),
+            ));
+        }
+        self.search_in_box(b, inside, shifts)
+    }
+
     /// Computes the forces at time `t`, and what `step` asks for (`do_force`).
     ///
     /// With a search the atoms are put into the box first, and in a box that deforms their
@@ -459,6 +550,8 @@ impl ForceCalculator {
         energies.reset();
         if step.search {
             self.search(b, x, v)?;
+        } else {
+            self.renew_pairs(b, x)?;
         }
         let x = &*x;
         out.virial = [[0.0; 3]; 3];
@@ -538,12 +631,18 @@ impl ForceCalculator {
     fn search(&mut self, b: &Matrix3, x: &mut [RVec], v: Option<&mut [RVec]>) -> GmxResult<()> {
         let deforms = self.deform != [[0.0; 3]; 3];
         put_atoms_in_box(PbcType::Xyz, b, x, v.filter(|_| deforms).map(|v| (&self.deform, v)))?;
+        self.search_in_box(b, x.to_vec(), Vec::new())
+    }
+
+    /// Makes the pair list for positions in the box.
+    fn search_in_box(&mut self, b: &Matrix3, x: Vec<RVec>, shifts: Vec<IVec>) -> GmxResult<()> {
         let atoms = SearchAtoms {
             has_lj: &self.has_lj,
             has_charge: &self.has_charge,
             exclusions: &self.top.excls,
         };
-        self.pairs = Some(atom_pair_list(x, PbcType::Xyz, b, self.rlist, &atoms)?);
+        let list = atom_pair_list(&x, PbcType::Xyz, b, self.rlist, &atoms)?;
+        self.pairs = Some(SearchedPairs { list, x, b: *b, shifts });
         Ok(())
     }
 
@@ -562,20 +661,26 @@ impl ForceCalculator {
         let pairs = self.pairs.as_ref().ok_or_else(|| {
             GmxError::InconsistentInput("the first step needs a pair search".to_owned())
         })?;
+        let shifted = pairs.positions(b, x);
         let mut out = KernelOutput::new(x.len(), self.num_energy_groups);
         let atoms = KernelAtoms {
-            x,
+            x: shifted.as_deref().unwrap_or(x),
             charge: &self.charge,
             atom_type: &self.atom_type,
             energy_group: &self.energy_group,
         };
         ReferenceKernel::new(&self.constants, &self.tables, &self.lj)?.run(
-            pairs,
+            &pairs.list,
             &atoms,
             &calc_shifts(b),
             step.energy || step.virial,
             &mut out,
         )?;
+        // The virial of the forces is taken at the positions without shifts.
+        for (f, s) in out.f.iter().zip(&pairs.shifts) {
+            let to = &mut out.fshift[ivec_to_shift_index(*s) as usize];
+            (0..3).for_each(|d| to[d] += f[d]);
+        }
         Ok(out)
     }
 

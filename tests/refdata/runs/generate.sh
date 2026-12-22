@@ -1,7 +1,7 @@
 #!/bin/sh
 # Regenerates the short runs in this directory with `gmx mdrun` of the pinned GROMACS
 # (`cargo xtask oracle build` first): run input, energies of all steps, and positions and
-# velocities at the start and the end.
+# velocities (of some runs also forces) at the start and the end.
 #
 # The step loop that is ported is the one of the legacy simulator, without domain
 # decomposition, which keeps the atoms in order. The interval and the radius of the pair
@@ -64,7 +64,7 @@ make md-shake         alanine_vsite_solvated "integrator=md;$SOLUTE;constraint-a
 make md-annealing     spc216 "integrator=md;tcoupl=v-rescale;annealing=single;annealing-npoints=2;annealing-time=0 0.04;annealing-temp=300 400"
 make md-cosine        spc216 "integrator=md;cos-acceleration=0.1;tcoupl=v-rescale"
 make md-deform        spc216 "integrator=md;deform=0 0 0 0.5 0 0;tcoupl=v-rescale;deform-init-flow=yes"
-make md-groups        spc-and-methanol "integrator=md;$PME;acc-grps=Methanol;accelerate=0.5 0 0.2;freezegrps=SOL;freezedim=N N Y;comm-mode=linear-acceleration-correction"
+make md-groups        spc-and-methanol "integrator=md;$PME;acc-grps=Methanol;accelerate=0.5 0 0.2;freezegrps=SOL;freezedim=N N Y;comm-mode=linear-acceleration-correction;energygrps=SOL Methanol"
 make md-angular       spc216 "integrator=md;comm-mode=angular;nstcomm=1"
 make sd               spc216 "integrator=sd;tau-t=1;pcoupl=parrinello-rahman;nstpcouple=10"
 make sd-flexible      spc216 "integrator=sd;tau-t=1;$FLEXIBLE;pcoupl=berendsen"
@@ -78,4 +78,50 @@ make vv-andersen      spc216 "integrator=md-vv;tcoupl=andersen-massive;tau-t=0.0
 make avek-nve         spc216 "integrator=md-vv-avek;nsttcouple=1;nstpcouple=1"
 make avek-nosehoover  spc216 "integrator=md-vv-avek;nsttcouple=1;nstpcouple=1;tcoupl=nose-hoover;nsttcouple=1;nh-chain-length=4"
 make avek-mttk        spc216 "integrator=md-vv-avek;nsttcouple=1;nstpcouple=1;$FLEXIBLE;tcoupl=nose-hoover;pcoupl=mttk;nsttcouple=1;nstpcouple=1;nh-chain-length=4"
+
+# Runs that start somewhere else than at step 0, or are continued.
+make md-init-step     spc216 "integrator=md;tcoupl=v-rescale;pcoupl=parrinello-rahman;nsttcouple=5;nstpcouple=5;nstcalcenergy=5;nstenergy=10;init-step=7;tinit=3;nsteps=21;nstxout=14;nstvout=14;nstfout=14"
+make md-continuation  spc216 "integrator=md;tcoupl=v-rescale;pcoupl=c-rescale;nsttcouple=5;nstpcouple=5;nstcalcenergy=5;nstenergy=5;continuation=yes;gen-vel=no;init-step=3;nsteps=17"
+make vv-init-step     spc216 "integrator=md-vv;tcoupl=nose-hoover;nsttcouple=5;nstcalcenergy=5;nstenergy=10;init-step=7;nstcomm=5;nsteps=21;nstxout=14;nstvout=14"
+make vv-continuation  spc216 "integrator=md-vv;tcoupl=v-rescale;nsttcouple=4;nstcalcenergy=6;nstenergy=6;nstlog=5;continuation=yes;gen-vel=no;nstcomm=7;pcoupl=berendsen;nstpcouple=3"
+make md-vsite-step    alanine_vsite_solvated "integrator=md;$SOLUTE;tcoupl=v-rescale;init-step=990;nsttcouple=5;nstfout=20"
+
+# Intervals that are no multiples of each other.
+make md-intervals     spc216 "integrator=md;tcoupl=v-rescale;pcoupl=c-rescale;nsttcouple=4;nstpcouple=6;nstcalcenergy=3;nstenergy=9;nstlog=7;nstcomm=5;nsteps=19;nstxout=19;nstvout=19"
+make md-intervals-pr  spc216 "integrator=md;tcoupl=nose-hoover;pcoupl=parrinello-rahman;nsttcouple=4;nstpcouple=8;nstcalcenergy=10;nstenergy=10;nstlog=0;nstcomm=7;nsteps=23;nstxout=23;nstvout=23;$PME"
+make md-no-energies   spc216 "integrator=md;nstcalcenergy=0;nstenergy=0;nstlog=0;pcoupl=parrinello-rahman;nstpcouple=5"
+make md-short         spc216 "integrator=md;tcoupl=v-rescale;nsttcouple=10;nstcalcenergy=10;nstenergy=10;nstlog=0;nsteps=7;nstxout=7;nstvout=7"
+make vv-mttk-intervals spc216 "integrator=md-vv;$FLEXIBLE;tcoupl=nose-hoover;pcoupl=mttk;nsttcouple=5;nstpcouple=5;nstcalcenergy=5;nstenergy=5;nstlog=0;nh-chain-length=4;DispCorr=EnerPres"
+
+make md-com-groups    alanine_vsite_solvated "integrator=md;$SOLUTE;tcoupl=nose-hoover;comm-grps=Protein Water;nstcomm=3"
+make md-angular-solute alanine_vsite_solvated "integrator=md;$SOLUTE;comm-mode=angular;nstcomm=1"
+
+# Molecules that are broken over the boundary in the input.
+mkdir broken
+cp "$DB/spc216.top" broken/broken.top
+printf 'integrator=md\nrlist=0.9\nrcoulomb=0.8\nrvdw=0.8\n' > broken.mdp
+"$GMX" -quiet grompp -f broken.mdp -c "$DB/spc216.gro" -p "$DB/spc216.top" -o broken.tpr \
+    -po broken.out.mdp -maxwarn 9 > broken.log 2>&1
+echo System | "$GMX" -quiet trjconv -f "$DB/spc216.gro" -s broken.tpr -pbc atom \
+    -trans 0.3 0.4 0.5 -o broken/broken.gro > broken.log 2>&1
+DB="$WORK/broken"
+make md-broken        broken "integrator=md;deform=0 0 0 0.5 0 0;tcoupl=v-rescale;deform-init-flow=yes"
+
+# A box tilted by nearly half its length, which passes that limit and is made compact again.
+mkdir tilted
+cp "$DB/broken.top" tilted/tilted.top
+awk 'NR == FNR { last = FNR; next }
+    FNR < 3 { print; next }
+    FNR == last { printf "%10.5f%10.5f%10.5f%10.5f%10.5f%10.5f%10.5f%10.5f%10.5f\n", $1, $2, $3, 0, 0, 0, 0, 0, 0.927; next }
+    { if (substr($0, 13, 3) == " OW") by = substr($0, 37, 8) / 1.86206 * 0.927
+      printf "%s%8.3f%s\n", substr($0, 1, 28), substr($0, 29, 8) + by, substr($0, 37, 8) }' \
+    "$ROOT/vendors/gromacs/src/testutils/simulationdatabase/spc216.gro" \
+    "$ROOT/vendors/gromacs/src/testutils/simulationdatabase/spc216.gro" > tilted/start.gro
+printf 'integrator=steep\nnsteps=300\nrlist=0.9\nrcoulomb=0.8\nrvdw=0.8\n' > tilted.mdp
+"$GMX" -quiet grompp -f tilted.mdp -c tilted/start.gro -p tilted/tilted.top -o tilted.tpr \
+    -po tilted.out.mdp -maxwarn 9 > tilted.log 2>&1
+"$GMX" -quiet mdrun -s tilted.tpr -deffnm tilted.run -c tilted/tilted.gro -ntmpi 1 -ntomp 1 \
+    > tilted.log 2>&1
+DB="$WORK/tilted"
+make md-tilted        tilted "integrator=md;deform=0 0 0 0 0 0.2;tcoupl=v-rescale;deform-init-flow=yes;nstlist=5;nsteps=25;nstxout=25;nstvout=25;nstfout=25"
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

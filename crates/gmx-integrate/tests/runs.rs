@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Short runs against those of `gmx mdrun` (`tests/refdata/runs`): energies of all steps,
-//! and positions and velocities at the end.
+//! and the box, positions, velocities and forces at the start and the end.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use gmx_core::{GmxError, GmxResult, RVec};
+use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_integrate::SimdUpdate;
-use gmx_integrate::dynamics::{Dynamics, DynamicsOptions, DynamicsOutput, Notice, TrajectoryFrame};
+use gmx_integrate::dynamics::{
+    Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice, TrajectoryFrame,
+};
 use gmx_io::edr::EdrFrame;
 use gmx_io::tpr::{InputRec, TprState};
 use gmx_io::{edr, tpr, trr};
@@ -17,12 +19,16 @@ struct Record {
     frames: Vec<EdrFrame>,
     x: Vec<Vec<RVec>>,
     v: Vec<Vec<RVec>>,
+    f: Vec<Vec<RVec>>,
+    boxes: Vec<Matrix3>,
     log: String,
     notices: Vec<(i64, Notice)>,
 }
 
 impl DynamicsOutput for Record {
     fn trajectory(&mut self, frame: &TrajectoryFrame<'_>) -> GmxResult<()> {
+        self.boxes.push(*frame.box_);
+        self.f.extend(frame.f.map(<[RVec]>::to_vec));
         self.x.extend(frame.x.map(<[RVec]>::to_vec));
         self.v.extend(frame.v.map(<[RVec]>::to_vec));
         Ok(())
@@ -81,25 +87,36 @@ fn compare(name: &str, energy: f64, position: f64, velocity: f64) -> Record {
     let volume = f64::from(b[0][0] * b[1][1] * b[2][2]);
     // From kJ/mol to bar.
     let to_pressure = 2.0 * 16.6054 / volume;
+    let bound = |unit: &str, value: f64| match unit {
+        "kJ/mol" => energy * largest,
+        "bar" => energy * largest * to_pressure,
+        "bar nm" => 2.0 * energy * largest * to_pressure * f64::from(state.box_[2][2]),
+        // Temperatures of small groups, for one.
+        _ => 5.0 * energy * value.abs() + 1e-7,
+    };
     for (i, term) in names.iter().enumerate() {
         for (a, b) in out.frames.iter().zip(&want.frames) {
             // Sums over one step are not in the file.
             let nsum = if a.nsum == 1 { 0 } else { a.nsum };
             assert_eq!((a.step, nsum, a.nsteps, a.t), (b.step, b.nsum, b.nsteps, b.t));
             let (ours, theirs) = (a.energies[i].e, b.energies[i].e);
-            let bound = match term.unit.as_str() {
-                "kJ/mol" => energy * largest,
-                "bar" => energy * largest * to_pressure,
-                "bar nm" => 2.0 * energy * largest * to_pressure * f64::from(state.box_[2][2]),
-                // Temperatures of small groups, for one.
-                _ => 5.0 * energy * theirs.abs() + 1e-7,
-            };
-            let step = a.step;
+            let limit = bound(&term.unit, theirs);
             assert!(
-                (ours - theirs).abs() <= bound,
-                "{name}, step {step}, {}: {ours} instead of {theirs}, bound {bound:.1e}",
+                (ours - theirs).abs() <= limit,
+                "{name}, step {}, {}: {ours} instead of {theirs}, bound {limit:.1e}",
+                a.step,
                 term.name
             );
+            if nsum > 0 {
+                let sums = (a.energies[i].esum, b.energies[i].esum);
+                let limit = f64::from(nsum) * bound(&term.unit, sums.1 / f64::from(nsum));
+                assert!(
+                    (sums.0 - sums.1).abs() <= limit,
+                    "{name}, step {}, sum of {}: {sums:?}, bound {limit:.1e}",
+                    a.step,
+                    term.name
+                );
+            }
         }
     }
     let theirs = trr::read_file(&path("trr")).unwrap();
@@ -109,6 +126,20 @@ fn compare(name: &str, energy: f64, position: f64, velocity: f64) -> Record {
         let v = rms(v, &frame.v.as_ref().unwrap().to_f32());
         println!("{name}, step {}: positions {x:.1e}, velocities {v:.1e}", frame.step);
         assert!(x < position && v < velocity, "{name}: {x} {v}");
+    }
+    let forces: Vec<_> = theirs.iter().filter_map(|f| f.f.as_ref()).collect();
+    assert_eq!(out.f.len(), forces.len(), "{name}");
+    for (ours, theirs) in out.f.iter().zip(forces) {
+        let theirs = theirs.to_f32();
+        let size = rms(&theirs, &vec![[0.0; 3]; theirs.len()]);
+        let f = rms(ours, &theirs) / size;
+        println!("{name}: forces {f:.1e}");
+        assert!(f < 20.0 * energy, "{name}: forces {f}");
+    }
+    for (ours, frame) in out.boxes.iter().zip(&theirs) {
+        for (a, b) in ours.iter().flatten().zip(frame.box_.unwrap().iter().flatten()) {
+            assert!((f64::from(*a) - b).abs() < position, "{name}: {ours:?} {:?}", frame.box_);
+        }
     }
     out
 }
@@ -130,19 +161,33 @@ runs! {
     avek_nve: "avek-nve",
     bd: "bd",
     bd_friction: "bd-friction",
+    md_angular_solute: "md-angular-solute",
     md_annealing: "md-annealing",
     md_berendsen: "md-berendsen",
+    md_broken: "md-broken",
+    md_com_groups: "md-com-groups",
+    md_continuation: "md-continuation",
     md_cosine: "md-cosine",
     md_deform: "md-deform",
+    md_init_step: "md-init-step",
+    md_intervals: "md-intervals",
+    md_intervals_pr: "md-intervals-pr",
+    md_no_energies: "md-no-energies",
     md_nosehoover: "md-nosehoover",
     md_nve: "md-nve",
     md_pr_each_step: "md-pr-each-step",
+    md_short: "md-short",
     md_solute: "md-solute",
+    md_tilted: "md-tilted",
     md_vrescale: "md-vrescale",
+    md_vsite_step: "md-vsite-step",
     sd: "sd",
     sd_flexible: "sd-flexible",
     vv_andersen: "vv-andersen",
+    vv_continuation: "vv-continuation",
+    vv_init_step: "vv-init-step",
     vv_mttk: "vv-mttk",
+    vv_mttk_intervals: "vv-mttk-intervals",
     vv_nosehoover: "vv-nosehoover",
     vv_nve: "vv-nve",
     vv_vrescale: "vv-vrescale",
@@ -167,6 +212,24 @@ fn md_angular() {
     assert!(matches!(out.notices[..], [(0, Notice::CenterOfMass(_))]), "{:?}", out.notices);
     assert!(out.log.contains("Initial temperature: "));
     assert!(out.log.contains("A V E R A G E S"));
+}
+
+/// The state at the start of the last step is that in the trajectory.
+#[test]
+fn the_last_state_is_given() {
+    struct Last(Vec<(i64, DynamicsState)>);
+    impl DynamicsOutput for Last {
+        fn last_state(&mut self, step: i64, _: f64, state: &DynamicsState) -> GmxResult<()> {
+            self.0.push((step, state.clone()));
+            Ok(())
+        }
+    }
+    let (ir, mtop, state) = load("md-short");
+    let (mut last, mut record) = (Last(Vec::new()), Record::default());
+    Dynamics::new(&ir, &mtop, &state, options(), &mut ()).unwrap().run(&mut last).unwrap();
+    Dynamics::new(&ir, &mtop, &state, options(), &mut ()).unwrap().run(&mut record).unwrap();
+    let [(7, state)] = &last.0[..] else { panic!("{:?}", last.0.len()) };
+    assert_eq!((&state.x, &state.v), (record.x.last().unwrap(), record.v.last().unwrap()));
 }
 
 /// The run ends where the input says, or earlier when it is told to.
@@ -201,9 +264,11 @@ fn what_is_missing_is_refused() {
         Dynamics::new(ir, mtop, state, options(), &mut ()).map(|_| ())
     };
     new(&ir, &mtop, &state).unwrap();
-    let changes: [fn(&mut InputRec); 4] = [
+    let changes: [fn(&mut InputRec); 5] = [
         // Steepest descent.
         |ir| ir.e_i = 1,
+        // Velocity Verlet with the Parrinello-Rahman barostat.
+        |ir| (ir.e_i, ir.epc) = (10, 2),
         |ir| ir.sim_temp = true,
         |ir| ir.e_swap_coords = 1,
         |ir| ir.imd = true,
@@ -220,13 +285,23 @@ fn what_is_missing_is_refused() {
         change(&mut ir);
         assert!(matches!(new(&ir, &mtop, &state), Err(GmxError::InvalidInput(_))));
     }
+    // Andersen coupling of single atoms does not know constraints, and only a barostat with
+    // chains needs an ensemble temperature.
+    let refused = |name: &str, change: fn(&mut InputRec)| {
+        let (mut ir, mtop, state) = load(name);
+        change(&mut ir);
+        new(&ir, &mtop, &state).is_err()
+    };
+    assert!(refused("vv-andersen", |ir| ir.etc = 4));
+    assert!(refused("vv-mttk", |ir| ir.ensemble_temperature_setting = 2));
+    assert!(!refused("vv-nosehoover", |ir| ir.ensemble_temperature_setting = 2));
     let short = TprState { x: Some(vec![[0.0; 3]; 3]), ..state.clone() };
     assert!(new(&ir, &mtop, &short).is_err());
     assert!(new(&ir, &mtop, &TprState { x: None, ..state }).is_err());
 }
 
-/// The energy of water with rigid molecules is conserved over 4 ps. The
-/// pair list has little buffer; `gmx mdrun` drifts by 7.07e-4 kJ/mol/ps per atom.
+/// The energy of water with rigid molecules is conserved over 4 ps. With the same list, which
+/// has little buffer, `gmx mdrun` misses some pairs and drifts by 7.07e-4 kJ/mol/ps per atom.
 #[test]
 #[ignore = "takes minutes without optimisation"]
 fn energy_is_conserved() {
@@ -238,5 +313,5 @@ fn energy_is_conserved() {
     let line = out.log.lines().find(|l| l.contains("energy drift")).unwrap();
     println!("{line}");
     let drift: f64 = line.split_whitespace().nth(3).unwrap().parse().unwrap();
-    assert!((drift - 7.07e-4).abs() < 1.5e-4, "{drift}");
+    assert!(drift.abs() < 5e-5, "{drift}");
 }

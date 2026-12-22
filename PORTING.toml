@@ -722,6 +722,15 @@ tests = ["crates/gmx-io/tests/text_output.rs", "crates/gmx-oracle/tests/differen
 note = "Reading, views, colours and boxes are not ported"
 
 [[item]]
+rust = "crates/gmx-topology/src/whole.rs"
+upstream = ["src/gromacs/pbcutil/mshift.cpp", "src/gromacs/pbcutil/pbc.cpp"]
+symbols = ["mk_graph_moltype", "mk_mshift", "shift_x", "do_pbc_mtop", "do_pbc_first_mtop"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-topology/src/whole.rs", "crates/gmx-oracle/tests/differential_whole.rs"]
+note = "Not ported: screw boundaries, bShakeOnly, rmpbc.cpp. Not benchmarked"
+
+[[item]]
 rust = "crates/gmx-integrate/src/dynamics.rs"
 upstream = ["src/gromacs/mdrun/md.cpp", "src/gromacs/mdlib/update_vv.cpp", "src/gromacs/mdlib/md_support.cpp", "src/gromacs/mdtypes/mdatoms.cpp", "src/gromacs/mdlib/trajectory_writing.cpp"]
 symbols = ["LegacySimulator::do_md", "integrateVVFirstStep", "integrateVVSecondStep", "compute_globals", "computeGlobalCommunicationPeriod", "MDAtoms::reinitialize", "do_md_trajectory_writing"]
