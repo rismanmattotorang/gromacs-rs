@@ -119,3 +119,4 @@ pub mod text;
 pub mod update;
 #[cfg(gmx_oracle)]
 pub mod vsite;
+pub mod whole;

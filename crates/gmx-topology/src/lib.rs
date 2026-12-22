@@ -7,6 +7,7 @@
 //! * [`localtop`] — all interactions with global atom indices, for one domain.
 //! * [`mtop`] — the molecular topology: force-field parameters, molecule types, molecule
 //!   blocks and atom groups.
+//! * [`whole`] — molecules that are broken over periodic boundaries made whole.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -15,6 +16,7 @@ pub mod idef;
 pub mod ifunc;
 pub mod localtop;
 pub mod mtop;
+pub mod whole;
 
 pub use atoms::{Atom, Atoms, ParticleType, ResInfo};
 pub use idef::{CmapGrid, IParams, InteractionList, InteractionLists};

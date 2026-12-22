@@ -62,8 +62,8 @@
 //! * [`Pbc::dx`] and [`Pbc::dx_f64`] have no one-dimensional case; upstream calls
 //!   `gmx_fatal` for a structure from [`Pbc::new_dd`] with one periodic dimension. Here
 //!   the plain difference is returned; use [`Pbc::dx_aiuc`] for such structures.
-//! * `do_pbc_mtop` and `do_pbc_first_mtop` need the molecule graph and are ported with
-//!   `gmx-topology`.
+//! * `do_pbc_mtop` and `do_pbc_first_mtop` need the molecule graph and are in
+//!   `gmx_topology::whole`.
 //!
 //! One upstream quirk is preserved deliberately: in the screw case of `pbc_dx` and
 //! `pbc_dx_d` the lower-bound loop on x adds the *y* box length (`fbox_diag[YY]`).
