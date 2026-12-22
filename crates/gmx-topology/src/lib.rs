@@ -16,6 +16,7 @@ pub mod idef;
 pub mod ifunc;
 pub mod localtop;
 pub mod mtop;
+pub mod rmpbc;
 pub mod whole;
 
 pub use atoms::{Atom, Atoms, ParticleType, ResInfo};

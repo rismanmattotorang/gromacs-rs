@@ -1,0 +1,26 @@
+# ADR 0007 — Vector code with `pulp`
+
+Status: accepted (Phase 2) · Date: 2026-12-22 · Rules: CLAUDE.md 2, 3 and 8
+
+| Crate | Version | Licence | Used by | Why |
+|---|---|---|---|---|
+| `pulp` | 0.22 (`std`, `x86-v3`) | MIT | `gmx-simd` | vector types and operations of any width, and the choice of instructions at run time |
+
+## Context
+- SPECS D6 names `pulp` with `core::arch`; `std::simd` needs a nightly compiler.
+- GROMACS fixes the instruction set when it is compiled (`GMX_SIMD`). One program for all
+  processors has to choose when it starts.
+- Functions with `#[target_feature]` are `unsafe` to call where the compiler cannot see
+  that the feature is there. `pulp` hides that check behind a safe interface.
+
+## Decision
+`gmx-simd` is the only crate that depends on `pulp`, and re-exports what kernels need. A
+kernel is written once for any width and runs at a `Level`: scalar, which is the reference, or
+that of the processor. Each kernel states how its levels compare; the first ones are bit for
+bit the same. The features for AVX-512 (`x86-v4`), wasm and macros stay off until something
+needs them.
+
+## Consequences
+- Kernels for which `pulp` has no operation use `core::arch` in `gmx-simd`, with a
+  `// SAFETY:` comment and human approval (CLAUDE.md rule 2). There are none yet.
+- Pair kernels need two layouts of clusters (4×M and 2×MM). That is Phase 4.

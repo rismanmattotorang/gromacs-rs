@@ -103,5 +103,5 @@ any dynamics exist.
   set of interacting pairs and the buffer, not the cluster layout. The cluster layout
   matters for Phase 4 (SIMD kernels) and is ported then.
 - The reference inputs still come from the pinned GROMACS. `grompp`, `editconf`,
-  `solvate`, `genion` and `pdb2gmx` are ported. The Phase 2 gate stays open for `rmpbc`, the
-  skeleton of `gmx-simd`, 24 hours of fuzzing and the test gaps of SPECS §18 item 13.
+  `solvate`, `genion` and `pdb2gmx` are ported. The Phase 2 gate stays open only for 24 hours of
+  fuzzing: `cargo xtask fuzz all 86400`. Short runs of all 13 targets found nothing.

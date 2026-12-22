@@ -11,6 +11,9 @@
 #include "gromacs/mdtypes/inputrec.h"
 #include "gromacs/mdtypes/state.h"
 #include "gromacs/pbcutil/pbc.h"
+#include "gromacs/pbcutil/rmpbc.h"
+#include "gromacs/topology/mtop_util.h"
+#include "gromacs/trajectory/trajectoryframe.h"
 #include "gromacs/topology/topology.h"
 
 extern "C" {
@@ -44,6 +47,64 @@ int gmxo_do_pbc_mtop(const char* tpr, int natoms, int pbcType, const float* box,
         do_pbc_first_mtop(nullptr, static_cast<PbcType>(pbcType), correct, correct ? d : b, b, &mtop, xx, vv);
         std::memcpy(x, xx.data(), natoms * sizeof(gmx::RVec));
         std::memcpy(v, vv.data(), natoms * sizeof(gmx::RVec));
+        return 0;
+    }
+    catch (const std::exception&)
+    {
+        return -1;
+    }
+    catch (...)
+    {
+        return -2;
+    }
+}
+
+/*! Whole molecules in frames with the first atoms of a run input file, with one gmx_rmpbc for
+ *  all. numAtoms: numFrames values; boxes: 9 values each; x: the positions of the frames one
+ *  after another, changed in place. way: 0 copy, 1 apply, 2 a trajectory frame. Negative on an
+ *  exception. gmx_fatal ends the program.
+ */
+int gmxo_rmpbc(const char* tpr, int numFrames, const int* numAtoms, int pbcType, const float* boxes, float* x, int way)
+{
+    try
+    {
+        t_inputrec ir;
+        t_state    state;
+        gmx_mtop_t mtop;
+        read_tpx_state(tpr, &ir, &state, &mtop);
+        gmx_localtop_t top(mtop.ffparams);
+        gmx_mtop_generate_local_top(mtop, &top, false);
+        gmx_rmpbc_t gpbc = gmx_rmpbc_init(top.idef, static_cast<PbcType>(pbcType), mtop.natoms);
+        for (int i = 0; i < numFrames; i++)
+        {
+            const int n = numAtoms[i];
+            matrix    b;
+            std::memcpy(b, boxes + 9 * i, sizeof(b));
+            std::vector<gmx::RVec> xx(n), xs(n);
+            std::memcpy(xx.data(), x, n * sizeof(gmx::RVec));
+            if (way == 0)
+            {
+                gmx_rmpbc_copy(gpbc, n, b, as_rvec_array(xx.data()), as_rvec_array(xs.data()));
+                xx = xs;
+            }
+            else if (way == 1)
+            {
+                gmx_rmpbc_apply(gpbc, n, b, as_rvec_array(xx.data()));
+            }
+            else
+            {
+                t_trxframe fr;
+                fr = t_trxframe{};
+                fr.bX = fr.bBox = true;
+                fr.natoms       = n;
+                fr.x            = as_rvec_array(xx.data());
+                std::memcpy(fr.box, b, sizeof(b));
+                gmx_rmpbc_trxfr(gpbc, &fr);
+            }
+            std::memcpy(x, xx.data(), n * sizeof(gmx::RVec));
+            x += 3 * n;
+        }
+        gmx_rmpbc_done(gpbc);
         return 0;
     }
     catch (const std::exception&)

@@ -118,6 +118,8 @@ pub mod oracle;
 pub mod pme;
 #[cfg(gmx_oracle)]
 pub mod prep;
+#[cfg(gmx_oracle)]
+pub mod random;
 pub mod text;
 #[cfg(gmx_oracle)]
 pub mod update;

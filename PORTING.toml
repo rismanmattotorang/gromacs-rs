@@ -457,6 +457,15 @@ tests = ["crates/gmx-core/src/fit.rs", "crates/gmx-oracle/tests/differential_nmr
 note = "three dimensions only"
 
 [[item]]
+rust = "crates/gmx-topology/src/rmpbc.rs"
+upstream = ["src/gromacs/pbcutil/rmpbc.cpp"]
+symbols = ["gmx_rmpbc_init", "gmx_rmpbc_copy", "gmx_rmpbc_apply", "gmx_rmpbc_trxfr"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-topology/tests/rmpbc.rs", "crates/gmx-oracle/tests/differential_whole.rs"]
+note = "rm_gropbc is in gmx-prep::edit. Not benchmarked"
+
+[[item]]
 rust = "crates/gmx-topology/src/localtop.rs"
 upstream = ["src/gromacs/topology/mtop_util.cpp", "src/gromacs/topology/topsort.cpp"]
 symbols = ["gmx_mtop_generate_local_top", "gen_local_top", "copyIListsFromMtop", "ilistcat", "set_posres_params", "set_fbposres_params", "globalExclusionLists", "addMimicExclusions", "sortFreeEnergyInteractionsAtEnd", "ip_pert", "gmx_sort_ilist_fe"]
@@ -779,7 +788,7 @@ symbols = ["mk_graph_moltype", "mk_mshift", "shift_x", "do_pbc_mtop", "do_pbc_fi
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-topology/src/whole.rs", "crates/gmx-oracle/tests/differential_whole.rs"]
-note = "Not ported: screw boundaries, bShakeOnly, rmpbc.cpp. Not benchmarked"
+note = "Not ported: screw boundaries, bShakeOnly. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-integrate/src/dynamics/checkpoint.rs"

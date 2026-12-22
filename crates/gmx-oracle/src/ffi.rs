@@ -145,6 +145,8 @@ unsafe extern "C" {
     ) -> c_int;
     pub(crate) fn gmxo_pbc_dx(
         pbc_type: c_int,
+        cells: *const c_int,
+        single_dir: c_int,
         box9: *const f32,
         x1: *const f32,
         x2: *const f32,
@@ -153,6 +155,8 @@ unsafe extern "C" {
     );
     pub(crate) fn gmxo_pbc_dx_d(
         pbc_type: c_int,
+        cells: *const c_int,
+        single_dir: c_int,
         box9: *const f32,
         x1: *const f64,
         x2: *const f64,

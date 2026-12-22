@@ -162,7 +162,7 @@ gromacs-rs/
 │  ├─ gmx-studio/     Tauri 2 shell (src-tauri) + React front end (ui/)
 │  └─ gmx-tui/        Ratatui terminal console
 ├─ packs/             healthcare/ · cosmetics/   (workflow templates, validation data)
-├─ tests/             refdata · regression · physval · bench · fuzz
+├─ tests/             refdata · regression · physval · bench
 ├─ xtask/             build / bench / validate orchestration
 ├─ vendors/           reference sources (not built by default)
 ├─ docs/              ADRs, parity.md, PORTING.toml schema
@@ -417,7 +417,7 @@ Each workflow lists required force fields; packs ship only parameters whose lice
 ## 12. Security and reliability
 
 - **Memory safety:** `#![forbid(unsafe_code)]` everywhere except `gmx-simd`, `gmx-accel`, `gmx-kernel`, `gmx-ffi`, `gmx-comm` (and test-only `gmx-oracle`). Every `unsafe` block has a `// SAFETY:` comment; Miri on CPU crates; sanitizers on FFI crates.
-- **Parsers:** `cargo-fuzz` targets for TPR, TRR, XTC, TNG, CPT, EDR, GRO, PDB, mmCIF, TOP/ITP, MDP; all length fields bounded; decompression limits.
+- **Parsers:** fuzz targets (`gmx-fuzz`, `cargo xtask fuzz`, ADR 0008) for TPR, TRR, XTC, TNG, CPT, EDR, GRO, PDB, mmCIF, TOP/ITP, MDP; all length fields bounded; decompression limits.
 - **Supply chain:** `Cargo.lock` committed; `cargo deny` (licences, advisories); `cargo vet`; SBOM (CycloneDX) per release; new dependencies need an ADR.
 - **Licence:** LGPL-2.1-or-later for ported code; upstream headers preserved; `PORTING.toml` maps each Rust item to `upstream_file:symbol@commit`.
 - **Agent isolation:** filesystem access through capability handles rooted at the job directory; model bundles and plug-ins load only by registered hash.
@@ -609,7 +609,7 @@ Control-plane and UI work starts in Phase 4 so that every later phase is observa
 9. Phase 1 has been measured on one host only (x86-64, macOS, Apple Clang 17). The Linux/GCC run is the CI `oracle` job; aarch64 has not been run. Cross-host comparison of `NormalDistribution` (libm) is unmeasured.
 10. Findings F-1 and F-2 (`docs/findings.md`) need confirmation by a GROMACS developer before an upstream report; owner decision whether to report.
 11. Human approval of the `unsafe` blocks in `gmx-oracle` (CLAUDE.md rule 2) and human review of the Phase 1 units; `PORTING.toml` stays at `verified` until then.
-12. One of eight mutations of `pbc.rs` survives: `d2new_c <= margin * d2new` against `<` in `set_pbc`'s shift-vector search. Neither random nor exact-tie lattice boxes reach the tie. Either construct an input or show that it cannot matter.
-13. Test gaps named by the independent review, to close at the start of Phase 2: `pbc_dx`/`pbc_dx_d` after `set_pbc_dd` (the shim only calls `set_pbc`; the reviewer's own 1.27 M comparisons matched); screw PBC with more than one DD cell in x; Threefry use patterns with reseeding, repeated restart and use after an error; distributions on engines other than a fresh 64-bit-counter engine; distribution parameter edge values; boxes at ±1 ulp of the skew limits and at extreme scales; order-sensitive tests for `gmx-core::sum`. `Pbc` has public fields: inconsistent hand-built values can index out of range.
+12. One of eight mutations of `pbc.rs` survives: `d2new_c <= margin * d2new` against `<` in `set_pbc`'s shift-vector search. Neither random nor exact-tie lattice boxes reach the tie. The boxes at ±1 ulp of the skew limits and at extreme scales (Phase 2) do not reach it either. The comparison is that of the source, checked by reading; no input is known that shows it.
+13. Test gaps named by the independent review of Phase 1: **closed** (Phase 2). `differential_pbc.rs` compares `pbc_dx`/`pbc_dx_d` with DD cells and boxes at the skew limits and extreme scales; `differential_random.rs` uses engines in any order of calls, and all distributions on all engines; `gmx-core::sum` has order-sensitive tests; the fields of `Pbc` are private.
 14. Findings F-10 to F-14 in `fileio/libxdrf.cpp` (`docs/findings.md`) were observed on the strict oracle build only. F-14 (out-of-bounds writes when reading a corrupted `.xtc`) should be confirmed on an unmodified release build and, if confirmed, reported to the GROMACS developers privately first; owner decision.
 15. The XTC benchmark compares in-memory Rust with C++ through `xdrstdio` on a temporary file (GROMACS exports no memory XDR stream). The ratio therefore includes stdio cost on the C++ side; a like-for-like figure needs the file-level writer of the next unit.

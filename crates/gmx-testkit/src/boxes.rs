@@ -152,3 +152,35 @@ pub fn random_lattice(g: &mut Gen) -> Matrix3 {
     b[2][1] = half(g, 0.5 * y);
     b
 }
+
+/// The next number of `v` away from zero (`up`) or towards it.
+fn next(v: f32, up: bool) -> f32 {
+    f32::from_bits(if up { v.to_bits() + 1 } else { v.to_bits() - 1 })
+}
+
+/// Boxes with off-diagonal elements at the limits of what GROMACS supports (half an edge, and
+/// that with its margin of 0.1 %) and one unit in the last place to both sides of them, and
+/// boxes with edges of 1e-12 to 1e12.
+pub fn limits(g: &mut Gen) -> Vec<Matrix3> {
+    let mut out = Vec::new();
+    for factor in [0.5, 1.001 * 0.5] {
+        for (i, j) in [(1, 0), (2, 0), (2, 1)] {
+            for sign in [1.0, -1.0] {
+                let start = random(g, 0.5);
+                let limit = factor * start[j][j];
+                for v in [next(limit, false), limit, next(limit, true)] {
+                    let mut b = start;
+                    b[i][j] = sign * v;
+                    out.push(b);
+                }
+            }
+        }
+    }
+    for exponent in [-12, -6, -3, 3, 6, 12] {
+        for skew in [0.0, 1.0] {
+            let scale = 10f32.powi(exponent);
+            out.push(random(g, skew).map(|row| row.map(|v| v * scale)));
+        }
+    }
+    out
+}

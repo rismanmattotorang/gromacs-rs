@@ -323,7 +323,7 @@ static void exportPbc(const t_pbc& pbc, GmxoPbc* out)
 
 /*! Fill a t_pbc. With cells == nullptr this is set_pbc; otherwise set_pbc_dd.
  *  Returns 0 if set_pbc_dd returned a null pointer (no PBC needed), else 1.
- *  Caller must not combine screw PBC with cells (gmx_incons exits). */
+ *  Caller must not combine screw PBC with one cell in x (gmx_incons exits). */
 static int fillPbc(t_pbc* pbc, int pbcType, const int* cells, int singleDir, const float* box9)
 {
     std::memset(static_cast<void*>(pbc), 0, sizeof(*pbc));
@@ -347,20 +347,20 @@ int gmxo_set_pbc(int pbcType, const int* cells, int singleDir, const float* box9
 
 /*! pbc_dx for n pairs. Caller must not pass a setup that selects a 1-D algorithm
  *  (gmx_fatal exits) or inputs for which the reduction loops do not terminate. */
-void gmxo_pbc_dx(int pbcType, const float* box9, const float* x1, const float* x2, std::size_t n, float* dx)
+void gmxo_pbc_dx(int pbcType, const int* cells, int singleDir, const float* box9, const float* x1, const float* x2, std::size_t n, float* dx)
 {
     t_pbc pbc;
-    fillPbc(&pbc, pbcType, nullptr, 0, box9);
+    fillPbc(&pbc, pbcType, cells, singleDir, box9);
     for (std::size_t i = 0; i < n; i++)
     {
         pbc_dx(&pbc, x1 + 3 * i, x2 + 3 * i, dx + 3 * i);
     }
 }
 
-void gmxo_pbc_dx_d(int pbcType, const float* box9, const double* x1, const double* x2, std::size_t n, double* dx)
+void gmxo_pbc_dx_d(int pbcType, const int* cells, int singleDir, const float* box9, const double* x1, const double* x2, std::size_t n, double* dx)
 {
     t_pbc pbc;
-    fillPbc(&pbc, pbcType, nullptr, 0, box9);
+    fillPbc(&pbc, pbcType, cells, singleDir, box9);
     for (std::size_t i = 0; i < n; i++)
     {
         pbc_dx_d(&pbc, x1 + 3 * i, x2 + 3 * i, dx + 3 * i);

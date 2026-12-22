@@ -76,7 +76,9 @@ impl Gen {
     /// `n` points spread around a box: most within a few box lengths, some far away and
     /// some exactly on multiples of half a box vector, where reductions change branch.
     pub fn points_around(&mut self, b: &Matrix3, n: usize) -> Vec<RVec> {
-        let l = b[0][0].abs().max(b[1][1].abs()).max(b[2][2].abs()).max(1.0);
+        let l = b[0][0].abs().max(b[1][1].abs()).max(b[2][2].abs());
+        // Around the origin if there is no box.
+        let l = if l > 0.0 && l.is_finite() { l } else { 1.0 };
         (0..n)
             .map(|_| match self.below(10) {
                 0 => self.point(-40.0 * l, 40.0 * l),

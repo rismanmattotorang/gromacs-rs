@@ -280,7 +280,7 @@ fn cells_ptr(cells: Option<&IVec>) -> *const c_int {
 ///
 /// # Errors
 /// [`GmxError::Api`] for a non-finite box, `PbcType::Unset` with cells, or screw PBC
-/// with cells (GROMACS aborts).
+/// with one cell in x (GROMACS aborts).
 pub fn set_pbc(
     pbc_type: PbcType,
     cells: Option<IVec>,
@@ -291,7 +291,9 @@ pub fn set_pbc(
     if !all_finite(b) {
         return Err(api("box must be finite"));
     }
-    if cells.is_some() && matches!(pbc_type, PbcType::Screw | PbcType::Unset) {
+    // With more than one cell in x the screw is left to the communication of coordinates.
+    let screw = pbc_type == PbcType::Screw && cells.is_some_and(|c| c[0] <= 1);
+    if screw || cells.is_some() && pbc_type == PbcType::Unset {
         return Err(api("screw or unset PBC cannot be combined with domain decomposition cells"));
     }
     let mut raw = ffi::GmxoPbc {
@@ -345,15 +347,21 @@ pub fn set_pbc(
 
 /// Check that `pbc_dx`-family loops terminate in GROMACS for this setup: finite inputs
 /// and a positive box diagonal in every dimension the selected algorithm reduces.
-fn dx_guard(pbc_type: PbcType, b: &Matrix3, finite_points: bool, allow_1d: bool) -> GmxResult<()> {
+fn dx_guard(
+    pbc_type: PbcType,
+    cells: Option<IVec>,
+    single_dir: bool,
+    b: &Matrix3,
+    finite_points: bool,
+) -> GmxResult<()> {
     if !finite_points {
         return Err(api("coordinates must be finite and within reach of the box"));
     }
-    let Some(pbc) = set_pbc(pbc_type, None, false, b)? else {
-        return Ok(());
+    let Some(pbc) = set_pbc(pbc_type, cells, single_dir, b)? else {
+        return Err(api("no periodic boundary conditions are needed"));
     };
     // epbcdx values: 5 and 6 are the one-dimensional algorithms, 9 and 10 do nothing.
-    if !allow_1d && (pbc.dx_kind == 5 || pbc.dx_kind == 6) {
+    if pbc.dx_kind == 5 || pbc.dx_kind == 6 {
         return Err(api("pbc_dx has no one-dimensional case (gmx_fatal)"));
     }
     // With two periodic dimensions `dim` is the non-periodic one and is not reduced.
@@ -377,15 +385,33 @@ fn same_len<A, B>(a: &[A], b: &[B]) -> GmxResult<()> {
 /// # Errors
 /// [`GmxError::Api`] for inputs on which GROMACS aborts or does not terminate.
 pub fn pbc_dx(pbc_type: PbcType, b: &Matrix3, x1: &[RVec], x2: &[RVec]) -> GmxResult<Vec<RVec>> {
+    pbc_dx_dd(pbc_type, None, false, b, x1, x2)
+}
+
+/// `pbc_dx` for each pair after `set_pbc` (`cells == None`) or `set_pbc_dd`.
+///
+/// # Errors
+/// As for [`pbc_dx`], and where `set_pbc_dd` reports that no PBC is needed.
+pub fn pbc_dx_dd(
+    pbc_type: PbcType,
+    cells: Option<IVec>,
+    single_dir: bool,
+    b: &Matrix3,
+    x1: &[RVec],
+    x2: &[RVec],
+) -> GmxResult<Vec<RVec>> {
     let _serial = serial();
     same_len(x1, x2)?;
     let finite = x1.iter().chain(x2).flatten().all(|v| in_reach(b, f64::from(*v)));
-    dx_guard(pbc_type, b, finite, false)?;
+    dx_guard(pbc_type, cells, single_dir, b, finite)?;
     let mut dx = vec![[0.0f32; 3]; x1.len()];
-    // SAFETY: all three slices hold `x1.len()` vectors of three floats; `b` holds nine.
+    // SAFETY: all three slices hold `x1.len()` vectors of three floats; `b` holds nine;
+    // `cells` is null or points to three ints.
     unsafe {
         ffi::gmxo_pbc_dx(
             pbc_type as c_int,
+            cells_ptr(cells.as_ref()),
+            c_int::from(single_dir),
             box_ptr(b),
             x1.as_ptr().cast(),
             x2.as_ptr().cast(),
@@ -401,15 +427,33 @@ pub fn pbc_dx(pbc_type: PbcType, b: &Matrix3, x1: &[RVec], x2: &[RVec]) -> GmxRe
 /// # Errors
 /// [`GmxError::Api`] for inputs on which GROMACS aborts or does not terminate.
 pub fn pbc_dx_d(pbc_type: PbcType, b: &Matrix3, x1: &[DVec], x2: &[DVec]) -> GmxResult<Vec<DVec>> {
+    pbc_dx_d_dd(pbc_type, None, false, b, x1, x2)
+}
+
+/// `pbc_dx_d` for each pair after `set_pbc` (`cells == None`) or `set_pbc_dd`.
+///
+/// # Errors
+/// As for [`pbc_dx_dd`].
+pub fn pbc_dx_d_dd(
+    pbc_type: PbcType,
+    cells: Option<IVec>,
+    single_dir: bool,
+    b: &Matrix3,
+    x1: &[DVec],
+    x2: &[DVec],
+) -> GmxResult<Vec<DVec>> {
     let _serial = serial();
     same_len(x1, x2)?;
     let finite = x1.iter().chain(x2).flatten().all(|v| in_reach(b, *v));
-    dx_guard(pbc_type, b, finite, false)?;
+    dx_guard(pbc_type, cells, single_dir, b, finite)?;
     let mut dx = vec![[0.0f64; 3]; x1.len()];
-    // SAFETY: all three slices hold `x1.len()` vectors of three doubles; `b` holds nine floats.
+    // SAFETY: all three slices hold `x1.len()` vectors of three doubles; `b` holds nine floats;
+    // `cells` is null or points to three ints.
     unsafe {
         ffi::gmxo_pbc_dx_d(
             pbc_type as c_int,
+            cells_ptr(cells.as_ref()),
+            c_int::from(single_dir),
             box_ptr(b),
             x1.as_ptr().cast(),
             x2.as_ptr().cast(),
@@ -647,7 +691,7 @@ pub fn put_atoms_in_compact_unitcell(
 ) -> GmxResult<()> {
     let _serial = serial();
     let finite = x.iter().flatten().all(|v| in_reach(b, f64::from(*v)));
-    dx_guard(pbc_type, b, finite, false)?;
+    dx_guard(pbc_type, None, false, b, finite)?;
     if set_pbc(pbc_type, None, false, b)?.is_some_and(|p| p.dx_kind == 10) {
         return Err(api("unsupported box"));
     }

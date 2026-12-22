@@ -347,40 +347,83 @@ pub fn correct_box(b: &mut Matrix3) -> GmxResult<bool> {
     Ok(zy != 0 || zx != 0 || yx != 0)
 }
 
-/// Precomputed data for minimum-image distance vectors (`t_pbc`).
+/// Precomputed data for minimum-image distance vectors (`t_pbc`). The fields can only be read,
+/// because distances rely on them fitting together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pbc {
     /// The PBC type the structure was set up for.
-    pub pbc_type: PbcType,
+    pub(crate) pbc_type: PbcType,
     /// Number of periodic dimensions of `pbc_type` (`ndim_ePBC`).
-    pub ndim_epbc: i32,
+    pub(crate) ndim_epbc: i32,
     /// The algorithm selected for distance vectors (`pbcTypeDX`).
-    pub dx_kind: PbcDx,
+    pub(crate) dx_kind: PbcDx,
     /// With two periodic dimensions the non-periodic one, with one the periodic one;
     /// -1 otherwise.
-    pub dim: i32,
+    pub(crate) dim: i32,
     /// The box.
-    pub box_: Matrix3,
+    pub(crate) box_: Matrix3,
     /// Box diagonal.
-    pub fbox_diag: RVec,
+    pub(crate) fbox_diag: RVec,
     /// Half the box diagonal.
-    pub hbox_diag: RVec,
+    pub(crate) hbox_diag: RVec,
     /// Minus half the box diagonal.
-    pub mhbox_diag: RVec,
+    pub(crate) mhbox_diag: RVec,
     /// Square of the largest distance for which the first reduction is sufficient.
-    pub max_cutoff2: f32,
+    pub(crate) max_cutoff2: f32,
     /// Number of triclinic correction vectors in use.
-    pub ntric_vec: usize,
+    pub(crate) ntric_vec: usize,
     /// Box shifts of the correction vectors.
-    pub tric_shift: [IVec; MAX_NTRICVEC],
+    pub(crate) tric_shift: [IVec; MAX_NTRICVEC],
     /// The correction vectors.
-    pub tric_vec: [RVec; MAX_NTRICVEC],
+    pub(crate) tric_vec: [RVec; MAX_NTRICVEC],
     /// Problem reported by [`check_box`], if any; `dx_kind` is then
     /// [`PbcDx::Unsupported`] (upstream prints it as a warning).
-    pub box_problem: Option<&'static str>,
+    pub(crate) box_problem: Option<&'static str>,
     /// True if more than [`MAX_NTRICVEC`] correction vectors were found and the excess
     /// was ignored (upstream prints a warning).
-    pub tric_vec_overflow: bool,
+    pub(crate) tric_vec_overflow: bool,
+}
+
+macro_rules! getters {
+    ($($(#[$doc:meta])* $name:ident: $type:ty;)*) => {
+        impl Pbc {
+            $($(#[$doc])* #[must_use] pub const fn $name(&self) -> $type { self.$name })*
+        }
+    };
+}
+
+getters! {
+    /// The PBC type the structure was set up for.
+    pbc_type: PbcType;
+    /// Number of periodic dimensions of `pbc_type` (`ndim_ePBC`).
+    ndim_epbc: i32;
+    /// The algorithm selected for distance vectors (`pbcTypeDX`).
+    dx_kind: PbcDx;
+    /// With two periodic dimensions the non-periodic one, with one the periodic one;
+    /// -1 otherwise.
+    dim: i32;
+    /// The box.
+    box_: Matrix3;
+    /// Box diagonal.
+    fbox_diag: RVec;
+    /// Half the box diagonal.
+    hbox_diag: RVec;
+    /// Minus half the box diagonal.
+    mhbox_diag: RVec;
+    /// Square of the largest distance for which the first reduction is sufficient.
+    max_cutoff2: f32;
+    /// Number of triclinic correction vectors in use.
+    ntric_vec: usize;
+    /// Box shifts of the correction vectors.
+    tric_shift: [IVec; MAX_NTRICVEC];
+    /// The correction vectors.
+    tric_vec: [RVec; MAX_NTRICVEC];
+    /// Problem reported by [`check_box`], if any; `dx_kind` is then
+    /// [`PbcDx::Unsupported`] (upstream prints it as a warning).
+    box_problem: Option<&'static str>;
+    /// True if more than [`MAX_NTRICVEC`] correction vectors were found and the excess
+    /// was ignored (upstream prints a warning).
+    tric_vec_overflow: bool;
 }
 
 impl Pbc {

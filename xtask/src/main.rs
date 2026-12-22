@@ -12,11 +12,13 @@
 //! cargo xtask validate F0 [--no-oracle]          the Phase 0/1 foundation gate
 //! cargo xtask validate <C1..C8|M1..M4|A1..A4>    scheduled pipelines (SPECS §14)
 //! cargo xtask bench F0                           Rust vs oracle, substrate kernels
+//! cargo xtask fuzz <TARGET|all> <SECONDS>        libFuzzer on the file readers (ADR 0008)
 //! ```
 
 #![forbid(unsafe_code)]
 
 mod check;
+mod fuzz;
 mod oracle;
 mod util;
 mod vendors;
@@ -26,7 +28,7 @@ use std::process::ExitCode;
 use util::{Ctx, Res, run};
 
 const USAGE: &str = "usage: cargo xtask <vendors fetch|vendors status|oracle build|oracle status|\
-check layers|check porting|check all|validate <pipeline>|bench <set>> [options]";
+check layers|check porting|check all|validate <pipeline>|bench <set>|fuzz <target> <seconds>> [options]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,6 +54,7 @@ fn dispatch(args: &[&str]) -> Res {
         ["check", "all"] => check::layers(&ctx).and_then(|()| check::porting(&ctx)),
         ["validate", pipeline, rest @ ..] => validate(&ctx, pipeline, rest),
         ["bench", set] => bench(&ctx, set),
+        ["fuzz", target, seconds] => fuzz::fuzz(&ctx, target, seconds),
         _ => Err(USAGE.to_owned()),
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Wrapper over `do_pbc_first_mtop` of the pinned GROMACS (`shim/gmxo_whole.cpp`).
+//! Wrapper over `do_pbc_first_mtop` and `gmx_rmpbc` of the pinned GROMACS (`shim/gmxo_whole.cpp`).
 
 use core::ffi::{c_char, c_int};
 use std::path::Path;
@@ -19,6 +19,15 @@ unsafe extern "C" {
         deform: *const f32,
         x: *mut f32,
         v: *mut f32,
+    ) -> c_int;
+    fn gmxo_rmpbc(
+        tpr: *const c_char,
+        num_frames: c_int,
+        num_atoms: *const c_int,
+        pbc_type: c_int,
+        boxes: *const f32,
+        x: *mut f32,
+        way: c_int,
     ) -> c_int;
 }
 
@@ -55,4 +64,48 @@ pub fn do_pbc_first_mtop(
         )
     };
     if result == 0 { Ok(()) } else { Err(api("GROMACS failed to make molecules whole")) }
+}
+
+/// Makes the molecules in frames with the first atoms of a run input file whole, with one
+/// `gmx_rmpbc` for all of them. `way` is 0 for `gmx_rmpbc_copy`, 1 for `gmx_rmpbc_apply` and
+/// 2 for `gmx_rmpbc_trxfr`.
+///
+/// # Safety
+/// GROMACS ends the program for frames with more atoms than the file, or with a part of the
+/// atoms of an interaction, and for the reasons given at [`do_pbc_first_mtop`]. The caller
+/// makes sure that no interaction has only its atoms in the middle out of the frame.
+///
+/// # Errors
+/// [`gmx_core::GmxError::Api`] if GROMACS throws.
+pub unsafe fn rmpbc(
+    tpr: &Path,
+    pbc_type: PbcType,
+    frames: &mut [(Matrix3, Vec<RVec>)],
+    way: c_int,
+) -> GmxResult<()> {
+    let tpr = c_path(tpr)?;
+    let num_atoms: Vec<c_int> = frames.iter().map(|(_, x)| x.len() as c_int).collect();
+    let boxes: Vec<Matrix3> = frames.iter().map(|(b, _)| *b).collect();
+    let mut x: Vec<RVec> = frames.iter().flat_map(|(_, x)| x).copied().collect();
+    let _guard = serial();
+    // SAFETY: the path is NUL-terminated, there are nine numbers for each box and three for
+    // each atom of all frames; the caller vouches for the frames.
+    let result = unsafe {
+        gmxo_rmpbc(
+            tpr.as_ptr(),
+            frames.len() as c_int,
+            num_atoms.as_ptr(),
+            pbc_type as c_int,
+            boxes.as_ptr().cast(),
+            x.as_mut_ptr().cast(),
+            way,
+        )
+    };
+    let mut rest = &x[..];
+    for (_, to) in frames {
+        let (now, later) = rest.split_at(to.len());
+        to.copy_from_slice(now);
+        rest = later;
+    }
+    if result == 0 { Ok(()) } else { Err(api("GROMACS failed to make frames whole")) }
 }

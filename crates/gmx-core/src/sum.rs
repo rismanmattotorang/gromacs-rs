@@ -149,4 +149,35 @@ mod tests {
         let w: Vec<f32> = (1..=100_000u32).map(|i| i as f32).collect();
         assert_eq!(reproducible_sum_f32(&w), 5_000_050_000.0);
     }
+
+    /// Numbers of very different size, whose sum mostly is another in any other order: in
+    /// plain order, with another tree, with other chunks and backwards.
+    #[test]
+    fn the_order_is_the_documented_one() {
+        let plain = |v: &[f64]| v.iter().fold(0.0, |sum, v| sum + v);
+        let mut differences = [0; 4];
+        for seed in 0..20 {
+            let v: Vec<f64> = data(5 * CHUNK + 17, seed)
+                .iter()
+                .enumerate()
+                .map(|(i, v)| v * 10f64.powi(i32::try_from(i % 31).unwrap() - 15))
+                .collect();
+            let p: Vec<f64> = v.chunks(CHUNK).map(plain).collect();
+            let want = ((p[0] + p[1]) + (p[2] + p[3])) + (p[4] + p[5]);
+            assert_eq!(reproducible_sum(&v).to_bits(), want.to_bits());
+            let halves: Vec<f64> = v.chunks(CHUNK / 2).map(plain).collect();
+            let reversed: Vec<f64> = v.iter().rev().copied().collect();
+            let others = [plain(&v), plain(&p), tree_reduce(&halves), reproducible_sum(&reversed)];
+            for (n, other) in differences.iter_mut().zip(others) {
+                *n += i32::from(other.to_bits() != want.to_bits());
+            }
+            let single: Vec<f32> = v.iter().map(|&v| v as f32).collect();
+            let double: Vec<f64> = single.iter().map(|&v| f64::from(v)).collect();
+            assert_eq!(
+                reproducible_sum_f32(&single).to_bits(),
+                reproducible_sum(&double).to_bits()
+            );
+        }
+        assert!(differences.iter().all(|&n| n >= 5), "{differences:?}");
+    }
 }

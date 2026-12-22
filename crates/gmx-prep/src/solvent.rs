@@ -227,7 +227,7 @@ impl Solvent {
         let near = Neighborhood::new(2.0 * largest, pbc, &self.system.x)?;
         let mut marks = vec![false; self.system.atoms.len()];
         let system = &self.system;
-        let periodic = usize::try_from(pbc.ndim_epbc).unwrap_or(0);
+        let periodic = usize::try_from(pbc.ndim_epbc()).unwrap_or(0);
         near.search(&system.x, |i2, pair| {
             let i1 = pair.reference;
             if marks[i2] {

@@ -1,0 +1,15 @@
+integrator=sd
+ld-seed = 7
+pbc = xy
+pull = no
+tcoupl = no
+expanded = no
+simulated-tempering = no
+disre = simple
+orire = yes
+orire-fitgrp = backbone
+swapcoords = no
+define = -DPOSRES -DX=3
+include = -I.
+bad line
+rlist

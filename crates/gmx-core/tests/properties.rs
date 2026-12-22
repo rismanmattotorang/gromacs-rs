@@ -73,7 +73,7 @@ fn dx_differs_from_the_plain_difference_by_a_lattice_vector() {
     let mut g = Gen::new(0xa11c_0001);
     for b in supported_boxes(0xa11c_0002, 120) {
         let p = Pbc::new(PbcType::Xyz, &b).unwrap();
-        assert_eq!(p.box_problem, None, "{b:?}");
+        assert_eq!(p.box_problem(), None, "{b:?}");
         let l = f64::from(b[0][0].max(b[1][1]).max(b[2][2]));
         for _ in 0..200 {
             let (x1, x2) = (g.point(-12.0, 12.0), g.point(-12.0, 12.0));
@@ -98,7 +98,7 @@ fn rectangular_dx_lies_in_the_half_open_box() {
     for _ in 0..200 {
         let b = boxes::random(&mut g, 0.0);
         let p = Pbc::new(PbcType::Xyz, &b).unwrap();
-        assert_eq!(p.dx_kind, PbcDx::Rectangular);
+        assert_eq!(p.dx_kind(), PbcDx::Rectangular);
         for _ in 0..200 {
             let dx = p.dx(g.point(-50.0, 50.0), g.point(-50.0, 50.0));
             for d in 0..3 {
@@ -133,7 +133,7 @@ fn dx_is_the_minimum_image_below_the_cutoff_for_standard_cells() {
             let (x1, x2) = (g.point(-6.0, 6.0), g.point(-6.0, 6.0));
             let dx = p.dx(x1, x2);
             let n2 = f64::from(norm2(dx));
-            if n2 <= f64::from(p.max_cutoff2) {
+            if n2 <= f64::from(p.max_cutoff2()) {
                 let best = brute_force_min_norm2(&b, dx);
                 assert!(
                     n2 <= best * (1.0 + 1e-5) + 1e-9,
@@ -161,14 +161,14 @@ fn upstream_minimum_image_gap_is_preserved() {
     // b + c = (-0.2, 2.1, 3.0) is shorter than every box vector.
     let l: RVec = add(b[1], b[2]);
     assert!(norm2(l) < norm2(b[0]).min(norm2(b[1])).min(norm2(b[2])));
-    assert!(f64::from(p.max_cutoff2) > 0.25 * f64::from(norm2(l)));
+    assert!(f64::from(p.max_cutoff2()) > 0.25 * f64::from(norm2(l)));
 
     let d: RVec = [0.1, -1.4, -1.45];
     let dx = p.dx(d, [0.0; 3]);
     assert_eq!(dx, d, "inside the brick and below max_cutoff2: returned unchanged");
     let image = add(d, l);
     // |dx| = 2.018 nm, |image| = 1.704 nm, sqrt(max_cutoff2) = 2.089 nm.
-    assert!(norm2(dx) <= p.max_cutoff2);
+    assert!(norm2(dx) <= p.max_cutoff2());
     assert!(norm2(image) < 0.72 * norm2(dx));
     // The image is the unique minimum image: shorter than half the shortest lattice vector.
     assert!(norm2(image) < 0.25 * norm2(l));
@@ -182,7 +182,7 @@ fn dx_is_invariant_under_periodic_images_and_translation() {
     let mut g = Gen::new(0xa11c_0006);
     for b in supported_boxes(0xa11c_0007, 80) {
         let p = Pbc::new(PbcType::Xyz, &b).unwrap();
-        let cutoff2 = f64::from(p.max_cutoff2);
+        let cutoff2 = f64::from(p.max_cutoff2());
         for _ in 0..200 {
             let (x1, x2) = (g.point(-5.0, 5.0), g.point(-5.0, 5.0));
             let dx = p.dx(x1, x2);
@@ -219,7 +219,7 @@ fn dx_aiuc_shift_index_reconstructs_dx() {
             let (x1, x2) = (pair[0], pair[1]);
             let (dx, is) = p.dx_aiuc(x1, x2);
             total += 1;
-            if p.dx_kind == PbcDx::Rectangular {
+            if p.dx_kind() == PbcDx::Rectangular {
                 // One image per dimension suffices inside the cell: always in range,
                 // and identical to the general routine.
                 assert!((0..pbc::NUM_SHIFT_VECTORS as i32).contains(&is));
@@ -439,7 +439,7 @@ fn non_terminating_upstream_inputs_return() {
 
     // A negative z diagonal passes check_box; upstream then loops forever in z.
     let neg = Pbc::new(PbcType::Xyz, &boxes::rectangular(3.0, 3.0, -3.0)).unwrap();
-    assert_eq!(neg.box_problem, None);
+    assert_eq!(neg.box_problem(), None);
     assert_eq!(neg.dx([10.0, 10.0, 10.0], [0.0; 3]), [1.0, 1.0, 10.0]);
 
     // Large finite coordinates: adding the box no longer changes the value.
@@ -483,14 +483,14 @@ fn non_terminating_upstream_inputs_return() {
 fn unsupported_boxes_are_reported_not_printed() {
     for nb in boxes::unusual() {
         let p = Pbc::new(PbcType::Xyz, &nb.matrix).unwrap();
-        assert_eq!(p.box_problem.is_some(), p.dx_kind == PbcDx::Unsupported, "{}", nb.name);
+        assert_eq!(p.box_problem().is_some(), p.dx_kind() == PbcDx::Unsupported, "{}", nb.name);
         assert_eq!(
-            p.box_problem.is_some(),
+            p.box_problem().is_some(),
             pbc::check_box(PbcType::Xyz, &nb.matrix).is_some(),
             "{}",
             nb.name
         );
-        if p.dx_kind == PbcDx::Unsupported {
+        if p.dx_kind() == PbcDx::Unsupported {
             // Distances degrade to plain differences.
             assert_eq!(p.dx([5.0, 6.0, 7.0], [1.0, 1.0, 1.0]), [4.0, 5.0, 6.0], "{}", nb.name);
         }

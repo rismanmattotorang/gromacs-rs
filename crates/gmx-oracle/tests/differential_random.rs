@@ -7,7 +7,9 @@ use gmx_core::random::{
     GammaDistribution, NormalDistribution, RandomDomain, TabulatedNormalDistribution, ThreeFry2x64,
     ThreeFry2x64General, UniformIntDistribution, UniformRealDistribution, generate_canonical,
 };
+use gmx_core::random::{RandomEngine, ThreeFry2x64Fast};
 use gmx_oracle::oracle;
+use gmx_oracle::random::{Distribution, Engine, Op, draw, operate};
 use gmx_testkit::Gen;
 use gmx_testkit::cmp::assert_bits_eq;
 
@@ -257,5 +259,188 @@ fn gamma_and_tabulated_normal_are_bit_identical() {
         let ours: Vec<f32> = (0..40_001).map(|_| d.sample(&mut rng).unwrap()).collect();
         let theirs = oracle::tabulated_normal_f32(key, mean, stddev, 40_001).unwrap();
         assert_bits_eq(&ours, &theirs, &(key, mean, stddev));
+    }
+}
+
+fn use_engine<const R: u32, const B: u32>(ops: &[Op]) -> Vec<Option<u64>> {
+    let mut rng = ThreeFry2x64General::<R, B>::from_key(0, 0);
+    let done = |r: gmx_core::GmxResult<()>| r.ok().map(|()| 0);
+    let mut one = |op: &Op| match *op {
+        Op::Next => rng.next_u64().ok(),
+        Op::Restart(a, b) => done(rng.restart(a, b)),
+        Op::Discard(n) => done(rng.discard(n)),
+        Op::Seed(a, b) => {
+            rng.seed_key(a, b);
+            Some(0)
+        }
+    };
+    ops.iter().map(&mut one).collect()
+}
+
+/// Engines that are seeded and restarted again and again, and used after they had no more
+/// numbers.
+#[test]
+fn engines_can_be_used_in_any_way() {
+    let mut g = Gen::new(0x7f2f_0008);
+    let mut num_failed = 0;
+    for case in 0..2000 {
+        let engine = [Engine::Bits2, Engine::Bits8, Engine::Bits64, Engine::Fast64][case % 4];
+        let bits = [2, 8, 64, 64][case % 4];
+        let mut ops = Vec::new();
+        while ops.len() < 60 {
+            let raw = [g.u64(), g.u64()];
+            let [a, b] = user_counter(raw, bits);
+            match g.below(16) {
+                0 | 1 => ops.push(Op::Restart(a, b)),
+                // What comes after a reserved counter is another (F-9).
+                2 => ops.extend([Op::Restart(raw[0], raw[1]), Op::Restart(a, b)]),
+                3 => ops.push(Op::Seed(raw[0], raw[1])),
+                4 => ops.push(Op::Discard(g.below(12))),
+                5 => ops.push(Op::Discard(g.u64() >> g.below(64))),
+                _ => ops.push(Op::Next),
+            }
+        }
+        // SAFETY: these engines have a counter.
+        let theirs = unsafe { operate(engine, &ops) };
+        let ours = match engine {
+            Engine::Bits2 => use_engine::<20, 2>(&ops),
+            Engine::Bits8 => use_engine::<20, 8>(&ops),
+            Engine::Bits64 => use_engine::<20, 64>(&ops),
+            _ => use_engine::<13, 64>(&ops),
+        };
+        for (i, op) in ops.iter().enumerate() {
+            assert_eq!(ours[i], theirs[i], "case {case}, {engine:?}, step {i}, {op:?} of {ops:?}");
+        }
+        num_failed += theirs.iter().filter(|v| v.is_none()).count();
+    }
+    assert!(num_failed > 3000, "{num_failed}");
+}
+
+fn take<R: RandomEngine>(
+    mut rng: R,
+    distribution: Distribution,
+    reset_each: i32,
+    n: usize,
+) -> Vec<f64> {
+    macro_rules! sample {
+        ($dist:expr) => {{
+            let mut dist = $dist;
+            let mut out = Vec::new();
+            for i in 0..n as i32 {
+                if reset_each > 0 && i % reset_each == reset_each - 1 {
+                    dist.reset();
+                }
+                match dist.sample(&mut rng) {
+                    Ok(v) => out.push(f64::from(v)),
+                    Err(_) => break,
+                }
+            }
+            out
+        }};
+    }
+    match distribution {
+        Distribution::UniformF32(a, b) => {
+            sample!(UniformRealDistribution::<f32>::new(a, b).unwrap())
+        }
+        Distribution::UniformF64(a, b) => {
+            sample!(UniformRealDistribution::<f64>::new(a, b).unwrap())
+        }
+        Distribution::NormalF32(a, b) => sample!(NormalDistribution::<f32>::new(a, b)),
+        Distribution::NormalF64(a, b) => sample!(NormalDistribution::<f64>::new(a, b)),
+        Distribution::Gamma(a, b) => {
+            let mut dist = GammaDistribution::new(a, b).unwrap();
+            (0..n).map_while(|_| dist.sample(&mut rng).ok().map(f64::from)).collect()
+        }
+        Distribution::Tabulated(a, b) => sample!(TabulatedNormalDistribution::new(a, b)),
+        Distribution::Int(a, b) => sample!(UniformIntDistribution::<i32>::new(a, b).unwrap()),
+    }
+}
+
+/// All distributions on engines with few numbers or 13 rounds, with resets and with extreme
+/// parameters.
+#[test]
+fn distributions_on_all_engines_are_bit_identical() {
+    use Distribution as D;
+    let mut g = Gen::new(0x7f2f_0009);
+    let next = |v: f32| f32::from_bits(v.to_bits() + 1);
+    let distributions = [
+        D::UniformF32(0.0, 1.0),
+        D::UniformF32(1.0, next(1.0)),
+        D::UniformF32(-f32::MAX, 0.0),
+        D::UniformF32(0.0, f32::MIN_POSITIVE),
+        D::UniformF32(1e8, 1e8 + 16.0),
+        D::UniformF64(-1.0, 1.0),
+        D::UniformF64(1.0, 1.0 + f64::EPSILON),
+        D::UniformF64(0.0, f64::MAX),
+        D::UniformF64(0.0, 5e-324),
+        D::NormalF32(0.0, 1.0),
+        D::NormalF32(3.0, 0.0),
+        D::NormalF32(0.0, -2.0),
+        D::NormalF32(1e30, 1e38),
+        D::NormalF64(0.0, 1.0),
+        D::NormalF64(-1.0, 1e-300),
+        D::Gamma(1.0, 1.0),
+        D::Gamma(0.02, 1.0),
+        D::Gamma(next(1.0), 1e-30),
+        D::Gamma(1e30, 1.0),
+        D::Tabulated(0.0, 1.0),
+        D::Tabulated(5.0, 0.0),
+        D::Tabulated(0.0, -1e38),
+        D::Int(0, 0),
+        D::Int(-5, 5),
+        D::Int(0, i32::MAX),
+        D::Int(i32::MIN, -1),
+    ];
+    let (mut num_values, mut num_ended) = (0, 0);
+    for distribution in distributions {
+        for case in 0..40 {
+            let engine = [Engine::Bits2, Engine::Bits8, Engine::Bits64, Engine::Fast64][case % 4];
+            let key = [g.u64(), g.u64()];
+            let ctr = user_counter([g.u64(), g.u64()], [2, 8, 64, 64][case % 4]);
+            let reset_each = g.pick(&[0, 0, 3, 5]);
+            let n = 1500;
+            // SAFETY: the parameters are valid, and these engines have a counter.
+            let theirs = unsafe { draw(engine, distribution, key, ctr, reset_each, n) }.unwrap();
+            macro_rules! ours {
+                ($engine:ty) => {{
+                    let mut rng = <$engine>::from_key(key[0], key[1]);
+                    rng.restart(ctr[0], ctr[1]).unwrap();
+                    take(rng, distribution, reset_each, n)
+                }};
+            }
+            let ours = match engine {
+                Engine::Bits2 => ours!(ThreeFry2x64::<2>),
+                Engine::Bits8 => ours!(ThreeFry2x64::<8>),
+                Engine::Bits64 => ours!(ThreeFry2x64::<64>),
+                _ => ours!(ThreeFry2x64Fast::<64>),
+            };
+            let what = (engine, distribution, key, ctr, reset_each);
+            assert_eq!(ours.len(), theirs.len(), "{what:?}");
+            assert_bits_eq(&ours, &theirs, &what);
+            num_values += ours.len();
+            num_ended += usize::from(ours.len() < n);
+        }
+    }
+    println!("{num_values} values, {num_ended} times the engine had no more");
+    assert!(num_ended > 300);
+}
+
+/// What the coordinate update does: an engine without a counter of its own gives two numbers,
+/// and eight values of the tabulated distribution.
+#[test]
+fn engines_without_counter_are_bit_identical() {
+    let mut g = Gen::new(0x7f2f_000a);
+    for _ in 0..500 {
+        let (key, ctr) = ([g.u64(), g.u64()], [g.u64(), g.u64()]);
+        let ops = [Op::Seed(key[0], key[1]), Op::Restart(ctr[0], ctr[1]), Op::Next, Op::Next];
+        let tabulated = Distribution::Tabulated(0.0, 1.0);
+        // SAFETY: no more than two numbers are drawn from each start.
+        let (values, normal) = unsafe {
+            (operate(Engine::Bits0, &ops), draw(Engine::Bits0, tabulated, key, ctr, 0, 8).unwrap())
+        };
+        assert_eq!(use_engine::<20, 0>(&ops), values);
+        let mut rng = ThreeFry2x64::<0>::from_key(key[0], key[1]);
+        rng.restart(ctr[0], ctr[1]).unwrap();
+        assert_bits_eq(&take(rng, tabulated, 0, 8), &normal, &(key, ctr));
     }
 }

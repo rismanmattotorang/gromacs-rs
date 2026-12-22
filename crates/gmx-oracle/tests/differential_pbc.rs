@@ -27,26 +27,31 @@ fn all_boxes(seed: u64, random: usize) -> Vec<Matrix3> {
             out.push(boxes::random_lattice(&mut g));
         }
     }
+    out.extend(boxes::limits(&mut g));
     out
 }
 
 fn assert_pbc_eq(ours: &Pbc, theirs: &OraclePbc, case: &dyn std::fmt::Debug) {
-    assert_eq!(ours.pbc_type as i32, theirs.pbc_type, "pbcType {case:?}");
-    assert_eq!(ours.ndim_epbc, theirs.ndim_epbc, "ndim_ePBC {case:?}");
-    assert_eq!(ours.dx_kind as i32, theirs.dx_kind, "pbcTypeDX {case:?}");
-    if ours.pbc_type == PbcType::No {
+    assert_eq!(ours.pbc_type() as i32, theirs.pbc_type, "pbcType {case:?}");
+    assert_eq!(ours.ndim_epbc(), theirs.ndim_epbc, "ndim_ePBC {case:?}");
+    assert_eq!(ours.dx_kind() as i32, theirs.dx_kind, "pbcTypeDX {case:?}");
+    if ours.pbc_type() == PbcType::No {
         return; // GROMACS leaves the remaining fields unset.
     }
-    assert_eq!(ours.dim, theirs.dim, "dim {case:?}");
-    assert_bits_eq(&flat(&ours.box_), &flat(&theirs.box_), case);
-    assert_bits_eq(&ours.fbox_diag, &theirs.fbox_diag, case);
-    assert_bits_eq(&ours.hbox_diag, &theirs.hbox_diag, case);
-    assert_bits_eq(&ours.mhbox_diag, &theirs.mhbox_diag, case);
-    assert_bits_eq(&[ours.max_cutoff2], &[theirs.max_cutoff2], case);
-    assert_eq!(ours.ntric_vec, theirs.tric_vec.len(), "ntric_vec {case:?}");
-    assert_eq!(&ours.tric_shift[..ours.ntric_vec], &theirs.tric_shift[..], "tric_shift {case:?}");
-    assert_bits_eq(&flat(&ours.tric_vec[..ours.ntric_vec]), &flat(&theirs.tric_vec), case);
-    assert_eq!(ours.box_problem.is_some(), ours.dx_kind == PbcDx::Unsupported);
+    assert_eq!(ours.dim(), theirs.dim, "dim {case:?}");
+    assert_bits_eq(&flat(&ours.box_()), &flat(&theirs.box_), case);
+    assert_bits_eq(&ours.fbox_diag(), &theirs.fbox_diag, case);
+    assert_bits_eq(&ours.hbox_diag(), &theirs.hbox_diag, case);
+    assert_bits_eq(&ours.mhbox_diag(), &theirs.mhbox_diag, case);
+    assert_bits_eq(&[ours.max_cutoff2()], &[theirs.max_cutoff2], case);
+    assert_eq!(ours.ntric_vec(), theirs.tric_vec.len(), "ntric_vec {case:?}");
+    assert_eq!(
+        &ours.tric_shift()[..ours.ntric_vec()],
+        &theirs.tric_shift[..],
+        "tric_shift {case:?}"
+    );
+    assert_bits_eq(&flat(&ours.tric_vec()[..ours.ntric_vec()]), &flat(&theirs.tric_vec), case);
+    assert_eq!(ours.box_problem().is_some(), ours.dx_kind() == PbcDx::Unsupported);
 }
 
 #[test]
@@ -58,7 +63,7 @@ fn set_pbc_matches_for_every_box_and_type() {
             let ours = Pbc::new(t, b).unwrap();
             let theirs = oracle::set_pbc(t, None, false, b).unwrap().unwrap();
             assert_pbc_eq(&ours, &theirs, &(t, b));
-            if ours.ntric_vec > 0 {
+            if ours.ntric_vec() > 0 {
                 triclinic_with_vectors += 1;
             }
             assert_eq!(
@@ -77,21 +82,27 @@ fn set_pbc_matches_for_every_box_and_type() {
     assert!(triclinic_with_vectors > 100, "the generator must exercise triclinic corrections");
 }
 
+/// Numbers of cells of a domain decomposition. A screw needs more than one along x.
+fn cells(g: &mut Gen, t: PbcType) -> IVec {
+    let first = if t == PbcType::Screw { 2 } else { 1 };
+    [g.int(first, 4) as i32, g.int(1, 4) as i32, g.int(1, 4) as i32]
+}
+
 #[test]
 fn set_pbc_dd_matches() {
     let mut g = Gen::new(0x9bc0_0002);
     let mut kinds = std::collections::BTreeSet::new();
     for b in all_boxes(0x9bc0_0003, 300) {
-        for t in [PbcType::Xyz, PbcType::XY, PbcType::No] {
+        for t in [PbcType::Xyz, PbcType::XY, PbcType::No, PbcType::Screw] {
             for _ in 0..6 {
-                let cells: IVec = [g.int(1, 4) as i32, g.int(1, 4) as i32, g.int(1, 4) as i32];
+                let cells = cells(&mut g, t);
                 let single = g.chance(0.5);
                 let ours = Pbc::new_dd(t, Some(cells), single, &b).unwrap();
                 let theirs = oracle::set_pbc(t, Some(cells), single, &b).unwrap();
                 assert_eq!(ours.is_some(), theirs.is_some(), "{t:?} {cells:?} {single} {b:?}");
                 if let (Some(o), Some(th)) = (&ours, &theirs) {
                     assert_pbc_eq(o, th, &(t, cells, single, b));
-                    kinds.insert(o.dx_kind as i32);
+                    kinds.insert(o.dx_kind() as i32);
                 }
             }
         }
@@ -100,7 +111,7 @@ fn set_pbc_dd_matches() {
     for k in 1..=6 {
         assert!(kinds.contains(&k), "dx kind {k} not exercised: {kinds:?}");
     }
-    // Screw with cells is an internal error on both sides (GROMACS: gmx_incons).
+    // Screw with one cell in x is an internal error on both sides (GROMACS: gmx_incons).
     assert!(
         Pbc::new_dd(PbcType::Screw, Some([1, 1, 1]), false, &boxes::rectangular(3.0, 3.0, 3.0))
             .is_err()
@@ -136,7 +147,7 @@ fn pbc_dx_is_bit_identical() {
         let theirs = oracle::pbc_dx(*t, b, &x1, &x2).unwrap();
         assert_bits_eq(&flat(&ours), &flat(&theirs), &(t, b));
         pairs += n;
-        *kinds.entry(p.dx_kind as i32).or_default() += n;
+        *kinds.entry(p.dx_kind() as i32).or_default() += n;
     }
     println!("pbc_dx: {pairs} pairs over {} setups, by algorithm {kinds:?}", cases.len());
     for k in [1, 2, 3, 4, 7] {
@@ -153,13 +164,15 @@ fn pbc_dx_double_is_bit_identical() {
     let mut pairs = 0usize;
     for (t, b) in dx_cases(0x9bc0_0007, 120) {
         let n = 300;
+        // Not far away from very small boxes.
+        let l = f64::from(b[0][0]).min(1.0);
         let widen = |v: Vec<RVec>, g: &mut Gen| -> Vec<DVec> {
             v.iter()
                 .map(|p| {
                     [
-                        f64::from(p[0]) + g.f64(-1e-7, 1e-7),
+                        f64::from(p[0]) + l * g.f64(-1e-7, 1e-7),
                         f64::from(p[1]),
-                        f64::from(p[2]) + g.f64(-1e-9, 1e-9),
+                        f64::from(p[2]) + l * g.f64(-1e-9, 1e-9),
                     ]
                 })
                 .collect()
@@ -178,6 +191,44 @@ fn pbc_dx_double_is_bit_identical() {
 }
 
 #[test]
+fn pbc_dx_with_cells_is_bit_identical() {
+    let mut g = Gen::new(0x9bc0_0010);
+    let mut pairs = 0usize;
+    let mut kinds = std::collections::BTreeMap::<i32, usize>::new();
+    for b in all_boxes(0x9bc0_0011, 200) {
+        for t in [PbcType::Xyz, PbcType::XY, PbcType::Screw] {
+            for _ in 0..4 {
+                let (cells, single) = (cells(&mut g, t), g.chance(0.5));
+                let n = 100;
+                let (x1, x2) = (g.points_around(&b, n), g.points_around(&b, n));
+                // Refused where GROMACS ends the program: one periodic dimension.
+                let Ok(theirs) = oracle::pbc_dx_dd(t, Some(cells), single, &b, &x1, &x2) else {
+                    continue;
+                };
+                let case = (t, cells, single, b);
+                let p = Pbc::new_dd(t, Some(cells), single, &b).unwrap().unwrap();
+                let ours: Vec<RVec> = x1.iter().zip(&x2).map(|(a, c)| p.dx(*a, *c)).collect();
+                assert_bits_eq(&flat(&ours), &flat(&theirs), &case);
+
+                let mut widen = |x: &[RVec]| -> Vec<DVec> {
+                    x.iter().map(|p| p.map(|v| f64::from(v) * g.f64(1.0, 1.0 + 1e-8))).collect()
+                };
+                let (x1, x2) = (widen(&x1), widen(&x2));
+                let ours: Vec<DVec> = x1.iter().zip(&x2).map(|(a, c)| p.dx_f64(*a, *c)).collect();
+                let theirs = oracle::pbc_dx_d_dd(t, Some(cells), single, &b, &x1, &x2).unwrap();
+                assert_bits_eq(&flat(&ours), &flat(&theirs), &case);
+                pairs += 2 * n;
+                *kinds.entry(p.dx_kind() as i32).or_default() += n;
+            }
+        }
+    }
+    println!("pbc_dx and pbc_dx_d with cells: {pairs} pairs, by algorithm {kinds:?}");
+    for k in 1..=4 {
+        assert!(kinds.get(&k).copied().unwrap_or(0) > 1000, "algorithm {k}: {kinds:?}");
+    }
+}
+
+#[test]
 fn pbc_dx_aiuc_is_bit_identical() {
     let mut g = Gen::new(0x9bc0_0008);
     let mut pairs = 0usize;
@@ -186,12 +237,9 @@ fn pbc_dx_aiuc_is_bit_identical() {
         for t in ALL_TYPES {
             // Without cells; then with a decomposition where GROMACS allows it.
             let mut setups: Vec<(Option<IVec>, bool)> = vec![(None, false)];
-            if matches!(t, PbcType::Xyz | PbcType::XY | PbcType::No) {
+            if t != PbcType::Unset {
                 for _ in 0..3 {
-                    setups.push((
-                        Some([g.int(1, 4) as i32, g.int(1, 4) as i32, g.int(1, 4) as i32]),
-                        g.chance(0.5),
-                    ));
+                    setups.push((Some(cells(&mut g, t)), g.chance(0.5)));
                 }
             }
             for (cells, single) in setups {
@@ -211,7 +259,7 @@ fn pbc_dx_aiuc_is_bit_identical() {
                 assert_bits_eq(&flat(&dx), &flat(&dx_o), &(t, cells, single, b));
                 assert_eq!(is, is_o, "shift indices {t:?} {cells:?} {single} {b:?}");
                 pairs += n;
-                *kinds.entry(p.dx_kind as i32).or_default() += n;
+                *kinds.entry(p.dx_kind() as i32).or_default() += n;
             }
         }
     }

@@ -20,6 +20,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-core     L0    errors, units, math, Threefry RNG, PBC, reproducible sum
                gmx-topology L0    interaction functions, parameters, atoms, molecule types, mtop
                gmx-io       L0    XDR, XTC, TRR, EDR, CPT, GRO, G96, PDB, index files, TPR (Phase 2 in progress)
+               gmx-simd     L0    vector code chosen at run time, scalar reference (skeleton)
                gmx-bonded   L1    scalar bonded kernels, pairs, restraints, listed-forces driver
                gmx-nbnxm    L1    non-bonded parameters, tables, pair search, reference kernel (Phase 3 in progress)
                gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3)
@@ -29,9 +30,10 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-cli      L6   the program `gmx`: `pdb2gmx`, `editconf`, `solvate`, `insert-molecules`, `grompp`, `genion`, `mdrun`
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata
+               gmx-fuzz     test  fuzz targets for the file readers
 apps/        gmx-studio (Tauri 2 + React + Nivo + Mol*), gmx-tui (Ratatui)   [not started]
 packs/       healthcare/, cosmetics/ workflow packs (no engine code)         [not started]
-tests/       refdata (upstream XML, unchanged), regression, physval, bench, fuzz
+tests/       refdata (upstream XML, unchanged), regression, physval, bench
 xtask/       build / check / bench / validate orchestration
 vendors/     reference sources — do not edit, do not build by default; pins in vendors.toml
 tools/       rust-anything clone and install (git-ignored; see docs/adr/0003)
@@ -70,6 +72,7 @@ cargo xtask check all                        # layering, unsafe policy, PORTING.
 cargo xtask validate F0 [--no-oracle]        # the foundation gate: fmt, checks, clippy, tests, docs
 cargo xtask validate <pipeline>              # C1..C8, M1..M4, A1..A4 (SPECS §14): says which phase
 cargo xtask bench F0                         # Rust vs oracle, names the hardware
+cargo xtask fuzz all 60                      # libFuzzer on the file readers, seconds each (ADR 0008)
 cd paper && tectonic -X compile gromacs-rs.tex
 ```
 

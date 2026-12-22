@@ -255,6 +255,7 @@ criteria: [`SPECS.md` §15](SPECS.md#15-roadmap-and-exit-gates).
 crates/gmx-core      L0 substrate: errors, units, math, Threefry, distributions, PBC, sums
 crates/gmx-topology  L0 topology data model, local topology
 crates/gmx-io        L0 file formats: XDR, XTC, TRR, EDR, checkpoints, GRO, G96, PDB, index files, run input files
+crates/gmx-simd      L0 vector code chosen at run time, scalar reference (skeleton)
 crates/gmx-bonded    L1 bonded forces, listed pairs, position restraints (scalar)
 crates/gmx-nbnxm     L1 non-bonded parameters, tables, pair search, reference kernel
 crates/gmx-pme       L1 PME, plain Ewald sum, long-range corrections
@@ -264,6 +265,7 @@ crates/gmx-prep      L3 preparation of runs: pdb2gmx, topologies, parameters, gr
 crates/gmx-cli       L6 the program gmx: pdb2gmx, editconf, solvate, insert-molecules, grompp, genion, mdrun
 crates/gmx-oracle    C-ABI shim over the pinned C++ GROMACS, differential tests
 crates/gmx-testkit   deterministic generators, standard boxes, bit and ulp comparisons
+crates/gmx-fuzz      fuzz targets for the file readers (`cargo xtask fuzz all 60`)
 xtask/               vendors · oracle · check · validate · bench
 tests/refdata/       reference data from the GROMACS test suite, unchanged
 docs/                ADRs, porting playbook, parity status, upstream findings

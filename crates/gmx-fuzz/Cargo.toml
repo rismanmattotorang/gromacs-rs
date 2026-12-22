@@ -1,0 +1,35 @@
+[package]
+name = "gmx-fuzz"
+description = "Fuzz targets for the file readers of gromacs-rs (test-only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata.gromacs-rs]
+layer = "test"
+
+[features]
+# Set by `cargo xtask fuzz`, with the compiler flags that measure coverage.
+libfuzzer = ["dep:libfuzzer-sys"]
+
+[[bin]]
+name = "fuzz"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+
+[dependencies]
+gmx-core.workspace = true
+gmx-io.workspace = true
+gmx-prep.workspace = true
+libfuzzer-sys = { version = "0.4.13", optional = true }
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true
