@@ -10,6 +10,7 @@ pub mod grompp;
 pub mod insert_molecules;
 pub mod mdrun;
 pub mod options;
+pub mod pdb2gmx;
 pub mod select;
 pub mod solvate;
 
@@ -27,6 +28,7 @@ commands:
   grompp            make a run input file
   insert-molecules  put molecules into free space
   mdrun             run a simulation of molecular dynamics
+  pdb2gmx           make a topology for a structure
   solvate           fill a box with solvent
   help              show this text
 
@@ -44,6 +46,7 @@ pub fn run(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         Some("grompp") => grompp::command(&args[1..], messages),
         Some("insert-molecules") => insert_molecules::command(&args[1..], messages),
         Some("mdrun") => mdrun::command(&args[1..], messages),
+        Some("pdb2gmx") => pdb2gmx::command(&args[1..], &mut std::io::stdin().lock(), messages),
         Some("solvate") => solvate::command(&args[1..], messages),
         None | Some("help" | "-h" | "-help" | "--help") => options::say(messages, USAGE),
         Some(other) => {

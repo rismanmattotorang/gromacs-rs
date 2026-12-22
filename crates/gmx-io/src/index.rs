@@ -279,7 +279,18 @@ impl ResidueTypes {
     /// (`typeOfNamedDatabaseResidue`).
     #[must_use]
     pub fn type_of(&self, residue: &str) -> &str {
-        self.0.get(residue).map_or("Other", String::as_str)
+        self.get(residue).unwrap_or("Other")
+    }
+
+    /// The type of a residue, if it is in the database.
+    #[must_use]
+    pub fn get(&self, residue: &str) -> Option<&str> {
+        self.0.get(residue).map(String::as_str)
+    }
+
+    /// Adds a residue, unless it is there already (`addResidue`).
+    pub fn add(&mut self, residue: &str, kind: &str) {
+        self.0.entry(residue.to_owned()).or_insert_with(|| kind.to_owned());
     }
 }
 

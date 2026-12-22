@@ -209,7 +209,9 @@ impl Configuration {
                 let v = f.v.unwrap_or_else(|| still(n));
                 plain(title, atoms, f.x, v, f.box_.unwrap_or_default())
             }
-            "pdb" | "ent" | "brk" => Self::from_pdb(pdb::read_conf(&data)?),
+            "pdb" => Self::from_pdb(pdb::read_conf(&data)?),
+            // As in GROMACS, without what only this format has, such as occupancies.
+            "ent" | "brk" => Ok(Self { pdb: None, ..Self::from_pdb(pdb::read_conf(&data)?)? }),
             "tpr" => {
                 let mut this = Self::from_run_input(tpr::read_without_inputrec(&data)?)?;
                 let n = this.x.len();

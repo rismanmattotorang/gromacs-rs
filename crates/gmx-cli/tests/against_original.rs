@@ -211,3 +211,286 @@ fn a_topology_can_end_with_a_continued_line() {
         }
     }
 }
+
+impl Pair {
+    /// Runs `pdb2gmx` with both, and compares all files but for the heading of topologies,
+    /// which has the names of the program and its directories, and titles that are only the
+    /// name of the program or, in the original, a random quote.
+    fn same_topology(&self, args: &str, input: &str) -> bool {
+        for dir in &self.dirs {
+            // Not the inputs: force fields, which are directories, and databases.
+            for file in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+                if file.is_file() && file.extension().is_none_or(|e| e != "dat") {
+                    std::fs::remove_file(file).unwrap();
+                }
+            }
+        }
+        // The original leaves unfinished files on an error.
+        if !self.run(&format!("pdb2gmx {args}"), input) {
+            return false;
+        }
+        let files = |dir: &Path| {
+            let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap());
+            let files = files.filter(|f| f.path().is_file()).map(|f| f.file_name());
+            let mut files: Vec<String> = files.map(|f| f.into_string().unwrap()).collect();
+            files.sort();
+            files
+        };
+        let [ours, theirs] = [0, 1].map(|i| files(&self.dirs[i]));
+        assert_eq!(ours, theirs, "{args}");
+        assert!(ours.len() >= 2, "{args}: {ours:?}");
+        // The original gives the files of its own directory without the name of that.
+        let library = format!("{}/", repo().join("vendors/gromacs/share/top").display());
+        for name in ours {
+            let [ours, theirs] = [0, 1].map(|i| {
+                let text = std::fs::read(self.dirs[i].join(&name)).unwrap();
+                let text = String::from_utf8_lossy(&text).replace(&library, "");
+                let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+                if name.ends_with(".gro") {
+                    lines.remove(0);
+                }
+                lines.retain(|l| !l.starts_with("TITLE"));
+                if let Some(start) = lines.iter().position(|l| l.contains("This is a")) {
+                    let end = lines.iter().position(|l| !l.starts_with(';')).unwrap();
+                    lines.drain(start + 1..end);
+                    lines.drain(..start);
+                }
+                lines
+            });
+            for (i, (a, b)) in ours.iter().zip(&theirs).enumerate() {
+                assert_eq!(a, b, "{args}: {name}, line {}", i + 1);
+            }
+            assert_eq!(ours.len(), theirs.len(), "{args}: {name}");
+        }
+        true
+    }
+
+    /// Gives both a copy of the force field OPLS-AA with another text in one of its files.
+    fn change_force_field(&self, name: &str, file: &str, old: &str, new: &str) {
+        let from = repo().join("vendors/gromacs/share/top/oplsaa.ff");
+        for dir in &self.dirs {
+            let to = dir.join(format!("{name}.ff"));
+            std::fs::create_dir_all(&to).unwrap();
+            for item in std::fs::read_dir(&from).unwrap().map(|f| f.unwrap()) {
+                let mut text = std::fs::read_to_string(item.path()).unwrap();
+                if item.file_name() == file {
+                    assert!(text.contains(old), "{file}: {old}");
+                    text = text.replacen(old, new, 1);
+                }
+                std::fs::write(to.join(item.file_name()), text).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn topologies_are_made_of_structures() {
+    let Some(pair) = Pair::new("pdb2gmx") else { return };
+    let tests = repo().join("vendors/gromacs/src/gromacs/gmxpreprocess/tests");
+    let same = |args: &str, input: &str| {
+        let (file, rest) = args.split_once(' ').unwrap();
+        pair.same_topology(&format!("-f {}/{file}.pdb {rest}", tests.display()), input)
+    };
+    // Virtual sites, heavy hydrogens, and the kinds of water.
+    for (force_field, water) in [
+        ("oplsaa", "tip4p"),
+        ("oplsaa", "tip5p"),
+        ("amber99sb-ildn", "tip3p"),
+        ("charmm27", "tips3p"),
+        ("gromos54a7", "spce"),
+    ] {
+        let args = format!("-ff {force_field} -water {water} -ignh");
+        assert!(same(&format!("B {args}"), ""));
+        // The GROMOS force fields have no virtual sites for aromatic rings.
+        let done = same(&format!("C {args} -vsite aromatics -renum"), "");
+        assert_eq!(done, force_field != "gromos54a7");
+        assert!(same(&format!("A {args} -vsite hydrogens -heavyh -posrefc 12.5"), ""));
+        assert!(same(&format!("D {args} -deuterate -nocmap -merge all -n -q q.pdb"), ""));
+    }
+    // Molecules of all kinds, chains, rings, and bonds between chains.
+    let mut num_done = 0;
+    for file in [
+        "chainTer",
+        "cyc-prot",
+        "cyc-rna",
+        "dna-linear-chain",
+        "fragments",
+        "monomer",
+        "mult-cyc-pep-1",
+        "mult-cyc-pep-2",
+        "peptide-and-other",
+        "peptide-and-water",
+        "popc",
+        "rna-linear-chain",
+        "rna-no-terminal-hydrogens",
+        "tip4p",
+    ] {
+        for (force_field, options) in [
+            ("amber99sb-ildn", "-chainsep id_or_ter"),
+            ("charmm27", "-chainsep ter -ignh"),
+            ("charmm27", "-chainsep id_and_ter -ignh -merge all"),
+            ("oplsaa", "-chainsep id -ignh -o o.g96"),
+        ] {
+            let args = format!("{file} -ff {force_field} -water tip3p {options}");
+            num_done += usize::from(same(&args, ""));
+        }
+    }
+    assert!(num_done > 20, "{num_done}");
+}
+
+#[test]
+fn choices_for_topologies_are_asked() {
+    let Some(pair) = Pair::new("pdb2gmx-asks") else { return };
+    let tests =
+        repo().join("vendors/gromacs/src/gromacs/gmxpreprocess/tests").display().to_string();
+    // The force field and the water, also after wrong answers.
+    for input in ["1\n1\n", "8\n2\n", "0\n99\nx\n7 junk\n9\n0\n1\n", "15\n3\n"] {
+        assert!(pair.same_topology(&format!("-f {tests}/B.pdb -ignh"), input), "{input:?}");
+    }
+    // The original never ends without an answer, so there are more than enough of them.
+    // The ends of chains, protonation states, sulfur bridges, and which chains to merge.
+    let args = format!("-ff oplsaa -water none -ignh -f {tests}");
+    let mut num_done = 0;
+    for file in ["A", "B", "E", "fragments", "monomer"] {
+        for (option, answer) in [
+            ("-ter", "0\n"),
+            ("-ter", "1\n"),
+            ("-inter", "0\ny\n"),
+            ("-inter", "1\nn\n"),
+            ("-ss", "y\n"),
+            ("-merge interactive", "y\n"),
+            ("-chainsep interactive", "n\n"),
+            ("-lys -arg -asp -glu -gln -his", "1\n"),
+        ] {
+            let args = format!("{args}/{file}.pdb {option}");
+            // These have more than one kind of end, and no bridges. A letter for a kind of
+            // end is an endless loop in the original.
+            let answer = if file.len() > 1 && option == "-inter" { "1\n" } else { answer };
+            num_done += usize::from(pair.same_topology(&args, &answer.repeat(400)));
+        }
+    }
+    assert!(num_done > 20, "{num_done}");
+}
+
+#[test]
+fn damaged_structures_are_treated_alike() {
+    let Some(pair) = Pair::new("pdb2gmx-damaged") else { return };
+    let tests = repo().join("vendors/gromacs/src/gromacs/gmxpreprocess/tests");
+    let text = std::fs::read_to_string(tests.join("A.pdb")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    // One of the lines is away, there twice, or of another residue or atom.
+    let mut num_done = 0;
+    for case in 0..60_usize {
+        let place = (case * 7919) % lines.len();
+        let mut damaged: Vec<String> = lines.iter().map(|&l| l.to_owned()).collect();
+        match case % 5 {
+            0 => drop(damaged.remove(place)),
+            1 => damaged.insert(place, lines[place].to_owned()),
+            2 => damaged[place] = damaged[place].replace("ALA", "GLY").replace(" N ", " H "),
+            3 => damaged.insert(place, "TER".to_owned()),
+            _ => damaged[place] = damaged[place].replace(" A ", " B "),
+        }
+        let input = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pdb2gmx-damaged.pdb");
+        std::fs::write(&input, damaged.join("\n") + "\n").unwrap();
+        let options =
+            ["-ff oplsaa -water tip3p", "-ff amber99sb-ildn -water tip3p -ignh"][case % 2];
+        num_done +=
+            usize::from(pair.same_topology(&format!("-f {} {options}", input.display()), ""));
+    }
+    assert!((5..60).contains(&num_done), "{num_done}");
+}
+
+#[test]
+fn unusual_force_fields_are_used_alike() {
+    let Some(pair) = Pair::new("pdb2gmx-force-fields") else { return };
+    let tests =
+        repo().join("vendors/gromacs/src/gromacs/gmxpreprocess/tests").display().to_string();
+    // An angle with its atoms in another order: one works, the other does not.
+    let (vsd, angle) = ("aminoacids.vsd", "  CZ    OH    HH\t113.0");
+    pair.change_force_field("turned", vsd, angle, "  OH    HH    CZ\t113.0");
+    pair.change_force_field("wrong", vsd, angle, "  HH    CZ    OH\t113.0");
+    let args = |name| format!("-f {tests}/B.pdb -ff {name} -water none -ignh -vsite aromatics");
+    assert!(pair.same_topology(&args("turned"), ""));
+    assert!(!pair.same_topology(&args("wrong"), ""));
+
+    // No type for improper dihedrals, and a name with the ending of a directory.
+    let rtp = "aminoacids.rtp";
+    let types =
+        std::fs::read_to_string(repo().join(format!("vendors/gromacs/share/top/oplsaa.ff/{rtp}")))
+            .unwrap();
+    let mut lines = types.lines().skip_while(|l| !l.contains("[ bondedtypes ]")).skip(1);
+    let line = lines.find(|l| !l.starts_with(';')).unwrap();
+    let mut words: Vec<&str> = line.split_whitespace().collect();
+    words[3] = "0";
+    pair.change_force_field("untyped.ff", rtp, line, &words.join(" "));
+    assert!(pair.same_topology(&format!("-f {tests}/A.pdb -ff untyped.ff -water none -ignh"), ""));
+    assert!(!pair.same_topology(&format!("-f {tests}/A.pdb -ff untyped -water none -ignh"), ""));
+
+    // Three hydrogens for water, placed in the way for two.
+    let atom = |n| format!("   HW{n}   opls_117    0.41      0\n");
+    let bond = |n| format!("    OW   HW{n}\n");
+    let two = atom(2) + " [ bonds ]\n" + &bond(1);
+    let three = atom(2) + &atom(3) + " [ bonds ]\n" + &bond(3) + &bond(1);
+    pair.change_force_field("water", rtp, &two, &three);
+    for dir in &pair.dirs {
+        let file = dir.join("water.ff/aminoacids.hdb");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, text.replace("2\t7\tHW\tOW", "3\t7\tHW\tOW")).unwrap();
+    }
+    let args = format!("-f {tests}/spc216.pdb -ff water -water spc -ignh");
+    assert!(pair.same_topology(&args, ""));
+}
+
+#[test]
+fn unusual_structures_are_read_alike() {
+    let Some(pair) = Pair::new("pdb2gmx-structures") else { return };
+    let tests = repo().join("vendors/gromacs/src/gromacs/gmxpreprocess/tests");
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let place = |name: &str| base.join(format!("pdb2gmx-{name}")).display().to_string();
+
+    // The ending in capitals.
+    std::fs::copy(tests.join("spc216.pdb"), place("water.PDB")).unwrap();
+    let args = "-ff oplsaa -water spc -vsite hydrogens -o o.pdb -q q.pdb";
+    assert!(pair.same_topology(&format!("-f {} {args}", place("water.PDB")), ""));
+
+    // Each atom at two places, the second of which comes first or last. One hydrogen in
+    // front of them is deleted.
+    let text = std::fs::read_to_string(tests.join("A.pdb")).unwrap();
+    for letters in [*b"AB", *b"BA"] {
+        let mut out = String::new();
+        for (i, line) in text.lines().enumerate() {
+            let is_double = line.starts_with("ATOM") && i % 3 == 0;
+            if !is_double {
+                out += &format!("{line}\n");
+                continue;
+            }
+            for (letter, digit) in letters.into_iter().zip(["1", "2"]) {
+                let (start, rest) = (&line[..16], &line[17..]);
+                // Another last digit of x.
+                let x = format!("{}{digit}{}", &rest[..20], &rest[21..]);
+                out += &format!("{start}{}{x}\n", char::from(letter));
+            }
+        }
+        // Other endings are read without the letters. Then the order of the two places depends
+        // on the C++ library, but not for 16 atoms or less.
+        let short: String = out
+            .lines()
+            .take_while(|l| !l.contains("ASP"))
+            .fold(String::new(), |text, l| text + l + "\n");
+        for (ending, text) in [("pdb", &out), ("ent", &short), ("brk", &short)] {
+            let name = place(&format!("double.{ending}"));
+            std::fs::write(&name, text).unwrap();
+            for (ff, options) in [("oplsaa", "-ignh"), ("charmm27", "-ignh"), ("charmm27", "")] {
+                let args = format!("-f {name} -ff {ff} -water none -q q.pdb {options}");
+                assert!(pair.same_topology(&args, "") || options.is_empty(), "{args}");
+            }
+        }
+    }
+
+    // No start of a chain, so that the hydrogen of the first nitrogen has no place.
+    pair.write("residuetypes.dat", "CYS Protein\n");
+    let short: Vec<&str> = text.lines().take_while(|l| !l.contains("ASP")).collect();
+    std::fs::write(place("short.pdb"), short.join("\n") + "\n").unwrap();
+    let args = format!("-f {} -ff oplsaa -water none -ignh", place("short.pdb"));
+    assert!(!pair.same_topology(&args, ""));
+}

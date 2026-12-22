@@ -1160,3 +1160,161 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-cli/tests/editconf.rs", "crates/gmx-oracle/tests/differential_editconf.rs"]
 note = "options and files"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/mod.rs"
+upstream = ["src/gromacs/gmxpreprocess/pdb2gmx.cpp"]
+symbols = ["pdb2gmx"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "the parts of the program"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/chains.rs"
+upstream = ["src/gromacs/gmxpreprocess/pdb2gmx.cpp"]
+symbols = ["pdb2gmx::run", "read_pdball", "modify_chain_numbers", "checkResidueTypeSanity", "find_nc_ter", "checkChainCyclicity", "sort_pdbatoms", "remove_duplicate_atoms"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "occupancies are not checked; findings F-115, F-117"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/renaming.rs"
+upstream = ["src/gromacs/gmxpreprocess/pdb2gmx.cpp"]
+symbols = ["read_rtprename", "search_resrename", "rename_resrtp", "get_asptp", "get_glutp", "get_glntp", "get_lystp", "get_argtp", "get_histp", "rename_pdbres", "renameResidueInteractively", "process_chain"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-120"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/dialog.rs"
+upstream = ["src/gromacs/gmxpreprocess/specbond.cpp"]
+symbols = ["yesno"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-116"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/database.rs"
+upstream = ["src/gromacs/gmxpreprocess/fflibutil.cpp", "src/gromacs/gmxpreprocess/extendableforcefield.cpp", "src/gromacs/gmxpreprocess/resall.cpp", "src/gromacs/gmxpreprocess/hackblock.cpp", "src/gromacs/gmxpreprocess/h_db.cpp", "src/gromacs/gmxpreprocess/ter_db.cpp"]
+symbols = ["fflib_search_file_end", "read_atype", "readResidueDatabase", "searchResidueDatabase", "read_h_db", "read_ter_db", "filter_ter", "mergeBondedInteractionList"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-118"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/model.rs"
+upstream = ["src/gromacs/gmxpreprocess/pgutil.cpp", "src/gromacs/gmxpreprocess/xlate.cpp"]
+symbols = ["search_atom", "search_res_atom", "get_xlatoms", "rename_atoms"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-119"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/placement.rs"
+upstream = ["src/gromacs/gmxpreprocess/calch.cpp"]
+symbols = ["gen_waterhydrogen", "calc_h_pos"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/histidine.rs"
+upstream = ["src/gromacs/gmxpreprocess/hizzie.cpp"]
+symbols = ["calc_ringh", "chk_hbonds", "set_histp"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-120"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/special_bonds.rs"
+upstream = ["src/gromacs/gmxpreprocess/specbond.cpp"]
+symbols = ["generateSpecialBonds", "makeDisulfideBonds"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/hydrogens.rs"
+upstream = ["src/gromacs/gmxpreprocess/genhydro.cpp"]
+symbols = ["expand_hackblocks", "getMoleculePatchDatabases", "hacksearch_atom", "calc_all_pos", "add_h_low", "add_h"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-119"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/terms.rs"
+upstream = ["src/gromacs/gmxpreprocess/toputil.cpp", "src/gromacs/gmxpreprocess/add_par.cpp"]
+symbols = ["print_bondeds", "print_atoms", "print_excl", "search_jtype"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-117"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/generation.rs"
+upstream = ["src/gromacs/gmxpreprocess/gen_ad.cpp", "src/gromacs/gmxpreprocess/gpp_nextnb.cpp"]
+symbols = ["gen_nnb", "gen_pad", "gen_excls", "get_impropers", "clean_dih", "clean_excls"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-117"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/vsites.rs"
+upstream = ["src/gromacs/gmxpreprocess/gen_vsite.cpp"]
+symbols = ["do_vsites", "do_h_mass", "read_vsite_database"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-121"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/selection.rs"
+upstream = ["src/gromacs/gmxpreprocess/pdb2top.cpp"]
+symbols = ["choose_ff", "choose_watermodel"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/blocks.rs"
+upstream = ["src/gromacs/gmxpreprocess/pdb2top.cpp"]
+symbols = ["get_hackblocks_rtp", "match_atomnames_with_rtp"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-118"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/topology.rs"
+upstream = ["src/gromacs/gmxpreprocess/pdb2top.cpp"]
+symbols = ["pdb2top", "at2bonds", "clean_bonds", "gen_cmap", "print_sums"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "finding F-117"
+
+[[item]]
+rust = "crates/gmx-prep/src/pdb2gmx/output.rs"
+upstream = ["src/gromacs/gmxpreprocess/pdb2top.cpp", "src/gromacs/gmxpreprocess/pdb2gmx.cpp"]
+symbols = ["print_top_header", "print_top_mols", "write_posres"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+
+[[item]]
+rust = "crates/gmx-cli/src/pdb2gmx.rs"
+upstream = ["src/gromacs/gmxpreprocess/pdb2gmx.cpp"]
+symbols = ["pdb2gmx::initOptions", "pdb2gmx::optionsFinished"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
+note = "options and files; without -newrtp"

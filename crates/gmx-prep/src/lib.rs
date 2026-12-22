@@ -40,6 +40,7 @@ mod mdp_modules;
 mod molecule;
 mod morse;
 pub mod parameter_checks;
+pub mod pdb2gmx;
 pub mod principal_axes;
 mod reference_positions;
 pub mod run_parameters;
