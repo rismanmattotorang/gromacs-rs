@@ -105,6 +105,11 @@ impl<'a> Continuation<'a> {
     pub fn input(&self) -> &InputRec {
         &self.ir
     }
+
+    /// Sets the number of steps that are left; a negative number has no end.
+    pub fn set_num_steps(&mut self, steps: i64) {
+        self.ir.nsteps = steps;
+    }
 }
 
 /// Which parts of the state a file has.

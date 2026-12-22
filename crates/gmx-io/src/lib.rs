@@ -27,6 +27,7 @@ pub mod g96;
 pub mod gro;
 pub mod index;
 pub mod kvt;
+pub mod md5;
 pub mod pdb;
 mod serializer;
 pub mod tpr;

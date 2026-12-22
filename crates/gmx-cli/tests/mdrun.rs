@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! The program `gmx mdrun` and its files, also against those of upstream
+//! (`tests/refdata/runs`).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use gmx_io::cpt::Checkpoint;
+use gmx_io::{edr, gro, trr, xtc};
+use gmx_testkit::refdata;
+
+fn input(name: &str) -> PathBuf {
+    refdata::path(&format!("runs/{name}"))
+}
+
+/// An empty directory that is removed at the end of the test.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mdrun-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn read(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.path(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn log(&self, name: &str) -> String {
+        String::from_utf8(self.read(name)).unwrap()
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Runs `gmx mdrun -s system.tpr` and more; the error message if it fails.
+    fn mdrun(&self, system: &str, more: &str) -> Result<String, String> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gmx"))
+            .current_dir(&self.0)
+            .args(["mdrun", "-s"])
+            .arg(input(&format!("{system}.tpr")))
+            .args(more.split_whitespace())
+            .output()
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let all = text(&out.stdout) + &text(&out.stderr);
+        if out.status.success() { Ok(all) } else { Err(all) }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Energies and full trajectories have tests of their own (`gmx-integrate`, `runs.rs`);
+/// here it is what the program adds.
+#[test]
+fn files_are_those_of_upstream() {
+    const NAME: &str = "mdrun-files";
+    let dir = Scratch::new("files");
+    dir.mdrun(NAME, "").unwrap();
+    let all = ["confout.gro", "ener.edr", "md.log", "state.cpt", "traj.trr", "traj_comp.xtc"];
+    assert_eq!(dir.names(), all);
+
+    let ours = xtc::read_file(&dir.path("traj_comp.xtc")).unwrap();
+    let theirs = xtc::read_file(&input(&format!("{NAME}.xtc"))).unwrap();
+    assert_eq!(ours.len(), 5);
+    assert_eq!(theirs.len(), 5);
+    for (a, b) in ours.iter().zip(&theirs) {
+        assert_eq!(
+            (a.step, a.time, a.precision, a.x.len()),
+            (b.step, b.time, b.precision, b.x.len())
+        );
+        for (a, b) in a.x.iter().flatten().zip(b.x.iter().flatten()) {
+            // One unit of the compressed format.
+            assert!((a - b).abs() < 1.01 / 2000.0, "{a} {b}");
+        }
+    }
+
+    let ours = gro::read_file(&dir.path("confout.gro")).unwrap();
+    let theirs = gro::read_file(&input(&format!("{NAME}.gro"))).unwrap();
+    assert_eq!((&ours.title, &ours.atoms), (&theirs.title, &theirs.atoms));
+    let near = |a: &[[f32; 3]], b: &[[f32; 3]], bound: f32| {
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().flatten().zip(b.iter().flatten()) {
+            assert!((a - b).abs() < bound, "{a} {b}");
+        }
+    };
+    near(&ours.x, &theirs.x, 0.0011);
+    near(&ours.v, &theirs.v, 0.003);
+
+    let ours = trr::read_file(&dir.path("traj.trr")).unwrap();
+    let theirs = trr::read_file(&input(&format!("{NAME}.trr"))).unwrap();
+    assert_eq!(ours.len(), theirs.len());
+    for (a, b) in ours.iter().zip(&theirs) {
+        assert_eq!((a.step, a.time, a.lambda, a.natoms), (b.step, b.time, b.lambda, b.natoms));
+        assert_eq!(a.f.is_some(), b.f.is_some());
+        near(&a.x.as_ref().unwrap().to_f32(), &b.x.as_ref().unwrap().to_f32(), 1e-5);
+        near(&a.v.as_ref().unwrap().to_f32(), &b.v.as_ref().unwrap().to_f32(), 3e-3);
+    }
+
+    let ours = edr::EdrFile::read(&dir.path("ener.edr")).unwrap();
+    let theirs = edr::EdrFile::read(&input(&format!("{NAME}.edr"))).unwrap();
+    assert_eq!(ours.names, theirs.names);
+    let steps = |f: &edr::EdrFile| f.frames.iter().map(|f| f.step).collect::<Vec<_>>();
+    assert_eq!(steps(&ours), steps(&theirs));
+
+    let end = Checkpoint::read(&dir.path("state.cpt")).unwrap();
+    assert_eq!((end.header.step, end.header.simulation_part), (20, 1));
+    let files: Vec<&str> = end.output_files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(files, ["md.log", "traj.trr", "traj_comp.xtc", "ener.edr"]);
+}
+
+/// A run that ended after a checkpoint goes on from there, and its files are those of the
+/// run without interruption, whatever had been written after the checkpoint.
+#[test]
+fn an_appended_run_gives_the_same_files() {
+    for name in ["mdrun-files", "md-nosehoover", "vv-nosehoover", "sd"] {
+        let dir = Scratch::new(&format!("append-{name}"));
+        dir.mdrun(name, "-deffnm run -cpt 0 -cpnum").unwrap();
+        let files: Vec<String> = dir.names().into_iter().filter(|n| !n.ends_with("cpt")).collect();
+        let before: Vec<_> = files.iter().map(|f| dir.read(f)).collect();
+        dir.mdrun(name, "-deffnm run -cpi run_step10.cpt").unwrap();
+        for (file, before) in files.iter().zip(before) {
+            let now = dir.read(file);
+            if file == "run.log" {
+                let known = &Checkpoint::read(&dir.path("run_step10.cpt")).unwrap().output_files[0];
+                let start = usize::try_from(known.offset).unwrap();
+                assert_eq!(now[..start], before[..start]);
+                let rest = std::str::from_utf8(&now[start..]).unwrap();
+                assert!(rest.starts_with("\nRestarting from checkpoint"), "{rest}");
+                assert!(rest.contains("Part 2, from step 10, until step 20\n"));
+            } else {
+                assert!(now == before, "{name}: {file}");
+            }
+        }
+        // The structure is written again, and the one before is kept.
+        assert!(dir.path("#run.gro.1#").exists());
+    }
+}
+
+#[test]
+fn new_files_get_the_number_of_the_part() {
+    let dir = Scratch::new("parts");
+    dir.mdrun("mdrun-files", "-deffnm run -nsteps 10").unwrap();
+    // The number of steps on the command line counts from the checkpoint.
+    dir.mdrun("mdrun-files", "-deffnm run -cpi -noappend -nsteps 5").unwrap();
+    let ending = |e: &str| format!("run.part0002.{e}");
+    for e in ["edr", "gro", "log", "trr", "xtc"] {
+        assert!(dir.path(&ending(e)).exists(), "{e}");
+    }
+    assert!(dir.log("run.part0002.log").contains("Part 2, from step 10, until step 15\n"));
+    let end = Checkpoint::read(&dir.path("run.cpt")).unwrap();
+    assert_eq!((end.header.step, end.header.simulation_part), (15, 2));
+    assert_eq!(Checkpoint::read(&dir.path("run_prev.cpt")).unwrap().header.step, 10);
+    // Numbered files cannot be appended to: the next part follows without being asked for.
+    let error = dir.mdrun("mdrun-files", "-deffnm run -cpi -append").unwrap_err();
+    assert!(error.contains("-noappend"), "{error}");
+    // Files that are named otherwise than those of the checkpoint are not guessed.
+    assert!(dir.mdrun("mdrun-files", "-deffnm other -cpi run.cpt").is_err());
+    assert!(!dir.path("other.log").exists());
+}
+
+/// The files that are there stay as they are when a run cannot go on.
+#[test]
+fn changed_files_are_not_appended_to() {
+    let dir = Scratch::new("changed");
+    dir.mdrun("mdrun-files", "-deffnm run -cpt 0 -cpnum").unwrap();
+    let names = dir.names();
+    let energies = dir.read("run.edr");
+    let trajectory = dir.read("run.trr");
+
+    let mut other = energies.clone();
+    other[1000] ^= 1;
+    std::fs::write(dir.path("run.edr"), &other).unwrap();
+    let go_on = "-deffnm run -cpi run_step10.cpt";
+    let error = dir.mdrun("mdrun-files", go_on).unwrap_err();
+    assert!(error.contains("run.edr has been replaced or changed"), "{error}");
+    assert!(dir.read("run.trr") == trajectory && dir.read("run.edr") == other);
+
+    std::fs::write(dir.path("run.edr"), &energies[..100]).unwrap();
+    assert!(dir.mdrun("mdrun-files", go_on).is_err());
+
+    std::fs::remove_file(dir.path("run.edr")).unwrap();
+    let error = dir.mdrun("mdrun-files", go_on).unwrap_err();
+    assert!(error.contains("run.edr") && error.contains("-noappend"), "{error}");
+    std::fs::write(dir.path("run.edr"), &energies).unwrap();
+
+    // Another program has the files open.
+    let log = std::fs::File::open(dir.path("run.log")).unwrap();
+    log.lock().unwrap();
+    let error = dir.mdrun("mdrun-files", go_on).unwrap_err();
+    assert!(error.contains("locked"), "{error}");
+    assert!(dir.read("run.trr") == trajectory);
+    drop(log);
+
+    // The wrong system.
+    assert!(dir.mdrun("md-nve", go_on).is_err());
+    assert_eq!(dir.names(), names);
+    dir.mdrun("mdrun-files", go_on).unwrap();
+}
+
+#[test]
+fn runs_end_when_they_are_told_to() {
+    let dir = Scratch::new("end");
+    // No end, but for the time: 0.99 * 0.36 s, seen at the next search for pairs.
+    let text = dir.mdrun("md-vrescale", "-nsteps -1 -maxh 0.0001 -cpt -1").unwrap();
+    assert!(text.contains("the time is up"), "{text}");
+    let end = Checkpoint::read(&dir.path("state.cpt")).unwrap();
+    assert!(end.header.step > 0 && end.header.step % 10 == 0);
+    // The run is not complete, so there is no final structure.
+    assert!(!dir.path("confout.gro").exists());
+
+    let text = dir.mdrun("md-vrescale", "-nsteps 0 -noconfout -deffnm a -v").unwrap();
+    assert!(text.contains("step 0\n"), "{text}");
+    assert!(dir.path("a.edr").exists());
+    assert!(!dir.path("a.gro").exists() && !dir.path("a.cpt").exists());
+}
+
+#[test]
+fn existing_files_are_backed_up() {
+    let dir = Scratch::new("backup");
+    dir.mdrun("md-vrescale", "-nsteps 2").unwrap();
+    let first = dir.log("md.log");
+    // A first part may have -cpi already.
+    dir.mdrun("md-vrescale", "-nsteps 1 -cpi none.cpt").unwrap();
+    assert_eq!(dir.log("#md.log.1#"), first);
+    for name in ["#confout.gro.1#", "#ener.edr.1#", "#traj.trr.1#", "state_prev.cpt"] {
+        assert!(dir.path(name).exists(), "{name}");
+    }
+    assert!(dir.mdrun("md-vrescale", "-cpi none.cpt -append").is_err());
+}
+
+#[test]
+fn what_cannot_be_done_is_refused_before_files_change() {
+    let dir = Scratch::new("refused");
+    for more in [
+        "-ntomp 4",
+        "-ntmpi 2",
+        "-nb gpu",
+        "-pme some",
+        "-tunepme",
+        "-nsteps -3",
+        "-nsteps x",
+        "-stepout 0",
+        "-maxh nan",
+        "-c end.pdb",
+        "-multidir a b",
+    ] {
+        let error = dir.mdrun("md-vrescale", more).unwrap_err();
+        assert!(!error.is_empty(), "{more}");
+        assert!(dir.names().is_empty(), "{more}: {:?}", dir.names());
+    }
+    assert!(dir.mdrun("missing", "").unwrap_err().contains("missing.tpr"));
+    let help = dir.mdrun("md-vrescale", "-h").unwrap();
+    assert!(help.contains("-deffnm") && dir.names().is_empty());
+}

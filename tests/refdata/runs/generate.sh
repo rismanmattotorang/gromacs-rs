@@ -54,6 +54,7 @@ make() {
     cp "$name.tpr" "$OUT/$name.tpr"
     cp "$name.run$part.edr" "$OUT/$name.edr"
     cp "$name.run$part.trr" "$OUT/$name.trr"
+    for ext in ${MORE:-}; do cp "$name.run$part.$ext" "$OUT/$name.$ext"; done
     cp "$name.run$part.log" "${KEEP_LOGS:-$WORK}/$name.log" 2>/dev/null || true
     echo "ok    $name"
 }
@@ -135,6 +136,10 @@ make md-tilted        tilted "integrator=md;deform=0 0 0 0 0 0.2;tcoupl=v-rescal
 
 # Runs that go on from a checkpoint at step 10; the files are those of the second part.
 DB="$ROOT/vendors/gromacs/src/testutils/simulationdatabase"
+MORE="xtc gro"
+make mdrun-files      alanine_vsite_solvated "integrator=md;$SOLUTE;tcoupl=v-rescale;nstxout-compressed=5;compressed-x-grps=Protein;compressed-x-precision=2000;nstfout=20"
+MORE=""
+
 HALF=10
 make cpt-md           spc216 "integrator=md;tcoupl=v-rescale;pcoupl=parrinello-rahman;nsttcouple=5;nstpcouple=5;nstcalcenergy=5;nstenergy=5"
 make cpt-solute       alanine_vsite_solvated "integrator=md;$SOLUTE;$PME;tcoupl=nose-hoover;pcoupl=c-rescale;comm-grps=Protein Water"

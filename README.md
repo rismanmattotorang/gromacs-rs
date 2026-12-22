@@ -203,6 +203,17 @@ cargo xtask validate F0
 cargo xtask bench F0
 ```
 
+A run input file that GROMACS wrote can be simulated on one thread, and an interrupted run
+goes on from its checkpoint:
+
+```bash
+cargo build --release -p gmx-cli
+target/release/gmx mdrun -s topol.tpr -deffnm run
+target/release/gmx mdrun -s topol.tpr -deffnm run -cpi
+```
+
+This is a reference engine: correct, not fast.
+
 Using the substrate (`cargo run -p gmx-core --example readme`):
 
 ```rust
@@ -248,7 +259,8 @@ crates/gmx-bonded    L1 bonded forces, listed pairs, position restraints (scalar
 crates/gmx-nbnxm     L1 non-bonded parameters, tables, pair search, reference kernel
 crates/gmx-pme       L1 PME, plain Ewald sum, long-range corrections
 crates/gmx-constraints L1 SETTLE, SHAKE, RATTLE, LINCS, virtual sites
-crates/gmx-integrate L2 leap-frog, velocity Verlet, SD, BD, coupling, COM removal, forces of a step, energy output
+crates/gmx-integrate L2 leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output
+crates/gmx-cli       L6 the program gmx: mdrun (one thread)
 crates/gmx-oracle    C-ABI shim over the pinned C++ GROMACS, differential tests
 crates/gmx-testkit   deterministic generators, standard boxes, bit and ulp comparisons
 xtask/               vendors · oracle · check · validate · bench

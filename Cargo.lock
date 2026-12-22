@@ -34,6 +34,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gmx-cli"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-integrate",
+ "gmx-io",
+ "gmx-testkit",
+ "gmx-topology",
+]
+
+[[package]]
 name = "gmx-constraints"
 version = "0.1.0"
 dependencies = [

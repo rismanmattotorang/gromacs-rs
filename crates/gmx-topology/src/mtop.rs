@@ -332,6 +332,37 @@ impl Mtop {
         })
     }
 
+    /// Number and name of the residue of each atom (`AtomProxy::residueNumber`): residues
+    /// of small molecules are numbered through, after the numbers of the large ones.
+    #[must_use]
+    pub fn residue_of_atoms(&self) -> Vec<(i32, &str)> {
+        let mut highest = self.max_res_number_not_renumbered;
+        let mut out = Vec::new();
+        for block in &self.molblock {
+            let kind = usize::try_from(block.type_).ok().and_then(|t| self.moltype.get(t));
+            let Some(atoms) = kind.map(|k| &k.atoms) else { continue };
+            let count = i32::try_from(atoms.resinfo.len()).unwrap_or(i32::MAX);
+            let renumber = count <= self.max_residues_per_molecule_to_trigger_renumber;
+            for _ in 0..block.nmol {
+                for atom in &atoms.atom {
+                    let residue =
+                        usize::try_from(atom.resind).ok().and_then(|r| atoms.resinfo.get(r));
+                    out.push(match residue {
+                        Some(r) if renumber => {
+                            (highest.wrapping_add(1).wrapping_add(atom.resind), r.name.as_str())
+                        }
+                        Some(r) => (r.nr, r.name.as_str()),
+                        None => (0, ""),
+                    });
+                }
+                if renumber {
+                    highest = highest.wrapping_add(count);
+                }
+            }
+        }
+        out
+    }
+
     /// Number of interactions of function `f` in the whole system
     /// (`gmx_mtop_ftype_count`).
     #[must_use]

@@ -1,0 +1,864 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// This file is part of the GROMACS molecular simulation package.
+//
+// Copyright 1991- The GROMACS Authors
+// and the project initiators Erik Lindahl, Berk Hess and David van der Spoel.
+// Consult the AUTHORS/COPYING files and https://www.gromacs.org for details.
+//
+// GROMACS is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public License
+// as published by the Free Software Foundation; either version 2.1
+// of the License, or (at your option) any later version.
+//
+// GROMACS is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with GROMACS; if not, see
+// https://www.gnu.org/licenses, or write to the Free Software Foundation,
+// Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA.
+//
+// If you want to redistribute modifications to GROMACS, please
+// consider that scientific software is very special. Version
+// control is crucial - bugs must be traceable. We will be happy to
+// consider code for inclusion in the official distribution, but
+// derived work must not be called official GROMACS. Details are found
+// in the README & COPYING files - if they are missing, get the
+// official version at https://www.gromacs.org.
+//
+// Ported to Rust for gromacs-rs by the Gaussian R&D Team.
+// Ported from: src/gromacs/mdrun/runner.cpp, src/gromacs/mdrun/legacymdrunoptions.cpp,
+//   src/gromacs/mdrunutility/handlerestart.cpp, src/gromacs/mdlib/mdoutf.cpp,
+//   src/gromacs/mdlib/checkpointhandler.cpp, src/gromacs/mdlib/stophandler.cpp,
+//   src/gromacs/fileio/gmxfio.cpp @ ee69e670
+
+//! `gmx mdrun`: runs the simulation of a run input file.
+//!
+//! The names of the options and files are those of upstream, and so is how a run goes on
+//! from a checkpoint: files are truncated to what they were at the checkpoint, after a check
+//! that they still are the same (`-append`), or new files with the number of the part are
+//! written (`-noappend`).
+//!
+//! One thread computes everything. Options that ask for something else are refused.
+//!
+//! Not ported: signals (a run that is interrupted goes on from its last checkpoint), the
+//! timings at the end, the parameters of the run in the log file, `.tng` and `.h5md`
+//! trajectories, structures at the end in other formats than `.gro`, and all that
+//! [`gmx_integrate::dynamics`] does not do.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use gmx_core::pbc::PbcType;
+use gmx_core::{GmxError, GmxResult, RVec};
+use gmx_integrate::dynamics::{
+    Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice, TrajectoryFrame,
+};
+use gmx_io::cpt::{Checkpoint, OutputFile};
+use gmx_io::edr::{self, EdrFrame};
+use gmx_io::gro::{self, GroAtom};
+use gmx_io::kvt::KvtValue;
+use gmx_io::md5::md5;
+use gmx_io::tpr::{self, InputRec};
+use gmx_io::trr::{self, TrrFrame, TrrVecs};
+use gmx_io::xdr::XdrWriter;
+use gmx_io::xtc;
+use gmx_topology::Mtop;
+use gmx_topology::mtop::AtomGroupType;
+use gmx_topology::whole::make_molecules_whole;
+
+use crate::options::{Kind, Opt, Options, help, say};
+
+const OPTIONS: [Opt; 27] = [
+    Opt { name: "s", kind: Kind::Value(Some("topol.tpr")), help: "run input" },
+    Opt { name: "cpi", kind: Kind::OptionalValue("state.cpt"), help: "checkpoint to go on from" },
+    Opt { name: "o", kind: Kind::Value(Some("traj.trr")), help: "trajectory" },
+    Opt { name: "x", kind: Kind::Value(Some("traj_comp.xtc")), help: "compressed trajectory" },
+    Opt { name: "cpo", kind: Kind::Value(Some("state.cpt")), help: "checkpoint" },
+    Opt { name: "c", kind: Kind::Value(Some("confout.gro")), help: "final structure" },
+    Opt { name: "e", kind: Kind::Value(Some("ener.edr")), help: "energies" },
+    Opt { name: "g", kind: Kind::Value(Some("md.log")), help: "log" },
+    Opt { name: "deffnm", kind: Kind::Value(None), help: "name for all files not given" },
+    Opt { name: "nsteps", kind: Kind::Value(Some("-2")), help: "steps, -1: no end, -2: input" },
+    Opt { name: "cpt", kind: Kind::Value(Some("15")), help: "minutes between checkpoints" },
+    Opt { name: "cpnum", kind: Kind::Switch(false), help: "keep and number checkpoints" },
+    Opt { name: "append", kind: Kind::Switch(true), help: "go on in the files of the run" },
+    Opt {
+        name: "confout",
+        kind: Kind::Switch(true),
+        help: "write structure and checkpoint at end",
+    },
+    Opt { name: "maxh", kind: Kind::Value(Some("-1")), help: "stop after 0.99 times these hours" },
+    Opt { name: "v", kind: Kind::Switch(false), help: "tell about the progress" },
+    Opt { name: "stepout", kind: Kind::Value(Some("100")), help: "steps between such messages" },
+    Opt { name: "nt", kind: Kind::Value(Some("0")), help: "threads: 0 or 1" },
+    Opt { name: "ntmpi", kind: Kind::Value(Some("0")), help: "ranks: 0 or 1" },
+    Opt { name: "ntomp", kind: Kind::Value(Some("0")), help: "threads per rank: 0 or 1" },
+    Opt { name: "nb", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
+    Opt { name: "pme", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
+    Opt { name: "bonded", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
+    Opt { name: "update", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
+    Opt { name: "reprod", kind: Kind::Switch(false), help: "always the case" },
+    Opt { name: "h", kind: Kind::Switch(false), help: "show this text" },
+    Opt { name: "tunepme", kind: Kind::Switch(false), help: "not done" },
+];
+
+const VERSION: &str = concat!("gromacs-rs ", env!("CARGO_PKG_VERSION"));
+
+/// Bytes at the end of a file that its checksum covers.
+const CHECKSUM_BYTES: u64 = 1 << 20;
+
+fn invalid(m: impl Into<String>) -> GmxError {
+    GmxError::InvalidInput(m.into())
+}
+
+fn mismatch(m: impl Into<String>) -> GmxError {
+    GmxError::InconsistentInput(m.into())
+}
+
+fn failed(what: &str, path: &Path) -> impl FnOnce(std::io::Error) -> GmxError {
+    let path = path.display().to_string();
+    let what = what.to_owned();
+    move |e| GmxError::FileIo(format!("cannot {what} {path}: {e}"))
+}
+
+/// The names of the files of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Names {
+    input: PathBuf,
+    /// Checkpoint to go on from.
+    from: Option<PathBuf>,
+    checkpoint: PathBuf,
+    trajectory: PathBuf,
+    compressed: PathBuf,
+    structure: PathBuf,
+    energies: PathBuf,
+    log: PathBuf,
+}
+
+impl Names {
+    fn new(options: &Options) -> GmxResult<Self> {
+        let name = |option: &str, extension: &str| -> GmxResult<PathBuf> {
+            let base = options.value("deffnm").filter(|_| !options.is_set(option));
+            let value = match base {
+                Some(base) => format!("{base}.{extension}"),
+                None => options.value(option).unwrap_or_default().to_owned(),
+            };
+            let path = PathBuf::from(&value);
+            match path.extension() {
+                None if path.file_name().is_some() => Ok(format!("{value}.{extension}").into()),
+                Some(e) if e == extension => Ok(path),
+                _ => {
+                    Err(invalid(format!("option '-{option}' needs a .{extension} file: '{value}'")))
+                }
+            }
+        };
+        let from = match options.value("cpi") {
+            None => None,
+            // Without a value the name is that of `-deffnm`.
+            Some(_) if options.is_bare("cpi") => match options.value("deffnm") {
+                Some(base) => Some(PathBuf::from(format!("{base}.cpt"))),
+                None => Some(name("cpi", "cpt")?),
+            },
+            Some(_) => Some(name("cpi", "cpt")?),
+        };
+        Ok(Self {
+            input: name("s", "tpr")?,
+            from,
+            checkpoint: name("cpo", "cpt")?,
+            trajectory: name("o", "trr")?,
+            compressed: name("x", "xtc")?,
+            structure: name("c", "gro")?,
+            energies: name("e", "edr")?,
+            log: name("g", "log")?,
+        })
+    }
+
+    /// The output files, but for checkpoints, get the number of the part in their name.
+    fn number(&mut self, part: i32) {
+        for path in [
+            &mut self.trajectory,
+            &mut self.compressed,
+            &mut self.structure,
+            &mut self.energies,
+            &mut self.log,
+        ] {
+            let extension = path.extension().unwrap_or_default().to_owned();
+            let mut end = std::ffi::OsString::from(format!("part{part:04}."));
+            end.push(extension);
+            path.set_extension(end);
+        }
+    }
+}
+
+/// Whether the name has the number of a part (`hasSuffixFromNoAppend`).
+fn is_numbered(name: &str) -> bool {
+    let Some((base, _)) = name.rsplit_once('.') else { return false };
+    let digits = base.rsplit_once(".part").map_or("", |(_, digits)| digits);
+    digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Gives an existing file another name, `#name.1#` and so on (`make_backup`).
+fn back_up(path: &Path, messages: &mut dyn Write) -> GmxResult<()> {
+    const MOST: u32 = 99;
+    if !path.exists() {
+        return Ok(());
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let free = (1..=MOST)
+        .map(|i| path.with_file_name(format!("#{name}.{i}#")))
+        .find(|p| !p.exists())
+        .ok_or_else(|| {
+            GmxError::FileIo(format!("there are {MOST} backups of {name} already, delete some"))
+        })?;
+    std::fs::rename(path, &free).map_err(failed("rename", path))?;
+    say(messages, &format!("Back Off! I just backed up {name} to {}\n", free.display()))
+}
+
+/// Checksum of the last megabyte before `length`, with its size.
+fn checksum(file: &mut File, length: u64, path: &Path) -> GmxResult<(usize, [u8; 16])> {
+    let size = length.min(CHECKSUM_BYTES);
+    file.seek(SeekFrom::Start(length - size)).map_err(failed("read", path))?;
+    let mut data = Vec::new();
+    file.take(size).read_to_end(&mut data).map_err(failed("read", path))?;
+    Ok((data.len(), md5(&data)))
+}
+
+/// An output file that a checkpoint knows.
+#[derive(Debug)]
+struct Output {
+    path: PathBuf,
+    file: BufWriter<File>,
+    length: u64,
+}
+
+impl Output {
+    fn create(path: &Path, messages: &mut dyn Write) -> GmxResult<Self> {
+        back_up(path, messages)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(failed("create", path))?;
+        Ok(Self { path: path.to_owned(), file: BufWriter::new(file), length: 0 })
+    }
+
+    /// Opens a file and checks that it starts with what it had at the checkpoint
+    /// (`checkOutputFile`). Nothing is changed.
+    fn open(known: &OutputFile) -> GmxResult<Self> {
+        let path = PathBuf::from(&known.name);
+        let length = u64::try_from(known.offset)
+            .map_err(|_| mismatch(format!("the checkpoint has no length of {}", known.name)))?;
+        let mut file =
+            OpenOptions::new().read(true).write(true).open(&path).map_err(failed("open", &path))?;
+        let now = file.metadata().map_err(failed("read", &path))?.len();
+        let changed = || {
+            mismatch(format!(
+                "{} has been replaced or changed since the checkpoint; use -noappend to write \
+                 new files",
+                known.name
+            ))
+        };
+        if now < length {
+            return Err(changed());
+        }
+        if known.checksum_size != -1 {
+            let (size, sum) = checksum(&mut file, length, &path)?;
+            if i32::try_from(size).ok() != Some(known.checksum_size) || sum != known.checksum {
+                return Err(changed());
+            }
+        }
+        Ok(Self { path, file: BufWriter::new(file), length })
+    }
+
+    /// Removes what was written after the checkpoint.
+    fn truncate(&mut self) -> GmxResult<()> {
+        let length = self.length;
+        let file = self.file.get_mut();
+        file.set_len(length)
+            .and_then(|()| file.seek(SeekFrom::Start(length)))
+            .map(|_| ())
+            .map_err(failed("truncate", &self.path))
+    }
+
+    fn write(&mut self, data: &[u8]) -> GmxResult<()> {
+        self.file.write_all(data).map_err(failed("write", &self.path))?;
+        self.length += data.len() as u64;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> GmxResult<()> {
+        self.file.flush().map_err(failed("write", &self.path))
+    }
+
+    /// What a checkpoint stores of the file, which is on disk afterwards.
+    fn position(&mut self) -> GmxResult<OutputFile> {
+        self.flush()?;
+        let (length, path) = (self.length, &self.path);
+        let file = self.file.get_mut();
+        file.sync_all().map_err(failed("write", path))?;
+        let (size, checksum) = checksum(file, length, path)?;
+        file.seek(SeekFrom::Start(length)).map_err(failed("write", path))?;
+        let too_large = |_| GmxError::Range(format!("{} is too large", path.display()));
+        Ok(OutputFile {
+            name: path.to_string_lossy().into_owned(),
+            offset: i64::try_from(length).map_err(too_large)?,
+            checksum_size: i32::try_from(size).map_err(too_large)?,
+            checksum,
+        })
+    }
+}
+
+/// The date and time (UTC) of a point in time.
+fn date(at: SystemTime) -> String {
+    let seconds = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (days, second) = (seconds / 86_400, seconds % 86_400);
+    // Days of the civil calendar, counted from 1 March of the year 0.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let day_of_era = z % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let (h, m, s) = (second / 3600, second / 60 % 60, second % 60);
+    format!("{year}-{month:02}-{day:02} {h:02}:{m:02}:{s:02} UTC")
+}
+
+/// When to write checkpoints and when to stop.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    start: Instant,
+    /// Seconds between checkpoints, none if negative.
+    checkpoint_period: f64,
+    next_checkpoint: u32,
+    keep_all: bool,
+    at_end: bool,
+    /// Seconds after which the run stops, none if not positive.
+    most: f64,
+}
+
+impl Limits {
+    fn checkpoint_is_due(&self) -> bool {
+        let period = self.checkpoint_period;
+        period == 0.0
+            || period > 0.0
+                && self.start.elapsed().as_secs_f64() >= f64::from(self.next_checkpoint) * period
+    }
+
+    fn time_is_up(&self) -> bool {
+        self.most > 0.0 && self.start.elapsed().as_secs_f64() > self.most
+    }
+}
+
+/// All that a run writes.
+struct Files<'a> {
+    messages: &'a mut dyn Write,
+    names: Names,
+    log: Output,
+    trajectory: Option<Output>,
+    compressed: Option<Output>,
+    energies: Output,
+    precision: f32,
+    /// Atoms in the compressed trajectory, if not all.
+    compressed_atoms: Option<Vec<usize>>,
+    limits: Limits,
+    last: Option<DynamicsState>,
+}
+
+impl Files<'_> {
+    fn outputs(&mut self) -> impl Iterator<Item = &mut Output> {
+        [Some(&mut self.log), self.trajectory.as_mut(), self.compressed.as_mut()]
+            .into_iter()
+            .chain([Some(&mut self.energies)])
+            .flatten()
+    }
+}
+
+/// The name of a checkpoint with something before its extension.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_stem().unwrap_or_default().to_owned();
+    name.push(format!("{suffix}.cpt"));
+    path.with_file_name(name)
+}
+
+impl DynamicsOutput for Files<'_> {
+    fn trajectory(&mut self, frame: &TrajectoryFrame<'_>) -> GmxResult<()> {
+        if let (Some(out), Some(x)) = (&mut self.compressed, frame.x_compressed) {
+            let mut w = XdrWriter::new();
+            let part: Vec<RVec>;
+            let x = if let Some(atoms) = &self.compressed_atoms {
+                part = atoms.iter().map(|&i| x[i]).collect();
+                &part
+            } else {
+                x
+            };
+            let time = frame.time as f32;
+            xtc::write_frame(&mut w, frame.step, time, frame.box_, x, self.precision)?;
+            out.write(w.as_bytes())?;
+        }
+        if frame.x.is_none() && frame.v.is_none() && frame.f.is_none() {
+            return Ok(());
+        }
+        let Some(out) = &mut self.trajectory else { return Ok(()) };
+        let single = |v: Option<&[RVec]>| v.map(|v| TrrVecs::Single(v.to_vec()));
+        let natoms = [frame.x, frame.v, frame.f].into_iter().flatten().map(<[RVec]>::len).max();
+        let mut w = XdrWriter::new();
+        trr::write_frame(
+            &mut w,
+            &TrrFrame {
+                double: false,
+                natoms: natoms.unwrap_or(0),
+                // The format has 32 bits for it.
+                step: frame.step as i32,
+                time: frame.time,
+                lambda: 0.0,
+                box_: Some(frame.box_.map(|v| v.map(f64::from))),
+                x: single(frame.x),
+                v: single(frame.v),
+                f: single(frame.f),
+            },
+        )?;
+        out.write(w.as_bytes())
+    }
+
+    fn energies(&mut self, frame: &EdrFrame) -> GmxResult<()> {
+        let mut w = XdrWriter::new();
+        edr::write_frame(&mut w, frame, false)?;
+        self.energies.write(w.as_bytes())?;
+        self.energies.flush()
+    }
+
+    fn log(&mut self, text: &str) -> GmxResult<()> {
+        self.log.write(text.as_bytes())?;
+        self.log.flush()
+    }
+
+    fn wants_checkpoint(&mut self, _step: i64, last: bool) -> bool {
+        self.limits.checkpoint_is_due() || last && self.limits.at_end
+    }
+
+    fn checkpoint(&mut self, mut checkpoint: Checkpoint) -> GmxResult<()> {
+        self.limits.next_checkpoint = self.limits.next_checkpoint.saturating_add(1);
+        let step = checkpoint.header.step;
+        let now = date(SystemTime::now());
+        self.log(&format!("Writing checkpoint, step {step} at {now}\n\n"))?;
+        VERSION.clone_into(&mut checkpoint.header.version);
+        "gmx mdrun".clone_into(&mut checkpoint.header.program);
+        checkpoint.header.time_stamp = now;
+        checkpoint.output_files = self.outputs().map(Output::position).collect::<GmxResult<_>>()?;
+
+        // There is always a complete checkpoint, whatever happens.
+        let path = self.names.checkpoint.clone();
+        let new = with_suffix(&path, &format!("_step{step}"));
+        let mut file = File::create(&new).map_err(failed("create", &new))?;
+        file.write_all(&checkpoint.to_bytes()?)
+            .and_then(|()| file.sync_all())
+            .map_err(failed("write", &new))?;
+        if self.limits.keep_all {
+            return Ok(());
+        }
+        if path.exists() {
+            let old = with_suffix(&path, "_prev");
+            std::fs::rename(&path, old).map_err(failed("rename", &path))?;
+        }
+        std::fs::rename(&new, &path).map_err(failed("rename", &new))
+    }
+
+    fn last_state(&mut self, _step: i64, _time: f64, state: &DynamicsState) -> GmxResult<()> {
+        self.last = Some(state.clone());
+        Ok(())
+    }
+
+    fn notice(&mut self, step: i64, notice: Notice) {
+        let text = format!("\nStep {step}: {}", describe(&notice));
+        // A run does not end because nobody reads its messages.
+        let _ = self.log(&text).and_then(|()| say(self.messages, &text));
+    }
+}
+
+/// Refuses what one thread on a CPU cannot do.
+fn check_hardware(options: &Options) -> GmxResult<()> {
+    for name in ["nt", "ntmpi", "ntomp"] {
+        if !matches!(options.number::<i64>(name)?, Some(0 | 1)) {
+            return Err(GmxError::NotImplemented(format!(
+                "more than one thread or rank (-{name})"
+            )));
+        }
+    }
+    for name in ["nb", "pme", "bonded", "update"] {
+        match options.value(name) {
+            Some("auto" | "cpu") => {}
+            Some("gpu") => return Err(GmxError::NotImplemented(format!("GPUs (-{name} gpu)"))),
+            _ => return Err(invalid(format!("option '-{name}' takes auto or cpu"))),
+        }
+    }
+    if options.switch("tunepme") {
+        return Err(GmxError::NotImplemented("tuning of PME (-tunepme)".into()));
+    }
+    Ok(())
+}
+
+/// The checkpoint to go on from, and whether in the same files (`chooseStartingBehavior`).
+fn starting_point(options: &Options, names: &Names) -> GmxResult<Option<(Checkpoint, bool)>> {
+    let must_append = options.is_set("append") && options.switch("append");
+    let Some(path) = &names.from else { return Ok(None) };
+    if !path.exists() {
+        // The first part of a run may be started with -cpi, too.
+        if must_append {
+            return Err(mismatch(format!(
+                "cannot go on in the same files: there is no checkpoint {}",
+                path.display()
+            )));
+        }
+        return Ok(None);
+    }
+    let checkpoint = Checkpoint::read(path)?;
+    if !options.switch("append") {
+        return Ok(Some((checkpoint, false)));
+    }
+    let files = &checkpoint.output_files;
+    let own = [&names.log, &names.trajectory, &names.compressed, &names.energies];
+    let missing: Vec<&str> = files
+        .iter()
+        .map(|f| f.name.as_str())
+        .filter(|name| !own.contains(&&PathBuf::from(name)) || !Path::new(name).exists())
+        .collect();
+    let Some(log) = files.first().filter(|f| f.name.ends_with(".log")) else {
+        return Err(mismatch("the first output file in the checkpoint is not a log file"));
+    };
+    let numbered = is_numbered(&log.name);
+    if !missing.is_empty() {
+        return Err(mismatch(format!(
+            "some output files of the checkpoint are not there or not named as the output files \
+             of this run: {}. Name the files as before, or use -noappend to write new ones",
+            missing.join(", ")
+        )));
+    }
+    let other_precision = checkpoint.header.double_precision == Some(true);
+    if must_append && (numbered || other_precision) {
+        return Err(mismatch(
+            "cannot go on in the same files: the run before had other precision or numbered files",
+        ));
+    }
+    Ok(Some((checkpoint, !numbered && !other_precision)))
+}
+
+/// A parameter of the output.
+fn setting<'a>(ir: &'a InputRec, key: &str) -> Option<&'a KvtValue> {
+    ir.params.get_path(&["output-control", key])
+}
+
+/// What a run tells its user.
+fn describe(notice: &Notice) -> String {
+    match notice {
+        Notice::Constraints(report) => {
+            let mut out = String::new();
+            if let Some(lincs) = &report.lincs {
+                if let Some(d) = &lincs.deviations {
+                    out += &format!("LINCS: relative deviations of the constraints: {d:?}\n");
+                }
+                for w in &lincs.warnings {
+                    out += &format!("LINCS: a bond rotated too much: {w:?}\n");
+                }
+            }
+            if report.settle_failed {
+                out += "A water molecule could not be settled. Check for bad contacts and \
+                        reduce the time step if appropriate.\n";
+            }
+            if report.shake_failed {
+                out += "SHAKE did not converge.\n";
+            }
+            if out.is_empty() { "The constraints are not fulfilled.\n".to_owned() } else { out }
+        }
+        Notice::CenterOfMass(w) => {
+            let mut out = String::new();
+            if let Some(t) = w.temperature {
+                out += &format!("Large centre of mass motion of group {}: {t:.3} K\n", w.group);
+            }
+            if let Some(e) = w.rotation {
+                out += &format!("Large rotation of group {}: {e:.3} kJ/mol\n", w.group);
+            }
+            out
+        }
+        Notice::LargePressureScaling => "Pressure coupling changes the box by more than 1%. \
+             This may mean that the system is far from equilibrium.\n"
+            .to_owned(),
+        Notice::BoxCorrected => {
+            "The box was too skewed; it is replaced by an equivalent one.\n".to_owned()
+        }
+    }
+}
+
+/// Runs `gmx mdrun`.
+///
+/// # Errors
+/// For options that make no sense or ask for what is not there, for files that cannot be
+/// read or written, and when the simulation fails.
+pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
+    let options = Options::parse(&OPTIONS, args)?;
+    if options.switch("h") {
+        let text = help("gmx mdrun: runs a simulation of molecular dynamics.", &OPTIONS);
+        return say(messages, &text);
+    }
+    check_hardware(&options)?;
+    let positive = |name: &str| -> GmxResult<f64> {
+        options
+            .number::<f64>(name)?
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| invalid(format!("option '-{name}' needs a number")))
+    };
+    let limits = Limits {
+        start: Instant::now(),
+        checkpoint_period: positive("cpt")? * 60.0,
+        next_checkpoint: 1,
+        keep_all: options.switch("cpnum"),
+        at_end: options.switch("confout"),
+        most: positive("maxh")? * 0.99 * 3600.0,
+    };
+    let steps_wanted = options.number::<i64>("nsteps")?.unwrap_or(-2);
+    if steps_wanted < -2 {
+        return Err(invalid(format!("invalid number of steps: {steps_wanted}")));
+    }
+    let step_out = options.number::<i64>("stepout")?.filter(|&n| n > 0);
+    let step_out = step_out.ok_or_else(|| invalid("option '-stepout' needs a positive number"))?;
+
+    let mut names = Names::new(&options)?;
+    let input = tpr::read_file(&names.input)?;
+    let (Some(mut ir), Some(mtop)) = (input.ir, input.mtop) else {
+        return Err(mismatch(format!("{} has no parameters or topology", names.input.display())));
+    };
+    let start = starting_point(&options, &names)?;
+    if steps_wanted > -2 && start.is_some() {
+        // The number counts from the checkpoint.
+        ir.nsteps = -1;
+    }
+    let mut continuation = match &start {
+        Some((checkpoint, append)) => Some(Continuation::new(&ir, checkpoint, *append)?),
+        None => None,
+    };
+    if steps_wanted > -2 {
+        match &mut continuation {
+            Some(c) => c.set_num_steps(steps_wanted),
+            None => ir.nsteps = steps_wanted,
+        }
+    }
+    let run_input = continuation.as_ref().map_or(&ir, Continuation::input);
+    let append = start.as_ref().is_some_and(|(_, append)| *append);
+    if start.is_some() && !append {
+        names.number(run_input.simulation_part);
+    }
+
+    let writes = |keys: &[&str]| {
+        keys.iter().any(|key| matches!(setting(run_input, key), Some(KvtValue::Int(1..))))
+    };
+    let with_trajectory = writes(&["nstxout", "nstvout", "nstfout"]);
+    let with_compressed = writes(&["nstxout-compressed"]);
+    let dynamics_options = DynamicsOptions::default();
+
+    // Everything is tried without output first, so that no file changes for a run that
+    // cannot start.
+    match &continuation {
+        Some(c) => Dynamics::resume(c, &mtop, &input.state, dynamics_options, &mut ())?,
+        None => Dynamics::new(&ir, &mtop, &input.state, dynamics_options, &mut ())?,
+    };
+
+    let (log, trajectory, compressed, energies);
+    if append {
+        let known = start.iter().flat_map(|(c, _)| &c.output_files);
+        let mut open: Vec<Output> = known.map(Output::open).collect::<GmxResult<_>>()?;
+        if let Some(file) = open.first() {
+            lock(file)?;
+        }
+        open.iter_mut().try_for_each(Output::truncate)?;
+        let mut take =
+            |path: &Path| open.iter().position(|o| o.path == path).map(|i| open.swap_remove(i));
+        let missing = || mismatch("the checkpoint does not know the log and the energy file");
+        log = take(&names.log).ok_or_else(missing)?;
+        energies = take(&names.energies).ok_or_else(missing)?;
+        trajectory = take(&names.trajectory);
+        compressed = take(&names.compressed);
+        if with_trajectory != trajectory.is_some() || with_compressed != compressed.is_some() {
+            return Err(mismatch("the checkpoint is of a run with other trajectories"));
+        }
+    } else {
+        let mut create = |path: &Path| Output::create(path, messages);
+        log = create(&names.log)?;
+        lock(&log)?;
+        trajectory = with_trajectory.then(|| create(&names.trajectory)).transpose()?;
+        compressed = with_compressed.then(|| create(&names.compressed)).transpose()?;
+        energies = create(&names.energies)?;
+    }
+    let compressed_group = AtomGroupType::CompressedPositionOutput;
+    let in_group: Vec<usize> = (0..input.state.x.as_ref().map_or(0, Vec::len))
+        .filter(|&i| mtop.groups.group_of(compressed_group, i) == 0)
+        .collect();
+    let all = in_group.len() == input.state.x.as_ref().map_or(0, Vec::len);
+    let precision = match setting(run_input, "x-compression-precision") {
+        Some(KvtValue::Float(p)) => *p,
+        Some(KvtValue::Double(p)) => *p as f32,
+        _ => 1000.0,
+    };
+    let mut files = Files {
+        messages,
+        names,
+        log,
+        trajectory,
+        compressed,
+        energies,
+        precision,
+        compressed_atoms: (!all).then_some(in_group),
+        limits,
+        last: None,
+    };
+    let end = if run_input.nsteps < 0 {
+        "no end".to_owned()
+    } else {
+        format!("until step {}", run_input.init_step.saturating_add(run_input.nsteps))
+    };
+    let title = format!(
+        "{}{VERSION}: gmx mdrun, started at {}\nRun input {}, '{}', {} atoms\n",
+        if append {
+            "\nRestarting from checkpoint, appending to previous log file.\n\n"
+        } else {
+            ""
+        },
+        date(SystemTime::now()),
+        files.names.input.display(),
+        mtop.name,
+        mtop.natoms,
+    ) + &format!(
+        "Part {}, from step {}, {end}\n\n",
+        run_input.simulation_part, run_input.init_step
+    );
+    files.log(&title)?;
+    say(files.messages, &title)?;
+
+    let mut run = match &continuation {
+        Some(c) => Dynamics::resume(c, &mtop, &input.state, dynamics_options, &mut files)?,
+        None => Dynamics::new(&ir, &mtop, &input.state, dynamics_options, &mut files)?,
+    };
+    if !append {
+        let mut w = XdrWriter::new();
+        edr::write_names(&mut w, run.energy_names())?;
+        files.energies.write(w.as_bytes())?;
+    }
+    let verbose = options.switch("v");
+    let mut stopped = false;
+    loop {
+        let step = run.next_step();
+        let every = i64::from(run_input.nstlist);
+        let search = every <= 0 || step % every == 0;
+        let stop = !stopped && search && files.limits.time_is_up();
+        if stop {
+            stopped = true;
+            let text = format!("\nStep {step}: the time is up, this is the last step\n");
+            files.log(&text)?;
+            say(files.messages, &text)?;
+        }
+        if verbose && step % step_out == 0 {
+            say(files.messages, &format!("step {step}\n"))?;
+        }
+        if !run.step(stop, &mut files)? {
+            break;
+        }
+    }
+    let summary = run.log_summary()?;
+    let last_step = run.next_step() - 1;
+    let complete = run_input.nsteps >= 0 && last_step == run_input.init_step + run_input.nsteps;
+    drop(run);
+    if complete && options.switch("confout") {
+        write_structure(&mut files, run_input, &mtop)?;
+    }
+    let seconds = files.limits.start.elapsed().as_secs_f64();
+    files.log(&format!(
+        "{summary}\nFinished mdrun at step {last_step} after {seconds:.1} s, {}\n",
+        date(SystemTime::now())
+    ))?;
+    files.outputs().try_for_each(Output::flush)?;
+    say(files.messages, &format!("Finished at step {last_step} after {seconds:.1} s\n"))
+}
+
+/// Makes sure that no other run writes to the same files (`lockLogFile`).
+fn lock(log: &Output) -> GmxResult<()> {
+    match log.file.get_ref().try_lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(GmxError::FileIo(format!(
+            "{} is locked. Is the simulation running already?",
+            log.path.display()
+        ))),
+        Err(TryLockError::Error(e)) => Err(failed("lock", &log.path)(e)),
+    }
+}
+
+/// The structure at the end, with whole molecules unless the box deforms.
+fn write_structure(files: &mut Files<'_>, ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
+    let Some(state) = files.last.take() else { return Ok(()) };
+    let (mut x, b) = (state.x, state.barostat.box_);
+    if !ir.periodic_mols && ir.deform == [[0.0; 3]; 3] {
+        make_molecules_whole(mtop, PbcType::Xyz, &b, &mut x, None)?;
+    }
+    let atoms: Vec<GroAtom> = mtop
+        .residue_of_atoms()
+        .into_iter()
+        .zip(mtop.atoms())
+        .map(|((resnr, resname), atom)| GroAtom {
+            resnr,
+            resname: resname.to_owned(),
+            name: atom.name.to_owned(),
+        })
+        .collect();
+    say(files.messages, "\nWriting final coordinates.\n")?;
+    let path = files.names.structure.clone();
+    back_up(&path, files.messages)?;
+    gro::write_file(&path, &mtop.name, &atoms, &x, Some(&state.v), &b)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn names(line: &str) -> GmxResult<Names> {
+        let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        Names::new(&Options::parse(&OPTIONS, &args)?)
+    }
+
+    #[test]
+    fn files_get_their_names() {
+        let n = names("").unwrap();
+        assert_eq!(n.input, Path::new("topol.tpr"));
+        assert_eq!((n.from, n.log), (None, "md.log".into()));
+        let mut n = names("-deffnm dir/run.a -cpi -c end -s x.tpr").unwrap();
+        assert_eq!(n.input, Path::new("x.tpr"));
+        assert_eq!(n.from.as_deref(), Some(Path::new("dir/run.a.cpt")));
+        assert_eq!(n.energies, Path::new("dir/run.a.edr"));
+        n.number(2);
+        assert_eq!(n.structure, Path::new("end.part0002.gro"));
+        assert_eq!(n.energies, Path::new("dir/run.a.part0002.edr"));
+        assert_eq!(n.checkpoint, Path::new("dir/run.a.cpt"));
+        assert!(is_numbered("dir/run.a.part0002.log"));
+        assert!(!is_numbered("run.a.log") && !is_numbered("part0002"));
+        assert!(names("-o a.xtc").is_err() && names("-c a.pdb").is_err());
+        assert_eq!(names("-cpi b.cpt").unwrap().from.as_deref(), Some(Path::new("b.cpt")));
+    }
+
+    #[test]
+    fn dates_are_those_of_the_calendar() {
+        let at = |s| date(UNIX_EPOCH + Duration::from_secs(s));
+        assert_eq!(at(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(at(951_782_399), "2000-02-28 23:59:59 UTC");
+        assert_eq!(at(951_782_400), "2000-02-29 00:00:00 UTC");
+        assert_eq!(at(1_798_761_599), "2026-12-31 23:59:59 UTC");
+    }
+}

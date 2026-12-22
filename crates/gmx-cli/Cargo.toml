@@ -1,0 +1,28 @@
+[package]
+name = "gmx-cli"
+description = "gromacs-rs command line: the gmx program"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 6
+
+[[bin]]
+name = "gmx"
+path = "src/main.rs"
+
+[dependencies]
+gmx-core.workspace = true
+gmx-integrate.workspace = true
+gmx-io.workspace = true
+gmx-topology.workspace = true
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true
