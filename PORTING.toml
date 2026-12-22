@@ -521,8 +521,8 @@ note = "Shared by the listed and the non-bonded kernels"
 
 [[item]]
 rust = "crates/gmx-nbnxm/src/pairlist.rs"
-upstream = ["src/gromacs/nbnxm/pairlist.cpp", "src/gromacs/nbnxm/exclusionchecker.cpp"]
-symbols = ["PairlistSet::constructPairlists", "make_fep_list", "computeNumGlobalPerturbedExclusions"]
+upstream = ["src/gromacs/nbnxm/pairlist.cpp", "src/gromacs/nbnxm/grid.cpp", "src/gromacs/nbnxm/gridset.cpp", "src/gromacs/nbnxm/exclusionchecker.cpp"]
+symbols = ["PairlistSet::constructPairlists", "make_fep_list", "effective_buffer_1x1_vs_MxN", "minimum_subgrid_size_xy", "Grid::generateAndFill2D", "computeNumGlobalPerturbedExclusions"]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-nbnxm/tests/pair_search_and_kernel.rs", "crates/gmx-nbnxm/tests/perturbed.rs", "crates/gmx-oracle/tests/whole_systems.rs"]

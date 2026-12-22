@@ -40,18 +40,20 @@
 
 use gmx_bonded::listed::{ListedOutput, ListedPerturbation, ListedSetup};
 use gmx_bonded::posres::RestraintFrame;
-use gmx_core::pbc::{NUM_SHIFT_VECTORS, Pbc};
+use gmx_core::pbc::{NUM_SHIFT_VECTORS, Pbc, PbcType};
 use gmx_core::softcore::{SoftCoreParameters, SoftcoreType};
-use gmx_core::{GmxError, GmxResult, RVec};
+use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_io::tpr::{FepVals, InputRec};
 use gmx_nbnxm::InteractionConstants;
 use gmx_nbnxm::constants::{LjPmeCombination, VdwType, lj_pme_grid_parameters};
 use gmx_nbnxm::kernel_ref::{KernelOutput, LjParameters, PairList};
-use gmx_nbnxm::pairlist::{num_perturbed_exclusions, take_perturbed_pairs};
+use gmx_nbnxm::pairlist::{
+    add_distant_exclusions, num_perturbed_exclusions, perturbed_list_radius, take_perturbed_pairs,
+};
 use gmx_nbnxm::perturbed::{
     NonbondedLambda, PerturbedAtoms, PerturbedKernel, PerturbedList, PerturbedOutput, PerturbedWork,
 };
-use gmx_topology::{InteractionFunction as F, LocalTopology, Mtop};
+use gmx_topology::{InteractionFunction as F, ListOfLists, LocalTopology, Mtop};
 
 use super::{ForceStep, add_group_energies, lj_grid};
 use crate::energy::data::{EnergyData, LambdaComponent, PairEnergy};
@@ -180,20 +182,40 @@ impl Perturbation {
         current.into_iter().chain(self.foreign.iter().copied())
     }
 
-    /// Takes the perturbed pairs out of a new pair list.
+    /// Takes the perturbed pairs out of a new pair list, made for `x` in the box `b` with a
+    /// radius of `rlist`, and adds the excluded ones that are a bit farther apart.
     ///
     /// # Errors
     /// `InconsistentInput` when an excluded pair that the Ewald grid acts on is not in it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn take_pairs(
         &self,
         list: &mut PairList,
+        x: &[RVec],
+        b: &Matrix3,
+        rlist: f32,
+        exclusions: &ListOfLists,
         energy_group: &[u16],
         num_groups: usize,
     ) -> GmxResult<PerturbedList> {
         if !self.any_atom {
             return Ok(PerturbedList::default());
         }
-        let taken = take_perturbed_pairs(list, &self.is_perturbed, energy_group, num_groups)?;
+        let perturbed = &self.is_perturbed;
+        let mut taken = take_perturbed_pairs(list, perturbed, energy_group, num_groups)?;
+        let pbc = PbcType::Xyz;
+        let radii = [rlist, perturbed_list_radius(x, pbc, b, rlist)];
+        add_distant_exclusions(
+            &mut taken,
+            x,
+            pbc,
+            b,
+            radii,
+            perturbed,
+            exclusions,
+            energy_group,
+            num_groups,
+        )?;
         let missing = self.num_exclusions.map_or(0, |n| n.saturating_sub(taken.num_excluded()));
         if missing == 0 {
             return Ok(taken);

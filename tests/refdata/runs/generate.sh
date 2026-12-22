@@ -250,10 +250,21 @@ fep fep-lengths-md    lengths "init-lambda-state=1;bonded-lambdas=0 0.1 0.3 0.6 
 fep fep-lengths-sd    lengths "init-lambda-state=2;integrator=sd;tcoupl=no;tau-t=1;delta-lambda=0.01;nstdhdl=5"
 fep fep-lengths-shake lengths "init-lambda-state=1;constraint-algorithm=shake;delta-lambda=0.02;nstdhdl=5"
 fep fep-lengths-vv    lengths "init-lambda-state=1;integrator=md-vv;tcoupl=v-rescale;delta-lambda=0.01;nstdhdl=5"
+# A decoupled molecule of two atoms that are a bit farther apart than the radius of the list.
+cp -R "$ROOT/vendors/gromacs/src/testutils/simulationdatabase/freeenergy/transformAtoB" fep-long
+awk 'NR == 1 { print } NR == 2 { print $1 - 7; next } NR == 3 { print; x = substr($0, 21, 8); y = substr($0, 29, 8) }
+    NR == 4 { printf "%s%8.3f%8.3f%s\n", substr($0, 1, 20), x - 1.08, y, z }
+    NR == 3 { z = substr($0, 37, 8) } NR > 11' fep-long/conf.gro > fep-long/fep.gro
+awk '/moleculetype/ && !done { print "[ moleculetype ]\nLNG 1\n[ atoms ]\n1 opls_136 1 ASN CB 1 0.5 12.011\n2 opls_140 1 ASN HB1 1 -0.5 12.011"
+        print "[ bonds ]\n1 2 1 1.08 50000"; done = 1; skip = 1; next }
+    /moleculetype/ { skip = 0 } !skip { sub(/^ASN/, "LNG"); print }' fep-long/topol.top > fep-long/fep.top
+LONG="couple-moltype=LNG;couple-intramol=no;couple-lambda0=vdw-q;couple-lambda1=none;init-lambda-state=2;sc-coul=yes;constraints=none;nstdhdl=5"
+fep fep-long          long "$LONG"
 fep fep-bd            flexible "integrator=bd;tcoupl=no;tau-t=0.02;bd-fric=0;dt=0.00005;init-lambda-state=1;delta-lambda=0.02;nstdhdl=5"
 fep fep-frozen        flexible "init-lambda-state=1;delta-lambda=0.02;freezegrps=Protein;freezedim=Y N Y;comm-mode=none;dt=0.0005;constraints=none;nstdhdl=5"
 fep fep-slab          coulandvdwtogether-net-charge "ewald-geometry=3dc;nstdhdl=5"
 HALF=10
+fep cpt-fep-vv        transformAtoB "integrator=md-vv;tcoupl=v-rescale;init-lambda-state=1;delta-lambda=0.02;nstdhdl=5"
 fep cpt-fep           transformAtoB "init-lambda-state=1;delta-lambda=0.02;nstdhdl=5"
 HALF=""
 

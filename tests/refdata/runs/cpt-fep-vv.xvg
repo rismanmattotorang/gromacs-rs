@@ -1,0 +1,18 @@
+@    title "dH/d\xl\f{} and \xD\f{}H"
+@    xaxis  label "Time (ps)"
+@    yaxis  label "dH/d\xl\f{} and \xD\f{}H (kJ/mol [\xl\f{}]\S-1\N)"
+@TYPE xy
+@ subtitle "T = 298 (K) "
+@ view 0.15, 0.15, 0.75, 0.85
+@ legend on
+@ legend box on
+@ legend loctype view
+@ legend 0.78, 0.8
+@ legend length 2
+@ s0 legend "dH/d\xl\f{} fep-lambda = 0.2500"
+@ s1 legend "\xD\f{}H \xl\f{} to 0.0000"
+@ s2 legend "\xD\f{}H \xl\f{} to 0.2500"
+@ s3 legend "\xD\f{}H \xl\f{} to 0.5000"
+0.0100 127.85580 -155.31842 -39.961661 5.5725381
+0.0150 106.72078 -179.83349 -61.310340 -6.1062244
+0.0200 36.301037 -167.17525 -62.241205 -12.016364

@@ -289,13 +289,15 @@ fn a_decoupled_molecule_must_fit_into_the_list_radius() {
         let tpr = load(name);
         let (ir, mtop) = (tpr.ir.as_ref().unwrap(), tpr.mtop.as_ref().unwrap());
         let mut x = positions(name);
-        x[1][2] += moved;
+        x[1][0] += moved;
         let mut c = ForceCalculator::new(ir, mtop, &x).unwrap();
         let mut e = EnergyData::new(c.num_energy_groups(), c.num_foreign_lambda());
         c.calculate(ALL, 0.0, &tpr.state.box_, &mut x, None, &mut e, &mut StepForces::default())
     };
     assert!(result("fep-together", 0.1).is_ok());
-    let error = result("fep-together", 1.07).unwrap_err();
+    // The list has a little more than its radius of 1.05 nm, as upstream.
+    assert!(result("fep-together", 1.05).is_ok());
+    let error = result("fep-together", 1.4).unwrap_err();
     assert!(matches!(&error, GmxError::InconsistentInput(e) if e.contains("beyond the pair-list")));
     // With a reaction field the kernel itself refuses pairs beyond the cut-off.
     assert!(result("fep-linear", 0.1).is_ok());

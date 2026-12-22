@@ -792,7 +792,15 @@ impl ForceCalculator {
         };
         let mut list = atom_pair_list(&x, PbcType::Xyz, b, self.rlist, &atoms)?;
         let perturbed = match &self.perturbation {
-            Some(p) => p.take_pairs(&mut list, &self.energy_group, self.num_energy_groups)?,
+            Some(p) => p.take_pairs(
+                &mut list,
+                &x,
+                b,
+                self.rlist,
+                &self.top.excls,
+                &self.energy_group,
+                self.num_energy_groups,
+            )?,
             None => PerturbedList::default(),
         };
         self.pairs = Some(SearchedPairs { list, perturbed, x, b: *b, shifts });

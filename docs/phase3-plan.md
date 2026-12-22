@@ -28,7 +28,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-8 | done, T0, perturbed atoms with soft cores included. Gate G3b holds for water and argon. A protein in vacuum at an energy minimum exceeds T1 by the rounding explained in F-41, as builds of GROMACS among themselves do (3-14) |
 | 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. P3M and walls are not ported |
 | 3-12 | done, T0: energy files, checkpoints, energy bookkeeping and output |
-| 3-13 | the forces of a step (`do_force`) done, T1 against `mdrun`; the loop done for `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`: 69 short runs agree with `mdrun` to rounding, 27 of them with free-energy perturbation. Checkpoints done, 14 runs. The command (`gmx-cli`) done for one thread: files, restarts and `-append` work both ways with `gmx mdrun`. Expanded ensembles, pulling and AWH are open |
+| 3-13 | the forces of a step (`do_force`) done, T1 against `mdrun`; the loop done for `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`: 70 short runs agree with `mdrun` to rounding, 28 of them with free-energy perturbation. Checkpoints done, 15 runs. The command (`gmx-cli`) done for one thread: files, restarts and `-append` work both ways with `gmx mdrun`. Expanded ensembles, pulling and AWH are open |
 | 3-14 | done: [tolerance-calibration.md](tolerance-calibration.md), 14 systems with four builds or kernels of GROMACS and this port |
 
 ## Two oracles

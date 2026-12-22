@@ -13,7 +13,8 @@ use gmx_nbnxm::constants::{
 };
 use gmx_nbnxm::kernel_ref::{KernelAtoms, KernelOutput, LjParameters, ReferenceKernel};
 use gmx_nbnxm::pairlist::{
-    SearchAtoms, atom_pair_list, num_perturbed_exclusions, take_perturbed_pairs,
+    SearchAtoms, add_distant_exclusions, atom_pair_list, num_perturbed_exclusions,
+    perturbed_list_radius, take_perturbed_pairs,
 };
 use gmx_nbnxm::perturbed::{
     NonbondedLambda, PerturbedAtoms, PerturbedI, PerturbedJ, PerturbedKernel, PerturbedList,
@@ -496,4 +497,83 @@ fn bad_lists_are_not_split() {
     assert!(refused(list.clone(), &flags, &[0, 2], 2));
     let clusters = gmx_nbnxm::PairList { cluster_size: 4, ..list };
     assert!(refused(clusters, &flags, &[], 1));
+}
+
+/// Excluded pairs beyond the radius of the list are those that a longer list has.
+#[test]
+fn distant_exclusions_are_those_of_a_longer_list() {
+    let mut g = Gen::new(0xd157);
+    let mut added = 0;
+    for round in 0..200 {
+        let b = if round % 2 == 0 {
+            boxes::rectangular(3.0, 2.9, 3.1)
+        } else {
+            [[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [1.5, 1.5, 2.2]]
+        };
+        let mut x: Vec<RVec> = (0..30).map(|_| g.point(0.0, 3.0)).collect();
+        gmx_core::pbc::put_atoms_in_box(PbcType::Xyz, &b, &mut x, None).unwrap();
+        let perturbed: Vec<bool> = x.iter().map(|_| g.chance(0.3)).collect();
+        let group: Vec<u16> = x.iter().map(|_| g.int(0, 1) as u16).collect();
+        let mut excluded = vec![[false; 30]; 30];
+        for i in 0..30 {
+            excluded[i][i] = true;
+            for j in 0..i {
+                (excluded[i][j], excluded[j][i]) = (g.chance(0.4), false);
+                excluded[j][i] = excluded[i][j];
+            }
+        }
+        let (mut starts, mut all) = (vec![0], Vec::new());
+        for row in &excluded {
+            all.extend(row.iter().enumerate().filter(|(_, e)| **e).map(|(j, _)| j as i32));
+            starts.push(all.len() as i32);
+        }
+        let exclusions = ListOfLists::new(starts, all).unwrap();
+        let flags = [true; 30];
+        let atoms = SearchAtoms { has_lj: &flags, has_charge: &flags, exclusions: &exclusions };
+        let list = |radius: f32| {
+            let mut list = atom_pair_list(&x, PbcType::Xyz, &b, radius, &atoms).unwrap();
+            take_perturbed_pairs(&mut list, &perturbed, &group, 2).unwrap()
+        };
+        // Atoms, shift, and groups of each excluded pair.
+        let pairs = |list: &PerturbedList| {
+            let of = |e: &PerturbedI| {
+                let (atom, shift, energy_pair) = (e.atom, e.shift, e.energy_pair);
+                list.j[e.j_start as usize..e.j_end as usize]
+                    .iter()
+                    .filter(|j| !j.interacts)
+                    .map(move |j| (atom, j.atom, shift, energy_pair))
+                    .collect::<Vec<_>>()
+            };
+            let mut pairs: Vec<_> = list.i.iter().flat_map(of).collect();
+            pairs.sort_unstable();
+            pairs
+        };
+        let mut ours = list(1.0);
+        let before = ours.j.len();
+        let radii = [1.0, 1.2];
+        let pbc = PbcType::Xyz;
+        add_distant_exclusions(&mut ours, &x, pbc, &b, radii, &perturbed, &exclusions, &group, 2)
+            .unwrap();
+        added += ours.j.len() - before;
+        assert_eq!(pairs(&ours), pairs(&list(1.2)), "round {round}");
+    }
+    assert!(added > 1000, "{added}");
+}
+
+/// The size of the cells follows the density where the atoms are.
+#[test]
+fn the_radius_for_exclusions_has_a_tenth_of_two_cells_more() {
+    let b = boxes::rectangular(4.0, 4.0, 4.0);
+    // 64 atoms in 4x4x4 places: 16 cells of 4 atoms would be 1.6 nm long, so there are 2.
+    let place = |i: usize| [i % 4, i / 4 % 4, i / 16].map(|k| k as f32 + 0.5);
+    let even: Vec<RVec> = (0..64).map(place).collect();
+    let radius = |x: &[RVec], pbc, rlist| perturbed_list_radius(x, pbc, &b, rlist);
+    assert!((radius(&even, PbcType::Xyz, 1.0) - 1.4).abs() < 1e-6);
+    // All in an eighth of the box: the density there is 8 times that, and the cells 0.8 nm.
+    let corner: Vec<RVec> = even.iter().map(|x| x.map(|v| 0.5 * v)).collect();
+    assert!((radius(&corner, PbcType::Xyz, 1.0) - 1.16).abs() < 1e-6);
+    // Not beyond half the box, nor without a box or atoms.
+    assert!((radius(&even, PbcType::Xyz, 1.9) - 2.0).abs() < 1e-6);
+    assert_eq!(radius(&even, PbcType::No, 1.0).to_bits(), 1.0_f32.to_bits());
+    assert_eq!(radius(&[], PbcType::Xyz, 1.0).to_bits(), 1.0_f32.to_bits());
 }

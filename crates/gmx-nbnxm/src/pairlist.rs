@@ -29,6 +29,8 @@
 // in the README & COPYING files - if they are missing, get the
 // official version at https://www.gromacs.org.
 // Ported from: src/gromacs/nbnxm/pairlist.cpp @ ee69e670
+// Ported from: src/gromacs/nbnxm/grid.cpp @ ee69e670
+// Ported from: src/gromacs/nbnxm/gridset.cpp @ ee69e670
 // Ported from: src/gromacs/nbnxm/exclusionchecker.cpp @ ee69e670
 
 //! Pair search: the list of atom pairs inside a radius, with periodic shifts and
@@ -364,6 +366,125 @@ pub fn take_perturbed_pairs(
     }
     (list.i, list.j) = (kept_i, kept_j);
     Ok(perturbed)
+}
+
+/// The radius up to which excluded pairs with a perturbed atom are listed (`rFepListSquared`):
+/// that of the list and a tenth of the size of two cells of the grid, for the atoms `x` in
+/// the box.
+///
+/// The cells are those of upstream for clusters of 4 atoms (`Grid::setDimensions`); for
+/// wider clusters upstream has larger ones.
+#[must_use]
+pub fn perturbed_list_radius(x: &[RVec], pbc_type: PbcType, b: &Matrix3, radius: f32) -> f32 {
+    const CLUSTER_SIZE: f32 = 4.0;
+    /// Beyond this ratio of the density where the atoms are to that of the whole box the
+    /// cells are made for the former.
+    const DENSITY_RATIO: f32 = 1.5;
+    if pbc_type == PbcType::No || x.is_empty() {
+        return radius;
+    }
+    let size: RVec = std::array::from_fn(|d| b[d][d]);
+    let num_cells = |density: f32| {
+        let target = (CLUSTER_SIZE / density).cbrt();
+        // At most a cell for each atom in a direction, which matters for flat boxes only.
+        size.map(|size| ((size / target) as usize).clamp(1, x.len()))
+    };
+    let mut density = x.len() as f32 / (size[0] * size[1] * size[2]);
+    let mut cells = num_cells(density);
+    let mut count = std::collections::BTreeMap::<[usize; 3], u64>::new();
+    for x in x {
+        let cell = std::array::from_fn(|d| {
+            let inverse = 1.0 / (size[d] / cells[d] as f32);
+            ((x[d] * inverse) as usize).min(cells[d] - 1)
+        });
+        *count.entry(cell).or_default() += 1;
+    }
+    let squares: u64 = count.values().map(|n| n * n).sum();
+    let total = x.len() as f32;
+    let ratio = squares as f32 * cells[0] as f32 * cells[1] as f32 * cells[2] as f32;
+    let effective = ratio / (total * total) * density;
+    if effective > density * DENSITY_RATIO {
+        density = effective;
+        cells = num_cells(density);
+    }
+    let cell = (size[0] / cells[0] as f32).min(size[1] / cells[1] as f32);
+    let longer = radius + 0.1 * (cell + cell);
+    let limit = (longer * longer).min(max_cutoff2(pbc_type, b)).sqrt();
+    // Not a number without a volume.
+    if limit > radius { limit } else { radius }
+}
+
+/// Adds the excluded pairs with a perturbed atom at distances from `radii[0]` to `radii[1]`
+/// to a list made up to `radii[0]`. The Ewald grid acts on them wherever they are, so that a
+/// decoupled molecule may be a bit larger than the radius of the list.
+///
+/// `x`, `pbc_type` and `b` are those of [`atom_pair_list`], the groups those of
+/// [`take_perturbed_pairs`].
+///
+/// # Errors
+/// `InvalidInput` when the arrays do not fit together.
+#[allow(clippy::too_many_arguments)]
+pub fn add_distant_exclusions(
+    list: &mut PerturbedList,
+    x: &[RVec],
+    pbc_type: PbcType,
+    b: &Matrix3,
+    radii: [f32; 2],
+    is_perturbed: &[bool],
+    exclusions: &ListOfLists,
+    energy_group: &[u16],
+    num_groups: usize,
+) -> GmxResult<()> {
+    let bad = |what: &str| GmxError::InvalidInput(format!("perturbed pairs: {what}"));
+    let n = x.len();
+    if is_perturbed.len() != n || exclusions.len() != n {
+        return Err(bad("the numbers of positions and atoms differ"));
+    }
+    if num_groups > 1
+        && (energy_group.len() != n || energy_group.iter().any(|&g| usize::from(g) >= num_groups))
+    {
+        return Err(bad("missing energy group, or one out of range"));
+    }
+    let group = |atom: usize| if num_groups > 1 { u32::from(energy_group[atom]) } else { 0 };
+    let shifts =
+        if pbc_type == PbcType::No { [[0.0; 3]; NUM_SHIFT_VECTORS] } else { calc_shifts(b) };
+    let used = |s: &usize| match pbc_type {
+        PbcType::No => *s == CENTRAL_SHIFT_INDEX,
+        PbcType::XY => shift_index_to_xyz(*s as i32)[2] == 0,
+        _ => true,
+    };
+    let used: Vec<usize> = (0..NUM_SHIFT_VECTORS).filter(used).collect();
+    let [near2, far2] = radii.map(|r| r * r);
+    let mut others = Vec::new();
+    for i in 0..n {
+        others.clear();
+        others.extend(exclusions.list(i).iter().filter_map(|&j| usize::try_from(j).ok()));
+        others.retain(|&j| j > i && j < n && (is_perturbed[i] || is_perturbed[j]));
+        others.sort_unstable();
+        others.dedup();
+        for &j in &others {
+            for &s in &used {
+                // As in the search.
+                let p: RVec = std::array::from_fn(|d| x[i][d] + shifts[s][d]);
+                let (dx, dy, dz) = (p[0] - x[j][0], p[1] - x[j][1], p[2] - x[j][2]);
+                let r2 = dx * dx + dy * dy + dz * dz;
+                if r2 < near2 || r2 >= far2 {
+                    continue;
+                }
+                let at = list.j.len() as u32;
+                list.j.push(PerturbedJ { atom: j as u32, interacts: false });
+                list.i.push(PerturbedI {
+                    atom: i as u32,
+                    shift: s as u32,
+                    energy_pair: group(i).min(group(j)) * num_groups as u32
+                        + group(i).max(group(j)),
+                    j_start: at,
+                    j_end: at + 1,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Number of excluded pairs with a perturbed atom, an atom with itself included

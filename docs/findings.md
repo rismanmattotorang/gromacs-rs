@@ -274,3 +274,9 @@ upstream accepts; that is restored.
 | F-125 | `set_disres_npair` (`tpxio.cpp`), `ta_disres` (`disre.cpp`) | With `disre = ensemble` the pairs of all copies of a molecule are one restraint, but its number of pairs is that of one copy. Energy and violation are counted once for each copy, and forces with equal weights are not divided by the number of copies. A restraint with one pair in each molecule is never conservative. | the same | `gmx-integrate/tests/forces.rs`, `differential_nmr.rs` |
 | F-126 | `t_oriresdata` (`orires.cpp`) | A negative `orire-tau` crashes the program, and one so short that the decay in a step is 0 ends with a potential energy that is not a number. | errors | `gmx-bonded/tests/nmr_restraints.rs` |
 | F-127 | `maxEdgeLength` (`mshift.cpp`) | The longest distance between connected atoms, which decides if inconsistent shifts are an error, is computed with the wrong first atom when the first atoms of the molecule, or of a trajectory frame, have no bonds: the number of these atoms is not added. A ring through the box behind some free atoms ends the program with a distance that no bond has; a bond that is too long can also be missed. | the same | `differential_whole.rs` (`free-water-first`, `free-in-molecule`) |
+
+## Phase 3: free-energy perturbation (2026-12-22)
+
+| ID | Where upstream | Behaviour | In the port | Test |
+|---|---|---|---|---|
+| F-128 | `integrateVVFirstStep` (`update_vv.cpp`), `LegacySimulator::do_md` (`md.cpp`) | With velocity Verlet and perturbed masses, the first step after a restart leaves out the first half of the step, which computes the kinetic part of dH/dλ. In that step dH/dλ and the energies at other λ lack it, in `dhdl.xvg` and in the averages: 165.5 instead of 214.7 kJ/mol in one run. | the same | `gmx-integrate/tests/runs.rs` (`cpt_fep_vv`) |
