@@ -404,3 +404,39 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-nbnxm/tests/setup.rs", "crates/gmx-oracle/tests/differential_nonbonded.rs"]
 note = "T0 when given the same erf as the reference; with the erf of gmx-core the Coulomb table is within 1 epsilon of its largest value beyond what the Ewald coefficient explains"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/kernel_ref.rs"
+upstream = ["src/gromacs/nbnxm/kernels_reference/kernel_ref_outer.h", "src/gromacs/nbnxm/kernels_reference/kernel_ref_inner.h", "src/gromacs/nbnxm/kerneldispatch.cpp", "src/gromacs/nbnxm/atomdata.cpp"]
+symbols = ["nbnxn_kernel_*_ref", "getCoulombKernelType", "getVdwKernelType", "set_lj_parameter_data"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-nbnxm/tests/pair_search_and_kernel.rs", "crates/gmx-oracle/tests/differential_kernel.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
+note = "Clusters of 1 and 4. Perturbed atoms, clusters of 8 and threads are not ported. The second j-loop of upstream never runs (F-40). Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/pairlist.rs"
+upstream = ["src/gromacs/nbnxm/pairlist.cpp"]
+symbols = ["PairlistSet::constructPairlists"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-nbnxm/tests/pair_search_and_kernel.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
+note = "The contract, not the code: every pair inside the radius once, with shift and exclusions, compared with a brute-force search. Verlet buffer, cluster layout and lists for perturbed atoms are not ported. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-io/src/index.rs"
+upstream = ["src/gromacs/topology/index.cpp", "src/gromacs/topology/residuetypes.cpp", "src/gromacs/utility/strdb.cpp"]
+symbols = ["init_index", "write_index", "find_group", "analyse", "analyse_prot", "analyse_other", "residueTypeMapFromLibraryFile", "typeOfNamedDatabaseResidue", "get_a_line", "get_header"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/index_g96.rs", "crates/gmx-oracle/tests/differential_text.rs"]
+note = "Interactive splitting of groups, rd_index and cluster_index are not ported. Residue types are matched by exact name (F-45); over-long lines are an error (F-42)"
+
+[[item]]
+rust = "crates/gmx-io/src/g96.rs"
+upstream = ["src/gromacs/fileio/g96io.cpp"]
+symbols = ["read_g96_conf", "write_g96_conf", "read_g96_pos", "read_g96_vel"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/index_g96.rs", "crates/gmx-oracle/tests/differential_text.rs"]
+note = "Short atom lines, incomplete time steps and unequal numbers of velocities are errors; long names are cut in velocity blocks too (F-44)"
