@@ -4,13 +4,17 @@
 //! * [`constants`] — cut-off, reaction-field, Ewald, shift and switch constants, and the
 //!   matrix of Lennard-Jones parameters.
 //! * [`tables`] — the Ewald correction tables of the kernels.
-//!
-//! Pair search and the kernels themselves are not ported yet.
+//! * [`kernel_ref`] — the plain reference kernel, for 1x1 and 4x4 cluster pair lists.
+//! * [`pairlist`] — the pair search: all atom pairs inside a radius, with exclusions.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod constants;
+pub mod kernel_ref;
+pub mod pairlist;
 pub mod tables;
 
 pub use constants::{InteractionConstants, NonbondedSettings};
+pub use kernel_ref::{KernelAtoms, KernelOutput, LjParameters, PairList, ReferenceKernel};
+pub use pairlist::{SearchAtoms, atom_pair_list};
 pub use tables::{EwaldCorrectionTable, EwaldTables};

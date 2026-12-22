@@ -1,0 +1,11 @@
+                    Bond   2.11343e-01
+                   Angle   1.12774e-01
+                 LJ (SR)  -9.67456e-02
+            Coulomb (SR)  -7.16746e+00
+               Potential  -1.19314e+00
+Coul-SR:Methanol-Methanol  -2.68477e+00
+ LJ-SR:Methanol-Methanol   0.00000e+00
+    Coul-SR:Methanol-SOL  -6.56914e-01
+      LJ-SR:Methanol-SOL  -9.67456e-02
+         Coul-SR:SOL-SOL  -3.82578e+00
+           LJ-SR:SOL-SOL   0.00000e+00

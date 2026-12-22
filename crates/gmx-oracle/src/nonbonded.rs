@@ -38,6 +38,26 @@ mod sys {
             iparam_cells: *const u32,
             out: *mut f32,
         ) -> c_int;
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn gmxo_nbnxm_kernel_ref(
+            types4: *const c_int,
+            in9: *const f32,
+            sizes7: *const c_int,
+            energy: c_int,
+            nbfp: *const f32,
+            x: *const f32,
+            q: *const f32,
+            type_: *const c_int,
+            group: *const c_int,
+            ci: *const c_int,
+            cj: *const u32,
+            shift_vec: *const f32,
+            f: *mut f32,
+            fshift: *mut f32,
+            comb: *mut f32,
+            energies: *mut f32,
+            kernel2: *mut c_int,
+        ) -> c_int;
     }
 }
 
@@ -91,16 +111,7 @@ pub struct Constants {
     pub vdw: Table,
 }
 
-/// `init_interaction_const` and `init_interaction_const_tables`.
-///
-/// `types`: coulombtype, `coulomb_modifier`, vdwtype, `vdw_modifier` as in a run input
-/// file. `reals`: rcoulomb, `epsilon_r`, `epsilon_rf`, `ewald_rtol`, rvdw, `rvdw_switch`,
-/// `ewald_rtol_lj`, rlist, tabext.
-///
-/// # Errors
-/// `Api` for input on which GROMACS exits or does not return, or when it threw.
-pub fn interaction_constants(types: [i32; 4], reals: [f32; 9], fep: bool) -> GmxResult<Constants> {
-    let _serial = serial();
+fn check_parameters(types: [i32; 4], reals: [f32; 9]) -> GmxResult<()> {
     let [rc, _, _, rtol, rvdw, _, rtol_lj, ..] = reals;
     let sane = |r: f32| (1e-3..1e3).contains(&r);
     let modifier_ok = |m: i32| (1..=5).contains(&m);
@@ -115,6 +126,20 @@ pub fn interaction_constants(types: [i32; 4], reals: [f32; 9], fep: bool) -> Gmx
     {
         return Err(api("unsupported interaction parameters"));
     }
+    Ok(())
+}
+
+/// `init_interaction_const` and `init_interaction_const_tables`.
+///
+/// `types`: coulombtype, `coulomb_modifier`, vdwtype, `vdw_modifier` as in a run input
+/// file. `reals`: rcoulomb, `epsilon_r`, `epsilon_rf`, `ewald_rtol`, rvdw, `rvdw_switch`,
+/// `ewald_rtol_lj`, rlist, tabext.
+///
+/// # Errors
+/// `Api` for input on which GROMACS exits or does not return, or when it threw.
+pub fn interaction_constants(types: [i32; 4], reals: [f32; 9], fep: bool) -> GmxResult<Constants> {
+    let _serial = serial();
+    check_parameters(types, reals)?;
     let cap = 6 * 200_000;
     let mut values = [0.0f32; 18];
     let (mut q, mut lj) = (vec![0.0f32; cap], vec![0.0f32; cap]);
@@ -194,4 +219,139 @@ pub fn nonbonded_parameters(
         )
     };
     if rc == 0 { Ok(out) } else { Err(api("the parameter matrix failed in GROMACS")) }
+}
+
+/// Input of [`kernel_ref`].
+#[derive(Debug, Clone, Copy)]
+pub struct KernelIn<'a> {
+    /// As for [`interaction_constants`].
+    pub types: [i32; 4],
+    /// As for [`interaction_constants`].
+    pub reals: [f32; 9],
+    /// Atoms per cluster, 1 or 4.
+    pub cluster_size: usize,
+    /// Lorentz-Berthelot instead of the geometric rule for the Lennard-Jones PME grid.
+    pub lorentz_berthelot: bool,
+    /// Number of atom types without the filler type, which the shim adds.
+    pub num_types: usize,
+    /// `6 C6`, `12 C12` for every pair of types.
+    pub nbfp: &'a [f32],
+    /// Positions, a whole number of clusters.
+    pub x: &'a [[f32; 3]],
+    /// Charges.
+    pub charge: &'a [f32],
+    /// Atom types; `num_types` is the filler.
+    pub atom_type: &'a [i32],
+    /// Energy groups.
+    pub energy_group: &'a [i32],
+    /// Number of energy groups.
+    pub num_groups: usize,
+    /// `nbnxm_ci_t`: cluster, shift with flags, start and end.
+    pub ci: &'a [[i32; 4]],
+    /// `nbnxm_cj_t`: cluster and interaction bits.
+    pub cj: &'a [[u32; 2]],
+    /// Shift vectors.
+    pub shift_vectors: &'a [[f32; 3]; 45],
+    /// Also compute energies.
+    pub energy: bool,
+}
+
+/// Output of [`kernel_ref`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct KernelOut {
+    /// Forces.
+    pub f: Vec<[f32; 3]>,
+    /// Shift forces.
+    pub fshift: Vec<[f32; 3]>,
+    /// `nbfp_comb`, only filled with Lennard-Jones PME.
+    pub comb: Vec<f32>,
+    /// Coulomb energies per pair of groups.
+    pub coulomb: Vec<f32>,
+    /// Lennard-Jones energies per pair of groups.
+    pub vdw: Vec<f32>,
+    /// `CoulombKernelType` and the `vdwkt` constant of the kernel that ran.
+    pub kernel: [i32; 2],
+}
+
+/// Runs one plain reference kernel, chosen as `nbnxm_kernel_cpu` chooses it.
+///
+/// # Errors
+/// `Api` for sizes or indices that do not fit together, and when GROMACS threw.
+pub fn kernel_ref(k: &KernelIn<'_>) -> GmxResult<KernelOut> {
+    let _serial = serial();
+    check_parameters(k.types, k.reals)?;
+    let n = k.x.len();
+    let below = |v: i32, max: usize| usize::try_from(v).is_ok_and(|v| v < max);
+    let clusters = n / k.cluster_size.max(1);
+    let ok = matches!(k.cluster_size, 1 | 4)
+        && n.is_multiple_of(k.cluster_size)
+        && n > 0
+        && k.num_types > 0
+        && k.nbfp.len() == 2 * k.num_types * k.num_types
+        && k.charge.len() == n
+        && k.atom_type.len() == n
+        && k.energy_group.len() == n
+        && (1..=64).contains(&k.num_groups)
+        && k.atom_type.iter().all(|&t| below(t, k.num_types + 1))
+        && k.energy_group.iter().all(|&g| below(g, k.num_groups))
+        && k.cj.iter().all(|j| (j[0] as usize) < clusters)
+        && k.ci.iter().all(|e| {
+            below(e[0], clusters)
+                && below(e[1] & 127, 45)
+                && e[1] >= 0
+                && below(e[2], k.cj.len())
+                && below(e[3], k.cj.len() + 1)
+        })
+        && k.x.iter().flatten().all(|v| v.is_finite());
+    // The kernels have no check for these cut-offs.
+    let twin_ok =
+        k.reals[0] == k.reals[4] || ((3..=5).contains(&k.types[0]) && k.reals[4] < k.reals[0]);
+    if !ok || !twin_ok {
+        return Err(api("inconsistent kernel input"));
+    }
+    let mut sizes = [0; 7];
+    let given = [k.cluster_size, n, k.num_types, k.ci.len(), k.cj.len(), k.num_groups];
+    for (to, from) in sizes.iter_mut().zip(given) {
+        *to = int(from)?;
+    }
+    sizes[6] = c_int::from(k.lorentz_berthelot);
+    let pairs = k.num_groups * k.num_groups;
+    let mut out = KernelOut {
+        f: vec![[0.0; 3]; n],
+        fshift: vec![[0.0; 3]; 45],
+        comb: vec![0.0; 2 * (k.num_types + 1)],
+        coulomb: Vec::new(),
+        vdw: Vec::new(),
+        kernel: [0; 2],
+    };
+    let mut energies = vec![0.0f32; 2 * pairs];
+    // SAFETY: all lengths and indices were checked above against what the shim and the
+    // kernel read and write; the output buffers have the sizes the shim documents.
+    let rc = unsafe {
+        sys::gmxo_nbnxm_kernel_ref(
+            k.types.as_ptr(),
+            k.reals.as_ptr(),
+            sizes.as_ptr(),
+            c_int::from(k.energy),
+            k.nbfp.as_ptr(),
+            k.x.as_ptr().cast(),
+            k.charge.as_ptr(),
+            k.atom_type.as_ptr(),
+            k.energy_group.as_ptr(),
+            k.ci.as_ptr().cast(),
+            k.cj.as_ptr().cast(),
+            k.shift_vectors.as_ptr().cast(),
+            out.f.as_mut_ptr().cast(),
+            out.fshift.as_mut_ptr().cast(),
+            out.comb.as_mut_ptr(),
+            energies.as_mut_ptr(),
+            out.kernel.as_mut_ptr(),
+        )
+    };
+    if rc != 0 {
+        return Err(api("the reference kernel failed in GROMACS"));
+    }
+    out.vdw = energies.split_off(pairs);
+    out.coulomb = energies;
+    Ok(out)
 }

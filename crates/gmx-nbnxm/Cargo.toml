@@ -1,6 +1,6 @@
 [package]
 name = "gmx-nbnxm"
-description = "gromacs-rs non-bonded interactions: interaction constants, parameters and Ewald correction tables"
+description = "gromacs-rs non-bonded interactions: parameters, Ewald correction tables, pair search and the reference kernel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
