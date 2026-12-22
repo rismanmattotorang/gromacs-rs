@@ -53,6 +53,9 @@
 //!   (`nsum` 0); here they are 0.
 //! * Blocks of files before version 4 hold reals in the precision of the file. Upstream
 //!   reads them in the precision it was compiled for (finding F-60).
+//! * A double-precision file whose first frame has a negative time is read; upstream takes
+//!   it for a damaged file and ends (finding F-65).
+//! * A signalling NaN in single precision becomes a quiet one.
 //! * Blocks of strings are written and read as `do_enx` declares them; upstream handles
 //!   the pointers instead of the strings (finding F-61). No part of GROMACS writes them.
 
@@ -507,8 +510,11 @@ fn read_names(r: &mut XdrReader<'_>) -> GmxResult<(Vec<EnergyName>, bool)> {
 /// simulation, into sums between frames (`ener_old_t`).
 #[derive(Debug, Clone, Default)]
 struct OldSums {
-    first_step: Option<i64>,
-    step_prev: i64,
+    /// False if the names have a version number: nothing is converted then.
+    convert: bool,
+    /// Step of the first version 1 frame. Like the next, 32 bits wide upstream.
+    first_step: Option<i32>,
+    step_prev: i32,
     nsum_prev: i32,
     /// Sum and squared deviations of each term up to the previous frame.
     prev: Vec<(f64, f64)>,
@@ -516,7 +522,7 @@ struct OldSums {
 
 impl OldSums {
     /// `convert_full_sums`. Returns false if the sums do not fit the steps.
-    fn convert(&mut self, frame: &mut EdrFrame) -> bool {
+    fn convert_sums(&mut self, frame: &mut EdrFrame) -> bool {
         if frame.nsum > 0 {
             let any_energy = frame.energies.iter().any(|e| e.e != 0.0);
             let any_sum = frame.energies.iter().any(|e| e.esum != 0.0);
@@ -525,11 +531,11 @@ impl OldSums {
                 frame.nsum = 0;
             }
         }
-        let first_step = self.first_step.unwrap_or(0);
+        let first_step = i64::from(self.first_step.unwrap_or(0));
         let nstep_all = frame.step.wrapping_sub(first_step).wrapping_add(1) as i32;
         let mut consistent = true;
         if frame.nsum > 1 && frame.nsum == nstep_all && self.nsum_prev > 0 {
-            frame.nsum = frame.step.wrapping_sub(self.step_prev) as i32;
+            frame.nsum = frame.step.wrapping_sub(i64::from(self.step_prev)) as i32;
             let all = f64::from(nstep_all);
             let before = f64::from(nstep_all.wrapping_sub(frame.nsum));
             for (e, prev) in frame.energies.iter_mut().zip(&mut self.prev) {
@@ -547,7 +553,7 @@ impl OldSums {
                 *prev = (e.esum, e.sum_sq_dev);
             }
         }
-        self.step_prev = frame.step;
+        self.step_prev = frame.step as i32;
         consistent
     }
 }
@@ -558,8 +564,7 @@ pub struct EdrReader<'a> {
     r: XdrReader<'a>,
     names: Vec<EnergyName>,
     double: bool,
-    /// Set for files of version 1.
-    old: Option<OldSums>,
+    old: OldSums,
     incomplete: bool,
     sums_consistent: bool,
 }
@@ -594,10 +599,8 @@ impl<'a> EdrReader<'a> {
                         && i64::from(nre) * 4 * real == i64::from(h.e_size) =>
                 {
                     r.seek(start)?;
-                    let old = old.then(|| OldSums {
-                        prev: vec![(0.0, 0.0); names.len()],
-                        ..OldSums::default()
-                    });
+                    let prev = vec![(0.0, 0.0); if old { names.len() } else { 0 }];
+                    let old = OldSums { convert: old, prev, ..OldSums::default() };
                     return Ok(Self {
                         r,
                         names,
@@ -669,26 +672,25 @@ impl<'a> EdrReader<'a> {
             }
         };
         if h.version == 1 {
-            // Upstream keeps these for all files; only version 1 frames set them.
-            let old = self.old.get_or_insert_default();
+            let old = &mut self.old;
             let first = *old.first_step.get_or_insert_with(|| {
-                old.step_prev = h.step;
+                old.step_prev = h.step as i32;
                 old.nsum_prev = 0;
-                h.step
+                h.step as i32
             });
-            h.nsum = (h.step - first + 1) as i32;
-            h.nsteps = h.step - old.step_prev;
+            h.nsum = h.step.wrapping_sub(i64::from(first)).wrapping_add(1) as i32;
+            h.nsteps = h.step.wrapping_sub(i64::from(old.step_prev));
         }
         let Ok(frame) = read_data(&mut self.r, &h, self.double) else {
             self.incomplete = true;
             return Ok(None);
         };
         let mut frame = frame?;
-        if let Some(old) = &mut self.old {
-            if frame.energies.len() > old.prev.len() {
+        if self.old.convert {
+            if frame.energies.len() > self.old.prev.len() {
                 return Err(invalid("energy frame with more energies than names"));
             }
-            self.sums_consistent &= old.convert(&mut frame);
+            self.sums_consistent &= self.old.convert_sums(&mut frame);
         }
         Ok(Some(frame))
     }

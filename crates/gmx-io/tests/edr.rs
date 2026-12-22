@@ -193,3 +193,35 @@ fn sums_of_version_1_files_are_split_between_frames() {
     }
     assert!(reader.next_frame().unwrap().is_none() && reader.sums_are_consistent());
 }
+
+#[test]
+fn a_double_precision_file_can_start_before_zero() {
+    let mut file = sample(true);
+    file.frames[0].t = -5.0;
+    assert_eq!(EdrFile::from_bytes(&file.to_bytes().unwrap()).unwrap(), file);
+}
+
+/// Steps of version 5 frames in a version 1 file can have any size.
+#[test]
+fn extreme_steps_do_not_panic() {
+    let mut w = XdrWriter::new();
+    w.write_i32(1);
+    w.write_string(b"T").unwrap();
+    let old = |w: &mut XdrWriter, step: i32| {
+        w.write_f32(1.0);
+        for i in [step, 1, 0, 0, 16, 0, 0] {
+            w.write_i32(i);
+        }
+        (0..4).for_each(|_| w.write_f32(1.0));
+    };
+    old(&mut w, 0);
+    for step in [i64::MIN, 3_000_000_000, i64::MAX] {
+        let energies = vec![Energy::default()];
+        edr::write_frame(&mut w, &EdrFrame { step, energies, ..EdrFrame::default() }, false)
+            .unwrap();
+        old(&mut w, 20);
+    }
+    let file = EdrFile::from_bytes(w.as_bytes()).unwrap();
+    // The previous step has 32 bits.
+    assert_eq!(file.frames[4].nsteps, 20 + 1_294_967_296);
+}

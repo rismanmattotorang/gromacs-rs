@@ -169,3 +169,42 @@ fn hydrogens_and_dummy_masses_are_known_by_name() {
     assert!(pdb::is_dummy_mass("MW1 ") && pdb::is_dummy_mass("M2"));
     assert!(!pdb::is_dummy_mass("MG") && !pdb::is_dummy_mass("CM1") && !pdb::is_dummy_mass(""));
 }
+
+#[test]
+fn many_anisotropic_records_take_linear_time() {
+    let atoms = "ATOM\n".repeat(200_000);
+    let text = atoms + &"ANISOU    5\n".repeat(200_000);
+    let start = std::time::Instant::now();
+    assert_eq!(pdb::read_conf(text.as_bytes()).unwrap().atoms.len(), 200_000);
+    assert!(start.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn residues_are_compared_by_their_bytes() {
+    let line = |c: u8| {
+        let mut l = WATER.lines().nth(4).unwrap().as_bytes().to_vec();
+        l[17] = c;
+        l.push(b'\n');
+        l
+    };
+    let m = pdb::read_conf(&[line(0xe9), line(0xe8), line(0xe8)].concat()).unwrap();
+    assert_eq!(m.residues.len(), 2);
+}
+
+#[test]
+fn what_is_written_from_short_lines_can_be_read() {
+    let m = pdb::read_conf(b"TITLE     x\nATOM      5  N\n").unwrap();
+    let mut out = Vec::new();
+    pdb::write_model(&mut out, &m, &PdbWriteOptions::default()).unwrap();
+    assert_eq!(pdb::read_conf(&out).unwrap().residues, m.residues);
+}
+
+#[test]
+fn a_file_without_atoms_keeps_title_and_cell() {
+    let text: String = WATER.lines().take(3).map(|l| format!("{l}\n")).collect();
+    let m = pdb::read_conf(text.as_bytes()).unwrap();
+    assert_eq!((m.title.as_str(), m.pbc_type), ("Water", PbcType::Xyz));
+    // The angles do not matter for the cell that stands for no periodicity.
+    let line = format!("{:<55}P 1", "CRYST1    1.000    1.000    1.000");
+    assert_eq!(pdb::read_conf(line.as_bytes()).unwrap().pbc_type, PbcType::No);
+}

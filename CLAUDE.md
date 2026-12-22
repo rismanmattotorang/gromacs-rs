@@ -48,7 +48,7 @@ reference kernel (`gmx-nbnxm`, with a pair search whose pair set is exact), PME 
 plain Ewald sum (`gmx-pme`; transform and solver T1, the rest bit-exact), SETTLE,
 SHAKE, LINCS and virtual sites (`gmx-constraints`), the integrators (leap-frog, velocity
 Verlet, SD, BD), temperature and pressure coupling and removal of centre-of-mass motion
-(`gmx-integrate`). Not started: TPR writing, pull/AWH/rotation/swap parameters, PDB, EDR, checkpoint, and all of 2d
+(`gmx-integrate`). Not started: TPR writing, pull/AWH/rotation/swap parameters, checkpoint, and all of 2d
 (`grompp`, `pdb2gmx`). `docs/parity.md` says what exists; `docs/phase3-plan.md` is the
 plan for the reference engine.
 

@@ -317,6 +317,35 @@ fn a_version_1_file_that_continues_in_a_new_version_is_identical() {
     }
 }
 
+/// Names with a version number and frames without one, and steps beyond 32 bits.
+#[test]
+fn mixed_versions_are_read_identically() {
+    let _one = LOCK.lock().unwrap();
+    let mut g = Gen::new(0x6564_0004);
+    for case in 0..200 {
+        let old = old_file(&mut g, 1, false, true);
+        let file = EdrFile::from_bytes(&old).unwrap();
+        let mut w = XdrWriter::new();
+        let versioned = g.chance(0.5);
+        let names_end = EdrReader::new(&old).unwrap().position();
+        let mut bytes = if versioned {
+            gmx_io::edr::write_names(&mut w, &file.names).unwrap();
+            w.as_bytes().to_vec()
+        } else {
+            old[..names_end].to_vec()
+        };
+        bytes.extend_from_slice(&old[names_end..]);
+        let mut w = XdrWriter::new();
+        let step = g.pick(&[3_000_000_000, 40, i64::from(i32::MAX)]);
+        let energies = energies(&mut g, file.names.len());
+        let frame = EdrFrame { step, nsum: 5, energies, ..EdrFrame::default() };
+        gmx_io::edr::write_frame(&mut w, &frame, false).unwrap();
+        bytes.extend_from_slice(w.as_bytes());
+        bytes.extend_from_slice(&old[names_end..]);
+        compare(&bytes, None, &format!("case {case} versioned {versioned} step {step}"));
+    }
+}
+
 #[test]
 fn files_that_end_early_are_read_identically() {
     let _one = LOCK.lock().unwrap();

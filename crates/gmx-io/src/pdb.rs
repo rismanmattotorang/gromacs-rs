@@ -54,11 +54,13 @@
 //!   lines left in its buffer (F-64).
 //! * A unit cell with a known space group and less than six readable numbers is an error;
 //!   upstream uses variables without a value.
+//! * Names and titles are [`String`]s: bytes that are not UTF-8 are replaced.
+//! * A NaN is written as `nan`; upstream writes `-nan` for a negative one on Linux.
 //! * An empty title is written as `gromacs-rs`; upstream writes a random quotation.
 //! * Upstream ends the program when an `ATOM` record that does not start in the first column
 //!   makes the number of atoms larger than it has counted; here such records are read.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use gmx_core::math::{cross, dot, norm2};
@@ -258,12 +260,13 @@ fn text_of(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// `rtrim`: without spaces and tabs at the end.
 fn trim_end(s: &[u8]) -> &[u8] {
-    let end = s.iter().rposition(|&b| !is_space(b)).map_or(0, |i| i + 1);
+    let end = s.iter().rposition(|&b| b != b' ' && b != b'\t').map_or(0, |i| i + 1);
     &s[..end]
 }
 
-/// `trim`: without white space at both ends.
+/// `trim`: without white space at the start and spaces and tabs at the end.
 fn trim(s: &[u8]) -> &[u8] {
     trim_end(&s[ctext::skip_space(s)..])
 }
@@ -306,8 +309,16 @@ impl<'a> PdbReader<'a> {
     /// [`GmxError::InvalidInput`] for a line that is too long or has a NUL character, and
     /// for an unreadable unit cell.
     pub fn read_model(&mut self) -> GmxResult<Option<PdbModel>> {
+        let (m, complete) = self.read()?;
+        Ok((complete || !m.atoms.is_empty()).then_some(m))
+    }
+
+    /// `read_pdbfile`. Also returns whether there was an `ENDMDL`.
+    fn read(&mut self) -> GmxResult<(PdbModel, bool)> {
         let mut m = PdbModel::default();
         let mut chain_number = 0i32;
+        let mut residue_name: &[u8] = &[];
+        let mut last_atoms = HashMap::new();
         let mut has_compound = false;
         let mut complete = false;
         while let Some(line) = self.lines.get(self.next) {
@@ -318,10 +329,21 @@ impl<'a> PdbReader<'a> {
                 ))
             })?;
             self.next += 1;
-            match trim(columns(line, 0, 6)) {
-                b"ATOM" => read_atom(&mut m, line, AtomRecord::Atom, chain_number),
-                b"HETATM" => read_atom(&mut m, line, AtomRecord::Hetatm, chain_number),
-                b"ANISOU" => read_anisou(&mut m, line),
+            let kind = columns(line, 0, 6);
+            let end = kind.iter().rposition(|&b| !is_space(b)).map_or(0, |i| i + 1);
+            match &kind[ctext::skip_space(kind).min(end)..end] {
+                kind @ (b"ATOM" | b"HETATM") => {
+                    let record =
+                        if kind == b"ATOM" { AtomRecord::Atom } else { AtomRecord::Hetatm };
+                    read_atom(&mut m, line, record, chain_number, &mut residue_name);
+                    last_atoms.insert(atom_key(line), m.atoms.len() - 1);
+                }
+                // Upstream prints a note when there is no such atom.
+                b"ANISOU" => {
+                    if let Some(&i) = last_atoms.get(&atom_key(line)) {
+                        m.atoms[i].anisotropic = read_anisou(line);
+                    }
+                }
                 b"CRYST1" => (m.pbc_type, m.box_) = read_cryst1(line)?,
                 b"TITLE" | b"HEADER" => {
                     let title = after_word(columns(line, 6, line.len()));
@@ -353,7 +375,7 @@ impl<'a> PdbReader<'a> {
                 _ => {}
             }
         }
-        Ok((complete || !m.atoms.is_empty()).then_some(m))
+        Ok((m, complete))
     }
 }
 
@@ -386,18 +408,31 @@ fn read_compound(title: &mut String, line: &[u8], molecule: Option<usize>, appen
     }
 }
 
-fn read_atom(m: &mut PdbModel, line: &[u8], record: AtomRecord, chain_number: i32) {
-    let at = |i: usize| line.get(i).copied().unwrap_or(0);
-    let residue_name = text_of(trim(columns(line, 17, 21)));
+/// Number and name, by which `ANISOU` records find their atom.
+fn atom_key(line: &[u8]) -> (i32, &[u8]) {
+    (strtol(columns(line, 6, 11)).0 as i32, trim(columns(line, 12, 16)))
+}
+
+/// `last_residue` is the name of the last residue as it stands in the file.
+fn read_atom<'a>(
+    m: &mut PdbModel,
+    line: &'a [u8],
+    record: AtomRecord,
+    chain_number: i32,
+    last_residue: &mut &'a [u8],
+) {
+    let at = |i: usize| line.get(i).copied().unwrap_or(b' ');
+    let residue_name = trim(columns(line, 17, 21));
     let number_ = strtol(columns(line, 22, 26)).0 as i32;
     let insertion_code = at(26);
     // Atoms are read in order, so that the residue of the last atom is the last one.
     let same = m.residues.last().is_some_and(|r| {
-        r.number == number_ && r.insertion_code == insertion_code && r.name == residue_name
+        r.number == number_ && r.insertion_code == insertion_code && *last_residue == residue_name
     });
     if !same {
+        *last_residue = residue_name;
         m.residues.push(PdbResidue {
-            name: residue_name,
+            name: text_of(residue_name),
             number: number_,
             insertion_code,
             chain_id: at(21),
@@ -422,22 +457,15 @@ fn read_atom(m: &mut PdbModel, line: &[u8], record: AtomRecord, chain_number: i3
     );
 }
 
-fn read_anisou(m: &mut PdbModel, line: &[u8]) {
-    let serial = strtol(columns(line, 6, 11)).0 as i32;
-    let name = text_of(trim(columns(line, 12, 16)));
-    // Upstream prints a note when there is no such atom.
-    let Some(atom) = m.atoms.iter_mut().rev().find(|a| a.serial == serial && a.name == name) else {
-        return;
-    };
+fn read_anisou(line: &[u8]) -> Option<[i32; 6]> {
     let mut rest = columns(line, 29, line.len());
     let mut u = [0i32; 6];
-    atom.anisotropic = None;
     for value in &mut u {
-        let Some((v, n)) = scan_int(rest) else { return };
+        let (v, n) = scan_int(rest)?;
         *value = v;
         rest = &rest[n..];
     }
-    atom.anisotropic = Some(u);
+    Some(u)
 }
 
 fn read_conect(connections: &mut Connections, line: &[u8]) {
@@ -481,13 +509,6 @@ fn read_cryst1(line: &[u8]) -> GmxResult<(PbcType, Matrix3)> {
         *l = number(word);
         rest = &rest[n..];
     }
-    let mut angles = [0.0f64; 3];
-    for a in &mut angles {
-        let (v, n) = scan_float(rest).ok_or_else(bad)?;
-        *a = v;
-        rest = &rest[n..];
-    }
-
     let pbc_type = if screw {
         PbcType::Screw
     } else if lengths[2] * 0.1 > 0.0 {
@@ -499,6 +520,13 @@ fn read_cryst1(line: &[u8]) -> GmxResult<(PbcType, Matrix3)> {
         // A unit cell of 1 Å stands for a structure without periodicity.
         return Ok((PbcType::No, zero));
     }
+    let mut angles = [0.0f64; 3];
+    for a in &mut angles {
+        let (v, n) = scan_float(rest).ok_or_else(bad)?;
+        *a = v;
+        rest = &rest[n..];
+    }
+
     let [mut fa, fb, fc] = lengths.map(|l| l * 0.1);
     if screw {
         fa *= 0.5;
@@ -525,9 +553,9 @@ fn read_cryst1(line: &[u8]) -> GmxResult<(PbcType, Matrix3)> {
 /// The first model of a PDB file (`gmx_pdb_read_conf`).
 ///
 /// # Errors
-/// As [`PdbReader::read_model`]. A file without atoms gives an empty model.
+/// As [`PdbReader::read_model`]. A file without atoms gives a model without atoms.
 pub fn read_conf(text: &[u8]) -> GmxResult<PdbModel> {
-    Ok(PdbReader::new(text).read_model()?.unwrap_or_default())
+    Ok(PdbReader::new(text).read()?.0)
 }
 
 /// All models of a PDB file.
@@ -679,9 +707,10 @@ pub fn write_model(
             residue,
             serial: ((i + 1) as i32) % 100_000,
             number: if residue.number >= 10000 { residue.number % 10000 } else { residue.number },
-            chain_id: match options.chain_id.filter(|&c| c != b' ').unwrap_or(residue.chain_id) {
-                0 => b' ',
-                c => c,
+            chain_id: match (options.chain_id, residue.chain_id) {
+                (Some(c), _) if c != b' ' => c,
+                (_, 0) => b' ',
+                (_, c) => c,
             },
             x: m.x[i].map(|c| 10.0 * c),
             occupancy: if no_occupancy { 1.0 } else { atom.occupancy },
