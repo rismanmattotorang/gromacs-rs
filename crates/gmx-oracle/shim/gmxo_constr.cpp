@@ -22,6 +22,7 @@
 #include "gromacs/mdlib/constr.cpp"
 
 #include <cstdlib>
+#include <memory>
 
 #include "gromacs/fileio/tpxio.h"
 #include "gromacs/math/paddedvector.h"
@@ -74,7 +75,7 @@ int gmxo_constraints(const char* tpr, int natoms, int ntypes, const gmxo_constr_
         ir.fc_stepsize    = s->fcStepsize;
         ir.delta_t        = s->deltaT;
         ir.fepvals->delta_lambda = s->deltaLambda;
-        std::vector<ivec> nFreeze(numFreeze);
+        const auto nFreeze = std::make_unique<ivec[]>(numFreeze);
         for (int i = 0; i < 3 * numFreeze; i++)
         {
             nFreeze[i / 3][i % 3] = freeze[i];
@@ -140,7 +141,7 @@ int gmxo_constraints(const char* tpr, int natoms, int ntypes, const gmxo_constr_
         int result = 0;
         if (constr)
         {
-            ir.opts.nFreeze = nFreeze.data();
+            ir.opts.nFreeze = nFreeze.get();
             ir.opts.ngfrz   = numFreeze;
             gmx_localtop_t top(mtop.ffparams);
             gmx_mtop_generate_local_top(mtop, &top, s->fep != 0);
