@@ -5,7 +5,7 @@
 #![cfg(gmx_oracle)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use gmx_constraints::{Lincs, LincsOptions, LincsVariable};
+use gmx_constraints::{Lincs, LincsOptions, LincsVariable, count_flexible_constraints};
 use gmx_core::pbc::{Pbc, PbcType};
 use gmx_core::{Matrix3, RVec};
 use gmx_oracle::lincs::{self as reference, LincsIn, LincsOut, Variable};
@@ -107,12 +107,14 @@ fn molecule(
     m
 }
 
-fn mtop(m: &Molecule, perturbed_masses: bool) -> Mtop {
+fn mtop(m: &Molecule, num_coupled: usize, perturbed_masses: bool) -> Mtop {
     let mut molt = MolType::default();
     molt.atoms.atom = (0..m.x.len())
         .map(|_| Atom { m: 1.0, m_b: if perturbed_masses { 2.0 } else { 1.0 }, ..Atom::default() })
         .collect();
-    molt.ilist[InteractionFunction::Constraints].iatoms = m.iatoms.clone();
+    let (coupled, not_coupled) = m.iatoms.split_at(3 * num_coupled);
+    molt.ilist[InteractionFunction::Constraints].iatoms = coupled.to_vec();
+    molt.ilist[InteractionFunction::ConstraintsNoCoupling].iatoms = not_coupled.to_vec();
     Mtop {
         ffparams: FfParams { iparams: iparams(m), ..FfParams::default() },
         moltype: vec![molt],
@@ -170,7 +172,8 @@ fn lincs_equals_the_reference() {
         Variable::ForceDispl,
     ];
     let (mut calls, mut constraints, mut warned, mut failed, mut in_triangles) = (0, 0, 0, 0, 0);
-    let (mut simd_calls, mut simd_x, mut simd_v) = (0, 0.0f64, 0.0f64);
+    let mut quiet = 0;
+    let (mut simd_calls, mut simd_x, mut simd_v, mut simd_vir) = (0, 0.0f64, 0.0f64, 0.0f64);
     for round in 0..6000 {
         let pbc = g.pick(&pbcs);
         let variable = if round % 2 == 0 { Variable::Positions } else { g.pick(&variables) };
@@ -213,8 +216,16 @@ fn lincs_equals_the_reference() {
             (positions && g.chance(0.6)).then(|| (0..n).map(|_| g.point(-1.0, 1.0)).collect());
         let vir = g.chance(0.6).then_some([[1.0f32, 2.0, 3.0], [-4.0, 5.0, 6.0], [7.0, -8.0, 9.0]]);
         let dvdl = g.chance(0.7).then_some(g.pick(&[0.0f32, 12.5]));
-        let input = LincsIn {
+        let num_coupled = g.int(0, m.iatoms.len() as i64 / 3) as usize;
+        let top = mtop(&m, num_coupled, perturbed_masses);
+        // None, as upstream has it when the step size of flexible constraints is zero.
+        let num_flexible =
+            if g.chance(0.2) { 0 } else { count_flexible_constraints(&top).unwrap() };
+        let mut input = LincsIn {
             iatoms: &m.iatoms,
+            num_coupled,
+            num_flexible,
+            max_warn: g.pick(&[i32::MAX - 1, i32::MAX]),
             lengths: &m.lengths,
             set_masses: (&set_masses, set_lambda),
             invmass: &invmass,
@@ -231,17 +242,22 @@ fn lincs_equals_the_reference() {
             invdt: 500.0,
             variable,
         };
-        let run = |plain: bool| {
-            reference::lincs(plain, &input, &m.x, &prime, projected.as_deref(), v.as_deref(), vir)
-                .unwrap()
+        let run = |plain: bool, input: &LincsIn<'_>| {
+            reference::lincs(plain, input, &m.x, &prime, projected.as_deref(), v.as_deref(), vir)
         };
-        let (plain, simd) = (run(true), run(false));
+        // The wrapper refuses warnings where no length deviates (finding F-53).
+        if run(true, &input).is_err() || run(false, &input).is_err() {
+            input.max_warn = i32::MAX;
+            quiet += 1;
+        }
+        let (plain, simd) = (run(true, &input).unwrap(), run(false, &input).unwrap());
 
         let mut li = Lincs::from_mtop(
-            &mtop(&m, perturbed_masses),
+            &top,
             input.n_iter as usize,
             input.n_order as usize,
             dynamics,
+            num_flexible,
         )
         .unwrap();
         li.set_constraints(&m.iatoms, &iparams(&m), &set_masses, set_lambda, dynamics).unwrap();
@@ -260,7 +276,7 @@ fn lincs_equals_the_reference() {
                 fep,
                 delta_t: input.delta_t,
                 warn_angle: input.warn_angle,
-                max_warn: i32::MAX - 1,
+                max_warn: input.max_warn,
             };
             let report = li
                 .constrain_positions(
@@ -321,14 +337,19 @@ fn lincs_equals_the_reference() {
             if let (Some(a), Some(b)) = (&ours.v, &simd.v) {
                 simd_v = simd_v.max(largest_difference(a, b));
             }
+            if let (Some(a), Some(b)) = (&ours.vir, &simd.vir) {
+                simd_vir = simd_vir.max(largest_difference(a, b));
+            }
         }
         calls += 1;
         constraints += li.num_constraints();
         in_triangles += li.num_triangle_constraints();
         failed += usize::from(!ours.ok);
     }
+    // The velocities carry the factor 1/dt = 500.
+    assert!(simd_v < 1.0e-3 && simd_vir < 1.0e-5, "{simd_v:e} {simd_vir:e}");
     assert!(warned > 100 && failed > 10 && in_triangles > 1000, "{warned} {failed} {in_triangles}");
     println!(
-        "lincs: {calls} calls, {constraints} constraints, {in_triangles} in triangles, {warned} calls with warnings, {failed} failed on both sides: identical to the plain version; largest difference from the SIMD version in {simd_calls} calls {simd_x:.1e}, in velocities {simd_v:.1e}"
+        "lincs: {calls} calls, {constraints} constraints, {in_triangles} in triangles, {warned} calls with warnings, {failed} failed on both sides: identical to the plain version; largest difference from the SIMD version in {simd_calls} calls {simd_x:.1e}, in velocities {simd_v:.1e}, in the virial {simd_vir:.1e}; {quiet} calls without the list of warnings because no length deviated"
     );
 }

@@ -367,7 +367,8 @@ pub fn kernel_ref(k: &KernelIn<'_>) -> GmxResult<KernelOut> {
 /// `DispersionCorrection` for the topology of a run input file: virial, pressure, energy and
 /// dH/dλ. `settings` are the kind of correction, van der Waals type, modifier, combination
 /// rule of the grid, perturbed and test particle, as in the file; `cutoffs` the cut-off, the
-/// switching distance and the tolerance of Lennard-Jones PME.
+/// switching distance, the tolerance of Lennard-Jones PME and the power of the repulsion.
+/// GROMACS stops the process for a test particle in a system of one molecule.
 ///
 /// # Errors
 /// `Api` when the settings would make GROMACS stop or it threw.
@@ -377,18 +378,20 @@ pub fn kernel_ref(k: &KernelIn<'_>) -> GmxResult<KernelOut> {
 pub unsafe fn dispersion_correction(
     path: &std::path::Path,
     settings: [i32; 6],
-    cutoffs: [f32; 3],
+    cutoffs: [f32; 4],
     box_: &gmx_core::Matrix3,
     lambda: f32,
 ) -> GmxResult<[f32; 4]> {
     let _serial = serial();
     let [kind, vdw, modifier, rule, _, _] = settings;
-    let [rc, switch, _] = cutoffs;
+    let [rc, switch, tolerance, power] = cutoffs;
     let known = (0..5).contains(&kind) && (0..2).contains(&rule) && (1..=5).contains(&modifier);
     let switched = matches!(modifier, 3 | 5);
     let usable = matches!(vdw, 0 | 5)
         && !(vdw == 5 && modifier > 2)
-        && !(switched && (switch <= 0.0 || switch >= rc));
+        && !(switched && !(switch > 0.0 && switch < rc))
+        && (1e-10..0.5).contains(&tolerance)
+        && (7.0..=20.0).contains(&power);
     if !known || !usable || !(0.1..100.0).contains(&rc) {
         return Err(api("settings GROMACS stops at"));
     }

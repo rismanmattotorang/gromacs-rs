@@ -11,6 +11,8 @@ use crate::oracle::{api, serial, set_pbc};
 
 type LincsFn = unsafe extern "C" fn(
     ncon: c_int,
+    num_coupled: c_int,
+    num_flexible: c_int,
     iatoms: *const c_int,
     ntypes: c_int,
     d_a: *const f32,
@@ -51,6 +53,8 @@ mod sys {
                     #[allow(clippy::too_many_arguments)]
                     pub(super) fn $name(
                         ncon: c_int,
+                        num_coupled: c_int,
+                        num_flexible: c_int,
                         iatoms: *const c_int,
                         ntypes: c_int,
                         d_a: *const f32,
@@ -111,6 +115,10 @@ pub enum Variable {
 pub struct LincsIn<'a> {
     /// Constraints `type, i, j`.
     pub iatoms: &'a [i32],
+    /// The entries after this many constraints are `ConstraintsNoCoupling` in the topology.
+    pub num_coupled: usize,
+    /// `nflexcon_global`.
+    pub num_flexible: usize,
     /// Constraint lengths `(dA, dB)` per type.
     pub lengths: &'a [(f32, f32)],
     /// Inverse masses and λ given to `set_lincs`.
@@ -131,6 +139,8 @@ pub struct LincsIn<'a> {
     pub delta_t: f64,
     /// `LincsWarnAngle`.
     pub warn_angle: f32,
+    /// `maxwarn`; the count of warnings must stay below it.
+    pub max_warn: i32,
     /// Periodic boundary conditions, or none.
     pub pbc: Option<(PbcType, &'a Matrix3)>,
     /// λ of the step.
@@ -170,7 +180,9 @@ pub struct LincsOut {
 /// # Errors
 /// [`gmx_core::GmxError::Api`] for lists or arrays that do not fit together, coordinates
 /// beyond 1000 nm, constraints between two atoms without inverse mass, or atoms with more
-/// than 16 constraints: those can make GROMACS stop the process.
+/// than 16 constraints: those can make GROMACS stop the process. Also when `max_warn` turns
+/// warnings on and no length deviates: a warning then makes GROMACS read before the start of
+/// an array (finding F-53).
 pub fn lincs(
     plain: bool,
     p: &LincsIn<'_>,
@@ -217,6 +229,12 @@ pub fn lincs(
     if degree.iter().any(|&d| d > 16) {
         return Err(api("too many constraints on one atom"));
     }
+    if p.num_coupled > p.iatoms.len() / 3
+        || p.max_warn < 1_000_000
+        || p.lengths.iter().any(|l| !(l.0.abs() < 1000.0 && l.1.abs() < 1000.0))
+    {
+        return Err(api("constraint count, warnings or lengths out of range"));
+    }
     if !(0..=16).contains(&p.n_iter) || !(0..=32).contains(&p.n_order) || p.delta_t <= 0.0 {
         return Err(api("LINCS parameters out of range"));
     }
@@ -227,6 +245,13 @@ pub fn lincs(
         }
         None => (-1, [[0.0; 3]; 3]),
     };
+    if p.max_warn < i32::MAX && p.variable == Variable::Positions {
+        let quiet = LincsIn { max_warn: i32::MAX, ..*p };
+        let rmsd = lincs(plain, &quiet, x, prime, projected, v, vir)?.rmsd;
+        if p.iatoms.is_empty() || rmsd.is_nan() || rmsd <= 0.0 {
+            return Err(api("no deviation"));
+        }
+    }
     let _serial = serial();
     let c = |v: usize| c_int::try_from(v).map_err(|_| api("too many entries"));
     let d_a: Vec<f32> = p.lengths.iter().map(|l| l.0).collect();
@@ -247,6 +272,8 @@ pub fn lincs(
     let rc = unsafe {
         function(
             c(p.iatoms.len() / 3)?,
+            c(p.num_coupled)?,
+            c(p.num_flexible)?,
             p.iatoms.as_ptr(),
             c(p.lengths.len())?,
             d_a.as_ptr(),
@@ -262,7 +289,7 @@ pub fn lincs(
             c_int::from(p.fep),
             p.delta_t,
             p.warn_angle,
-            c_int::MAX - 1,
+            p.max_warn,
             pbc_type,
             b.as_ptr().cast(),
             x.as_ptr().cast(),

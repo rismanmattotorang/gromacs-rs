@@ -179,6 +179,20 @@ fn kinds_and_states() {
 }
 
 #[test]
+fn new_parameters_replace_the_old_ones() {
+    let kind = settings(DispersionCorrectionType::EnergyPressure);
+    let short = vdw(VdwType::Cut, Modifier::PotentialShift, 0.9, 0.0);
+    let long = vdw(VdwType::Cut, Modifier::ForceSwitch, 1.3, 1.0);
+    let b = [[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]];
+    let mut c = DispersionCorrection::new(&system(), &kind, &short).unwrap();
+    let old = c.calculate(&b, 0.0).unwrap();
+    c.set_parameters(&long, 12.0).unwrap();
+    let new = DispersionCorrection::new(&system(), &kind, &long).unwrap();
+    assert_eq!(c.calculate(&b, 0.0).unwrap(), new.calculate(&b, 0.0).unwrap());
+    assert_ne!(c.calculate(&b, 0.0).unwrap(), old);
+}
+
+#[test]
 fn bad_input_is_refused() {
     let kind = settings(DispersionCorrectionType::Energy);
     let new = |m: &Mtop, c: &VdwConstants| DispersionCorrection::new(m, &kind, c).is_err();

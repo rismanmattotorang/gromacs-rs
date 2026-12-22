@@ -30,13 +30,14 @@
 extern "C" {
 
 /*! init_lincs, set_lincs and one constrain_lincs for one molecule of natoms atoms.
- *  iatoms: ncon entries `type, i, j`. setMasses: inverse masses for set_lincs, with
+ *  iatoms: ncon entries `type, i, j`; those after the first numCoupled are constraints without
+ *  coupling in the topology. numFlexible: as passed to init_lincs. setMasses: inverse masses for set_lincs, with
  *  setLambda; invmass and lambda are for constrain_lincs. econq: ConstraintVariable.
  *  prime: xprime (in and out) or the vectors to project (in). proj: null, or the array to
  *  correct when projecting. pbcType < 0: no pbc. v, vir9 may be null.
  *  Returns 1 when constrained, 0 when LINCS failed, negative on an exception.
  */
-int GMXO_LINCS_FUNCTION(int ncon, const int* iatoms, int ntypes, const float* dA, const float* dB, int natoms,
+int GMXO_LINCS_FUNCTION(int ncon, int numCoupled, int numFlexible, const int* iatoms, int ntypes, const float* dA, const float* dB, int natoms,
                         const float* setMasses, float setLambda, const float* invmass, int massPerturbed,
                         int nIter, int nOrder, int dynamics, int fep, double deltaT, float warnAngle, int maxwarn,
                         int pbcType, const float* box9, const float* x, float* prime, float* proj, float lambda,
@@ -54,21 +55,18 @@ int GMXO_LINCS_FUNCTION(int ncon, const int* iatoms, int ntypes, const float* dA
         }
         mtop.moltype.resize(1);
         mtop.moltype[0].atoms.nr = natoms;
-        mtop.moltype[0].ilist[InteractionFunction::Constraints].iatoms.assign(iatoms, iatoms + 3 * ncon);
+        mtop.moltype[0].ilist[InteractionFunction::Constraints].iatoms.assign(iatoms, iatoms + 3 * numCoupled);
+        mtop.moltype[0].ilist[InteractionFunction::ConstraintsNoCoupling].iatoms.assign(iatoms + 3 * numCoupled,
+                                                                                        iatoms + 3 * ncon);
         mtop.molblock.resize(1);
         mtop.molblock[0].type = 0;
         mtop.molblock[0].nmol = 1;
         mtop.natoms           = natoms;
         const std::vector<gmx::ListOfLists<int>> at2con = { gmx::make_at2con(
                 mtop.moltype[0], mtop.ffparams.iparams, gmx::flexibleConstraintTreatment(dynamics != 0)) };
-        int nflex = 0;
-        for (int c = 0; c < ncon; c++)
-        {
-            nflex += (dA[iatoms[3 * c]] == 0 && dB[iatoms[3 * c]] == 0) ? 1 : 0;
-        }
         gmx_omp_nthreads_set(ModuleMultiThread::Lincs, 1);
         std::unique_ptr<gmx::Lincs, void (*)(gmx::Lincs*)> li(
-                gmx::init_lincs(nullptr, mtop, nflex, at2con, false, massPerturbed != 0, nIter, nOrder, nullptr),
+                gmx::init_lincs(nullptr, mtop, numFlexible, at2con, false, massPerturbed != 0, nIter, nOrder, nullptr),
                 gmx::done_lincs);
         InteractionDefinitions idef(mtop.ffparams);
         idef.il[InteractionFunction::Constraints].iatoms.assign(iatoms, iatoms + 3 * ncon);

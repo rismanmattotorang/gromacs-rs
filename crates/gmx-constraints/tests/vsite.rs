@@ -5,8 +5,8 @@
 
 use gmx_constraints::vsite::VSITE_FUNCTIONS;
 use gmx_constraints::{
-    VirtualSites, VsiteVirial, check_vsite_hierarchy, count_inter_update_group_sites,
-    count_nonlinear_vsites,
+    VirtualSites, VsiteVirial, check_vsite_hierarchy, check_vsite_hierarchy_strict,
+    count_inter_update_group_sites, count_inter_update_group_sites_exact, count_nonlinear_vsites,
 };
 use gmx_core::pbc::{NUM_SHIFT_VECTORS, Pbc, PbcType, calc_shifts};
 use gmx_core::{GmxError, RVec};
@@ -264,6 +264,7 @@ fn hierarchy() {
     assert_eq!(count_nonlinear_vsites(&lower), 4);
     assert_eq!(count_inter_update_group_sites(&lower, &[]).unwrap(), 8);
     assert_eq!(count_inter_update_group_sites(&lower, &[vec![0, 0, 1]]).unwrap(), 4);
+    assert_eq!(count_inter_update_group_sites_exact(&lower, &[vec![0, 0, 1]]).unwrap(), 4);
     assert!(count_inter_update_group_sites(&lower, &[vec![0, 0]]).is_err());
     let higher = topology(|l| {
         l[F::VirtualSite2].iatoms = vec![0, 2, 0, 1];
@@ -274,8 +275,13 @@ fn hierarchy() {
         l[F::VirtualSite1].iatoms = vec![0, 1, 0];
         l[F::VirtualSiteN].iatoms = vec![1, 2, 1, 1, 2, 0];
     });
-    for t in [higher, equal, first_of_n] {
-        assert!(matches!(check_vsite_hierarchy(&t), Err(GmxError::InvalidInput(_))));
+    check_vsite_hierarchy(&first_of_n).unwrap();
+    check_vsite_hierarchy_strict(&lower).unwrap();
+    for t in [&higher, &equal] {
+        assert!(matches!(check_vsite_hierarchy(t), Err(GmxError::InvalidInput(_))));
+    }
+    for t in [&higher, &equal, &first_of_n] {
+        assert!(matches!(check_vsite_hierarchy_strict(t), Err(GmxError::InvalidInput(_))));
     }
 }
 

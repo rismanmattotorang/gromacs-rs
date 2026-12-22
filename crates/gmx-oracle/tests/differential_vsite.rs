@@ -6,8 +6,8 @@
 
 use gmx_constraints::vsite::VSITE_FUNCTIONS;
 use gmx_constraints::{
-    VirtualSites, VsiteVirial, check_vsite_hierarchy, count_inter_update_group_sites,
-    count_nonlinear_vsites,
+    VirtualSites, VsiteVirial, check_vsite_hierarchy, check_vsite_hierarchy_strict,
+    count_inter_update_group_sites, count_inter_update_group_sites_exact, count_nonlinear_vsites,
 };
 use gmx_core::pbc::{NUM_SHIFT_VECTORS, Pbc, PbcType};
 use gmx_core::{Matrix3, RVec};
@@ -116,6 +116,7 @@ fn virtual_sites_equal_the_reference_bit_for_bit() {
         Some((PbcType::Xyz, boxes::rectangular(3.0, 3.2, 3.5))),
         Some((PbcType::XY, boxes::rectangular(3.0, 3.2, 3.5))),
         Some((PbcType::Xyz, [[3.0, 0.0, 0.0], [0.5, 3.0, 0.0], [-0.7, 0.9, 3.0]])),
+        Some((PbcType::Xyz, [[3.0, 0.0, 0.0], [0.5, 3.0, 0.0], [-0.7, -0.9, 3.0]])),
     ];
     let (mut count, mut by_kind, mut shifted, mut far) = (0, [0usize; 10], 0, 0);
     for round in 0..8000 {
@@ -207,7 +208,10 @@ fn hierarchy_and_counts() {
         if g.chance(0.5) {
             let k = g.below(9) as usize;
             if !sites.lists[k].is_empty() {
-                sites.lists[k][2] = g.below(n as u64) as i32;
+                let stride = NUM_CONSTRUCTING[k] + 2;
+                let site = g.below((sites.lists[k].len() / stride) as u64) as usize;
+                let atom = 2 + g.below(NUM_CONSTRUCTING[k] as u64) as usize;
+                sites.lists[k][site * stride + atom] = g.below(n as u64) as i32;
             }
         }
         let mtop = topology(&sites, n, 7);
@@ -227,14 +231,15 @@ fn hierarchy_and_counts() {
         };
         let (ours, theirs) = inter(&[]);
         assert_eq!(ours, theirs);
-        // With one site per kind upstream compares the right atoms (finding F-50).
-        if (0..9).all(|k| sites.lists[k].len() <= NUM_CONSTRUCTING[k] + 2)
-            && sites.lists[9].len() <= 3
-        {
-            let half = n as i32 / 2;
-            let (ours, theirs) = inter(&[half, n as i32 - half]);
-            assert_eq!(ours, theirs);
+        let half = n as i32 / 2;
+        let (ours, theirs) = inter(&[half, n as i32 - half]);
+        assert_eq!(ours, theirs);
+        let mut groups = vec![6; n / 6];
+        if n % 6 > 0 {
+            groups.push(n as i32 % 6);
         }
+        let (ours, theirs) = inter(&groups);
+        assert_eq!(ours, theirs);
     }
     assert!(refused > 100, "{refused}");
 }
@@ -246,12 +251,12 @@ fn upstream_compares_with_the_atoms_of_the_first_site() {
     let mut sites = VsiteLists { params: vec![[0.5, 0.0, 0.0, 0.0]], ..VsiteLists::default() };
     sites.lists[1] = vec![0, 2, 0, 1, 0, 5, 3, 4];
     let mtop = topology(&sites, 6, 1);
-    assert_eq!(count_inter_update_group_sites(&mtop, &[vec![0, 0, 0, 1, 1, 1]]).unwrap(), 0);
+    assert_eq!(count_inter_update_group_sites_exact(&mtop, &[vec![0, 0, 0, 1, 1, 1]]).unwrap(), 0);
     assert_eq!(reference::counts(&sites, 6, 1, &[3, 3]).unwrap().2, 1);
     // The reverse: the second site does cross groups and upstream misses it.
     sites.lists[1] = vec![0, 2, 0, 1, 0, 3, 0, 5];
     let mtop = topology(&sites, 6, 1);
-    assert_eq!(count_inter_update_group_sites(&mtop, &[vec![0, 0, 0, 0, 1, 1]]).unwrap(), 1);
+    assert_eq!(count_inter_update_group_sites_exact(&mtop, &[vec![0, 0, 0, 0, 1, 1]]).unwrap(), 1);
     assert_eq!(reference::counts(&sites, 6, 1, &[4, 2]).unwrap().2, 0);
 }
 
@@ -266,6 +271,7 @@ fn first_atom_of_a_site_n() {
     for (list, accepted) in [([1, 3, 2, 1, 3, 1], true), ([1, 3, 1, 1, 3, 2], false)] {
         sites.lists[9] = list.to_vec();
         assert_eq!(reference::counts(&sites, 4, 1, &[]).unwrap().0, accepted);
-        assert!(check_vsite_hierarchy(&topology(&sites, 4, 1)).is_err());
+        assert_eq!(check_vsite_hierarchy(&topology(&sites, 4, 1)).is_ok(), accepted);
+        assert!(check_vsite_hierarchy_strict(&topology(&sites, 4, 1)).is_err());
     }
 }

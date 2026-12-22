@@ -22,7 +22,7 @@ fn corrections_of_all_topologies_are_identical() {
     let mut g = Gen::new(0x3a01);
     let (mut cases, mut nonzero, mut perturbed_cases) = (0, 0, 0);
     for path in &files {
-        let mtop = tpr::read(&std::fs::read(path).unwrap()).unwrap().mtop.unwrap();
+        let mut mtop = tpr::read(&std::fs::read(path).unwrap()).unwrap().mtop.unwrap();
         for _ in 0..100 {
             let vdw = g.pick(&[0, 0, 5]);
             let modifier = if vdw == 5 { g.pick(&[1, 2]) } else { g.int(1, 5) as i32 };
@@ -35,13 +35,21 @@ fn corrections_of_all_topologies_are_identical() {
             let blocks = mtop.molblock.len();
             let test_particle = g.chance(0.3) && (blocks > 1 || mtop.molblock[0].nmol > 1);
             let b = boxes::random(&mut g, 0.5);
+            let power = g.pick(&[12.0f32, 12.0, 9.0, 11.5]);
+            mtop.ffparams.reppow = f64::from(power);
             let any = g.f32(0.0, 1.0);
             let lambda = g.pick(&[0.0, 1.0, any]);
             let settings =
                 [kind, vdw, modifier, rule, i32::from(perturbed), i32::from(test_particle)];
             // SAFETY: files GROMACS has written.
             let theirs = unsafe {
-                nonbonded::dispersion_correction(path, settings, [rc, switch, 1e-3], &b, lambda)
+                nonbonded::dispersion_correction(
+                    path,
+                    settings,
+                    [rc, switch, 1e-3, power],
+                    &b,
+                    lambda,
+                )
             }
             .unwrap();
             let ic = InteractionConstants::new(&NonbondedSettings {

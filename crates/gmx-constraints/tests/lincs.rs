@@ -2,7 +2,7 @@
 //! Properties of LINCS that hold without the reference implementation.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use gmx_constraints::{Lincs, LincsOptions, LincsVariable};
+use gmx_constraints::{Lincs, LincsOptions, LincsVariable, count_flexible_constraints};
 use gmx_core::pbc::{Pbc, PbcType};
 use gmx_core::{GmxError, RVec};
 use gmx_testkit::Gen;
@@ -42,7 +42,7 @@ fn length(d: f32) -> IParams {
 
 fn lincs(iatoms: &[i32], ip: &[IParams], invmass: &[f32], n_iter: usize, n_order: usize) -> Lincs {
     let top = mtop(invmass.len(), iatoms, ip, 1);
-    let mut li = Lincs::from_mtop(&top, n_iter, n_order, true).unwrap();
+    let mut li = Lincs::from_mtop(&top, n_iter, n_order, true, 0).unwrap();
     li.set_constraints(iatoms, ip, invmass, 0.0, true).unwrap();
     li
 }
@@ -140,7 +140,7 @@ fn triangles_get_extra_recursions() {
     let iatoms = [0, 0, 1, 0, 0, 2, 1, 1, 2];
     let invmass = [1.0f32 / 16.0, 1.0, 1.0];
     let top = mtop(3, &iatoms, &ip, 5);
-    let li = Lincs::from_mtop(&top, 1, 4, true).unwrap();
+    let li = Lincs::from_mtop(&top, 1, 4, true, 0).unwrap();
     assert_eq!(li.num_triangle_constraints(), 15);
     assert_eq!(li.num_constraints(), 0);
     let mut g = Gen::new(3);
@@ -151,7 +151,7 @@ fn triangles_get_extra_recursions() {
         .unwrap();
     // The same constraints, set up as if the topology had no triangles.
     let chain_top = mtop(3, &iatoms[..6], &ip, 1);
-    let mut without = Lincs::from_mtop(&chain_top, 1, 4, true).unwrap();
+    let mut without = Lincs::from_mtop(&chain_top, 1, 4, true, 0).unwrap();
     assert_eq!(without.num_triangle_constraints(), 0);
     without.set_constraints(&iatoms, &ip, &invmass, 0.0, true).unwrap();
     let mut out = prime.clone();
@@ -222,8 +222,8 @@ fn flexible_constraints_keep_their_length_and_are_left_out_of_minimization() {
     let ip = [length(0.1), length(0.0)];
     let iatoms = [0, 0, 1, 1, 1, 2];
     let top = mtop(3, &iatoms, &ip, 1);
-    let mut li = Lincs::from_mtop(&top, 2, 8, true).unwrap();
-    assert_eq!(li.num_flexible_constraints(), 1);
+    assert_eq!(count_flexible_constraints(&top).unwrap(), 1);
+    let mut li = Lincs::from_mtop(&top, 2, 8, true, 1).unwrap();
     li.set_constraints(&iatoms, &ip, &invmass, 0.0, true).unwrap();
     assert_eq!(li.num_constraints(), 2);
     let start = vec![x[0], x[1], [x[2][0] + 0.02, x[2][1], x[2][2]]];
@@ -246,8 +246,7 @@ fn flexible_constraints_keep_their_length_and_are_left_out_of_minimization() {
     assert_eq!(li.num_constraints(), 1);
     // A length of zero in one state only is not flexible.
     let ip = [length(0.1), IParams::Constraint { d_a: 0.0, d_b: 0.1 }];
-    let li = Lincs::from_mtop(&mtop(3, &iatoms, &ip, 1), 2, 8, true).unwrap();
-    assert_eq!(li.num_flexible_constraints(), 0);
+    assert_eq!(count_flexible_constraints(&mtop(3, &iatoms, &ip, 1)).unwrap(), 0);
 }
 
 #[test]
@@ -299,7 +298,15 @@ fn large_rotations_are_reported_and_too_many_are_an_error() {
     assert!((w.previous - 0.1).abs() < 1e-6 && w.constraint == 0.1);
     assert_eq!(report.deviations.unwrap().num_constraints, 1);
     assert!(matches!(run(0).0, Err(GmxError::InconsistentInput(_))));
-    // Warnings turned off: no list and no count.
+    // Warnings turned off: a failure is still a failure.
+    let mut li = lincs(&[0, 0, 1], &[length(0.1)], &invmass, 1, 4);
+    let mut out = [[0.0f32, 0.0, 0.0], [0.05, 0.9, 0.0]];
+    let opt = LincsOptions { max_warn: i32::MAX, ..OPT };
+    let report = li
+        .constrain_positions(&opt, &invmass, &x, &mut out, None, 0.0, None, 0.0, None, None, false)
+        .unwrap();
+    assert!(report.warn && !report.ok);
+    // No list and no count.
     let (report, count) = run(i32::MAX);
     let report = report.unwrap();
     assert!(report.warn && report.ok && report.warnings.is_empty() && count == 0);
@@ -309,7 +316,7 @@ fn large_rotations_are_reported_and_too_many_are_an_error() {
 fn bad_input_is_an_error() {
     let ip = [length(0.1), IParams::None];
     let top = mtop(3, &[0, 0, 1], &ip, 1);
-    let mut li = Lincs::from_mtop(&top, 1, 4, true).unwrap();
+    let mut li = Lincs::from_mtop(&top, 1, 4, true, 0).unwrap();
     let m = [1.0f32; 3];
     for list in
         [&[0, 0][..], &[0, 0, 3], &[0, -1, 1], &[1, 0, 1], &[2, 0, 1], &[-1, 0, 1], &[0, 1, 1]]
@@ -317,8 +324,8 @@ fn bad_input_is_an_error() {
         let r = li.set_constraints(list, &ip, &m, 0.0, true);
         assert!(matches!(r, Err(GmxError::InvalidInput(_))), "{list:?}");
     }
-    assert!(Lincs::from_mtop(&mtop(2, &[0, 0, 2], &ip, 1), 1, 4, true).is_err());
-    assert!(Lincs::from_mtop(&mtop(2, &[0, 0, 1], &ip, -1), 1, 4, true).is_err());
+    assert!(Lincs::from_mtop(&mtop(2, &[0, 0, 2], &ip, 1), 1, 4, true, 0).is_err());
+    assert!(Lincs::from_mtop(&mtop(2, &[0, 0, 1], &ip, -1), 1, 4, true, 0).is_err());
     li.set_constraints(&[0, 0, 2], &ip, &m, 0.0, true).unwrap();
     let x = [[0.0f32; 3]; 3];
     let mut short = [[0.0f32; 3]; 2];
@@ -335,7 +342,7 @@ fn bad_input_is_an_error() {
     let mut list = vec![0, 0, 1, 0, 0, 2, 0, 1, 2];
     list.extend((3..n).flat_map(|i| [0, 0, i]));
     let m = vec![1.0f32; n as usize];
-    let mut li = Lincs::from_mtop(&mtop(n as usize, &list, &ip, 1), 1, 4, true).unwrap();
+    let mut li = Lincs::from_mtop(&mtop(n as usize, &list, &ip, 1), 1, 4, true, 0).unwrap();
     assert!(matches!(
         li.set_constraints(&list, &ip, &m, 0.0, true),
         Err(GmxError::InvalidInput(_))

@@ -50,7 +50,7 @@
 use gmx_core::pbc::Pbc;
 use gmx_core::units::{DEG2RAD, RAD2DEG};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
-use gmx_topology::{IParams, InteractionFunction, Mtop};
+use gmx_topology::{IParams, InteractionFunction, MolBlock, MolType, Mtop};
 
 /// What [`Lincs::project`] constrains (`ConstraintVariable` without the positions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +73,7 @@ pub struct LincsOptions {
     /// `LincsWarnAngle`: rotation of a constraint (degrees) above which to warn.
     pub warn_angle: f32,
     /// `maxwarn`: more warnings than this in total are an error. `i32::MAX` turns the
-    /// warnings off, and with them the check that LINCS succeeded, as upstream.
+    /// list of warnings off, but not the check that LINCS succeeded.
     pub max_warn: i32,
 }
 
@@ -257,11 +257,52 @@ fn count_triangle_constraints(
     (0..constraints.len()).filter(|&c| in_triangle(c)).count()
 }
 
+/// The molecule type and number of molecules of each block.
+fn blocks(mtop: &Mtop) -> GmxResult<Vec<(&MolType, usize)>> {
+    let block = |b: &MolBlock| {
+        let molt = usize::try_from(b.type_)
+            .ok()
+            .and_then(|t| mtop.moltype.get(t))
+            .ok_or_else(|| bad("molecule block refers to a missing molecule type"))?;
+        let nmol = usize::try_from(b.nmol).map_err(|_| bad("negative molecule count"))?;
+        Ok((molt, nmol))
+    };
+    mtop.molblock.iter().map(block).collect()
+}
+
+fn molecule_constraints(mtop: &Mtop, molt: &MolType) -> GmxResult<Vec<([usize; 2], f32, f32)>> {
+    let mut constraints = Vec::new();
+    for f in [InteractionFunction::Constraints, InteractionFunction::ConstraintsNoCoupling] {
+        let iatoms = &molt.ilist[f].iatoms;
+        let natoms = molt.atoms.atom.len();
+        constraints.extend(read_constraints(iatoms, &mtop.ffparams.iparams, natoms)?);
+    }
+    Ok(constraints)
+}
+
+/// Number of flexible constraints in the system (`gmx_mtop_flexible_constraint_count`).
+///
+/// # Errors
+/// As [`Lincs::from_mtop`].
+pub fn count_flexible_constraints(mtop: &Mtop) -> GmxResult<usize> {
+    let mut count = 0;
+    for (molt, nmol) in blocks(mtop)? {
+        count += nmol * molecule_constraints(mtop, molt)?.iter().filter(|c| is_flexible(c)).count();
+    }
+    Ok(count)
+}
+
 impl Lincs {
     /// LINCS for a topology (`init_lincs`): `n_iter` corrections for rotation
     /// (`lincs-iter`) and a matrix expansion of order `n_order` (`lincs-order`).
     /// `dynamics` says whether the integrator is a dynamical one; energy minimizers leave
     /// out flexible constraints.
+    ///
+    /// Flexible constraints have a length of zero in both states. With `num_flexible` above
+    /// zero they keep the length they have at the start of each step. With zero they are
+    /// constrained to a length of zero, which is what upstream does when the step size for
+    /// flexible constraints (`fcstep`) is zero, although its log file promises to keep
+    /// their lengths (finding F-52). [`count_flexible_constraints`] gives the number.
     ///
     /// # Errors
     /// `InvalidInput` for constraint lists that refer to missing atoms or parameters, or
@@ -271,23 +312,13 @@ impl Lincs {
         n_iter: usize,
         n_order: usize,
         dynamics: bool,
+        num_flexible: usize,
     ) -> GmxResult<Self> {
-        let (mut num_flexible, mut num_in_triangles) = (0, 0);
+        let mut num_in_triangles = 0;
         let mut has_mass_perturbed_atoms = false;
-        for block in &mtop.molblock {
-            let molt = usize::try_from(block.type_)
-                .ok()
-                .and_then(|t| mtop.moltype.get(t))
-                .ok_or_else(|| bad("molecule block refers to a missing molecule type"))?;
-            let nmol = usize::try_from(block.nmol).map_err(|_| bad("negative molecule count"))?;
+        for (molt, nmol) in blocks(mtop)? {
             let natoms = molt.atoms.atom.len();
-            let mut constraints = Vec::new();
-            for f in [InteractionFunction::Constraints, InteractionFunction::ConstraintsNoCoupling]
-            {
-                let iatoms = &molt.ilist[f].iatoms;
-                constraints.extend(read_constraints(iatoms, &mtop.ffparams.iparams, natoms)?);
-            }
-            num_flexible += nmol * constraints.iter().filter(|c| is_flexible(c)).count();
+            let constraints = molecule_constraints(mtop, molt)?;
             let at2con = atoms_to_constraints(&constraints, natoms, dynamics);
             num_in_triangles += nmol * count_triangle_constraints(&constraints, &at2con);
             has_mass_perturbed_atoms |= molt.atoms.atom.iter().any(|a| a.m != a.m_b);
@@ -327,13 +358,6 @@ impl Lincs {
     #[must_use]
     pub fn num_triangle_constraints(&self) -> usize {
         self.num_in_triangles
-    }
-
-    /// Number of flexible constraints, whose length is zero in both states and which keep
-    /// the length they have, in the whole topology.
-    #[must_use]
-    pub fn num_flexible_constraints(&self) -> usize {
-        self.num_flexible
     }
 
     /// Constraints that rotated too much since the start (`warncount_lincs`).
@@ -700,6 +724,8 @@ impl Lincs {
                         self.warn_count
                     )));
                 }
+            }
+            if report.warn {
                 report.ok = deviations.max_deviation < 0.5;
             }
         }

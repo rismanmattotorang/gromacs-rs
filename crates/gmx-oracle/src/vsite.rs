@@ -4,7 +4,7 @@
 
 use std::ffi::c_int;
 
-use gmx_core::pbc::{NUM_SHIFT_VECTORS, PbcType};
+use gmx_core::pbc::{NUM_SHIFT_VECTORS, Pbc, PbcType};
 use gmx_core::{GmxResult, Matrix3, RVec};
 
 use crate::oracle::{api, serial, set_pbc};
@@ -64,7 +64,8 @@ impl VsiteLists {
             while !rest.is_empty() {
                 let params = usize::try_from(rest[0]).ok().and_then(|t| self.params.get(t));
                 let Some(params) = params else { return Err(api("parameter type out of range")) };
-                if (params[3] > 0.0) != (k == 9) {
+                let whole = params[3].fract() == 0.0 && params[3] < 1000.0;
+                if (params[3] > 0.0) != (k == 9) || !whole {
                     return Err(api("parameters of the wrong kind"));
                 }
                 let len = if k == 9 { 3 * params[3] as usize } else { STRIDE[k] };
@@ -177,8 +178,8 @@ pub enum Virial {
 ///
 /// # Errors
 /// As [`construct`]; also for atoms so far apart that GROMACS would write outside the
-/// shift forces: with [`Virial::Pbc`] all coordinates must be within one and a half of
-/// the shortest box vector of each other.
+/// shift forces. With [`Virial::Pbc`] the shift between any two atoms of a site must have a
+/// shift vector.
 pub fn spread_forces(
     sites: &VsiteLists,
     pbc: Option<(PbcType, &Matrix3)>,
@@ -193,13 +194,18 @@ pub fn spread_forces(
             if fshift.len() != NUM_SHIFT_VECTORS {
                 return Err(api("wrong number of shift forces"));
             }
-            if let Some((_, b)) = pbc {
-                let shortest = b[0][0].min(b[1][1]).min(b[2][2]);
-                for d in 0..3 {
-                    let (lo, hi) =
-                        x.iter().fold((f32::MAX, f32::MIN), |r, a| (r.0.min(a[d]), r.1.max(a[d])));
-                    if hi - lo > 1.5 * shortest {
-                        return Err(api("atoms too far apart"));
+            if let Some((t, b)) = pbc {
+                sites.check(x.len())?;
+                let pbc = Pbc::new(t, b)?;
+                let inside = |i: usize, j: usize| {
+                    usize::try_from(pbc.dx_aiuc(x[i], x[j]).1).is_ok_and(|s| s < NUM_SHIFT_VECTORS)
+                };
+                for (k, list) in sites.lists.iter().enumerate() {
+                    for entry in list.chunks_exact(STRIDE[k]) {
+                        let atoms = || entry[1..].iter().map(|&a| a as usize);
+                        if atoms().any(|i| atoms().any(|j| !inside(i, j))) {
+                            return Err(api("atoms too far apart"));
+                        }
                     }
                 }
             }
@@ -223,13 +229,13 @@ pub fn counts(
 ) -> GmxResult<(bool, i32, i32)> {
     sites.check(natoms)?;
     let total: i64 = groups.iter().map(|&g| i64::from(g)).sum();
-    if groups.iter().any(|&g| g < 0) || (!groups.is_empty() && total != natoms as i64) || nmol < 0 {
+    if groups.iter().any(|&g| g < 1) || (!groups.is_empty() && total != natoms as i64) || nmol < 0 {
         return Err(api("bad groups"));
     }
     let _serial = serial();
     let (sizes, iatoms) = sites.flat();
     let mut out = [0; 3];
-    // SAFETY: lists as in `run`; the group sizes are non-negative and add up to `natoms`;
+    // SAFETY: lists as in `run`; the group sizes are positive and add up to `natoms`;
     // `out` holds three integers.
     let rc = unsafe {
         sys::gmxo_vsite_counts(

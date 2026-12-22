@@ -13,10 +13,13 @@ pub mod settle;
 pub mod shake;
 pub mod vsite;
 
-pub use lincs::{Lincs, LincsDeviations, LincsOptions, LincsReport, LincsVariable, LincsWarning};
+pub use lincs::{
+    Lincs, LincsDeviations, LincsOptions, LincsReport, LincsVariable, LincsWarning,
+    count_flexible_constraints,
+};
 pub use settle::{SettleData, SettleParameters, csettle, settle_proj};
 pub use shake::{ShakeData, ShakeOptions, ShakeVariable, constrain_shake, cshake};
 pub use vsite::{
-    VirtualSites, VsiteVirial, check_vsite_hierarchy, count_inter_update_group_sites,
-    count_nonlinear_vsites,
+    VirtualSites, VsiteVirial, check_vsite_hierarchy, check_vsite_hierarchy_strict,
+    count_inter_update_group_sites, count_inter_update_group_sites_exact, count_nonlinear_vsites,
 };

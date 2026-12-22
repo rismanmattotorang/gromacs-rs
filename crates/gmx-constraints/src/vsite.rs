@@ -178,20 +178,25 @@ fn constructing(f: InteractionFunction, entries: &[i32]) -> impl Iterator<Item =
 }
 
 /// Checks that the sites of every molecule type can be built in the order of their kinds
-/// (`checkVsiteHierarchy`). Unlike upstream, this also looks at the first constructing
-/// atom of `VirtualSiteN`.
+/// (`checkVsiteHierarchy`). As upstream, this overlooks a virtual site that is the first
+/// atom of a `VirtualSiteN` (finding F-51); [`check_vsite_hierarchy_strict`] does not.
 ///
 /// # Errors
 /// `InvalidInput` when a site is built from one of the same or a later kind, when a
 /// `VirtualSiteN` is built from any virtual site, or for lists that do not fit the topology.
 pub fn check_vsite_hierarchy(mtop: &Mtop) -> GmxResult<()> {
-    for molt in &mtop.moltype {
-        check_molecule(molt, &mtop.ffparams.iparams)?;
-    }
-    Ok(())
+    mtop.moltype.iter().try_for_each(|m| check_molecule(m, &mtop.ffparams.iparams, false))
 }
 
-fn check_molecule(molt: &MolType, iparams: &[IParams]) -> GmxResult<()> {
+/// As [`check_vsite_hierarchy`], but looks at all atoms of `VirtualSiteN`. Not in upstream.
+///
+/// # Errors
+/// As [`check_vsite_hierarchy`].
+pub fn check_vsite_hierarchy_strict(mtop: &Mtop) -> GmxResult<()> {
+    mtop.moltype.iter().try_for_each(|m| check_molecule(m, &mtop.ffparams.iparams, true))
+}
+
+fn check_molecule(molt: &MolType, iparams: &[IParams], strict: bool) -> GmxResult<()> {
     let mut kind: Vec<Option<usize>> = vec![None; molt.atoms.atom.len()];
     let atom = |i: i32| {
         usize::try_from(i)
@@ -206,9 +211,12 @@ fn check_molecule(molt: &MolType, iparams: &[IParams]) -> GmxResult<()> {
     }
     for (rank, &f) in VSITE_FUNCTIONS.iter().enumerate() {
         for site in split_sites(f, &molt.ilist, iparams)? {
-            for i in constructing(f, site) {
+            for (place, i) in constructing(f, site).enumerate() {
                 let from = kind[atom(i)?];
-                if f == InteractionFunction::VirtualSiteN && from.is_some() {
+                if f == InteractionFunction::VirtualSiteN {
+                    if from.is_none() || (place == 0 && !strict) {
+                        continue;
+                    }
                     return Err(bad(
                         "Constructing atoms for virtual site type VsiteN cannot be virtual sites",
                     ));
@@ -249,14 +257,14 @@ pub fn count_nonlinear_vsites(mtop: &Mtop) -> usize {
     mtop.molblock.iter().filter_map(block).sum()
 }
 
-/// Number of sites that are not in the same update group as all their atoms; for
-/// `VirtualSiteN` the number of such atoms (`countInterUpdategroupVsites`). Periodic
-/// boundary conditions are needed when it is not zero.
+/// Number of sites that are not in the same update group as their atoms; for
+/// `VirtualSiteN` the number of such atoms (`countInterUpdategroupVsites`). Upstream applies
+/// periodic boundary conditions to the sites when it is not zero.
 ///
 /// `atom_to_group` has the update group of each atom for each molecule type; empty when
-/// there are no update groups, and then all sites count. Unlike upstream, which compares
-/// the group of every site with those of the atoms of the first one, this looks at the
-/// atoms of the site itself.
+/// there are no update groups, and then all sites count. As upstream, this compares the
+/// group of every site with the atoms of the first site of its kind in the molecule type
+/// (finding F-50); [`count_inter_update_group_sites_exact`] looks at its own atoms.
 ///
 /// # Errors
 /// `InvalidInput` when lists, blocks and groups do not fit together.
@@ -264,6 +272,22 @@ pub fn count_inter_update_group_sites(
     mtop: &Mtop,
     atom_to_group: &[Vec<usize>],
 ) -> GmxResult<usize> {
+    count_inter_group(mtop, atom_to_group, false)
+}
+
+/// As [`count_inter_update_group_sites`], but compares each site with its own atoms. Not
+/// in upstream.
+///
+/// # Errors
+/// As [`count_inter_update_group_sites`].
+pub fn count_inter_update_group_sites_exact(
+    mtop: &Mtop,
+    atom_to_group: &[Vec<usize>],
+) -> GmxResult<usize> {
+    count_inter_group(mtop, atom_to_group, true)
+}
+
+fn count_inter_group(mtop: &Mtop, atom_to_group: &[Vec<usize>], exact: bool) -> GmxResult<usize> {
     let mut count = 0;
     for b in &mtop.molblock {
         let t = usize::try_from(b.type_).map_err(|_| bad("negative molecule type"))?;
@@ -278,7 +302,9 @@ pub fn count_inter_update_group_sites(
             Some(atom_to_group.get(t).ok_or_else(|| bad("no update groups for a molecule type"))?)
         };
         for f in VSITE_FUNCTIONS {
-            for entry in molt.ilist[f].iatoms.chunks_exact(1 + f.num_atoms()) {
+            let stride = 1 + f.num_atoms();
+            let iatoms = &molt.ilist[f].iatoms;
+            for entry in iatoms.chunks_exact(stride) {
                 let inter = match groups {
                     None => true,
                     Some(groups) => {
@@ -290,7 +316,8 @@ pub fn count_inter_update_group_sites(
                         };
                         let own = group(entry[1])?;
                         let mut inter = false;
-                        for &i in &entry[2..] {
+                        let atoms = if exact { &entry[2..] } else { &iatoms[2..stride] };
+                        for &i in atoms {
                             inter |= group(i)? != own;
                         }
                         inter

@@ -340,7 +340,7 @@ symbols = ["VirtualSitesHandler::construct", "VirtualSitesHandler::spreadForces"
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-constraints/tests/vsite.rs", "crates/gmx-oracle/tests/differential_vsite.rs"]
-note = "one thread, no domain decomposition. Differs from upstream in two checks (F-50, F-51). constructVirtualSitesGlobal is not ported. Not benchmarked"
+note = "one thread, no domain decomposition. Two upstream quirks are kept (F-50, F-51), with exact variants beside them. constructVirtualSitesGlobal is not ported. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-bonded/src/restcbt.rs"

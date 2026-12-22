@@ -267,7 +267,7 @@ int gmxo_nbnxm_kernel_ref(const int* types4, const float* in9, const int* sizes7
  *  in6: kind, van der Waals type, modifier, rule of the LJ-PME grid, perturbed, test particle.
  *  cutoffs3: rvdw, rvdw_switch, ewald_rtol_lj. out4: virial, pressure, energy, dH/dl.
  */
-int gmxo_dispersion_correction(const char* path, const int* in6, const float* cutoffs3, const float* box9, float lambda, float* out4)
+int gmxo_dispersion_correction(const char* path, const int* in6, const float* cutoffs4, const float* box9, float lambda, float* out4)
 {
     return guarded([&] {
         t_inputrec ir;
@@ -280,9 +280,10 @@ int gmxo_dispersion_correction(const char* path, const int* in6, const float* cu
         ir.ljpme_combination_rule = static_cast<LongRangeVdW>(in6[3]);
         ir.efep = in6[4] ? FreeEnergyPerturbationType::Yes : FreeEnergyPerturbationType::No;
         ir.eI   = in6[5] ? IntegrationAlgorithm::TPI : IntegrationAlgorithm::MD;
-        ir.rvdw          = cutoffs3[0];
-        ir.rvdw_switch   = cutoffs3[1];
-        ir.ewald_rtol_lj = cutoffs3[2];
+        ir.rvdw          = cutoffs4[0];
+        ir.rvdw_switch   = cutoffs4[1];
+        ir.ewald_rtol_lj = cutoffs4[2];
+        mtop.ffparams.reppow = cutoffs4[3];
         const interaction_const_t  ic = init_interaction_const(nullptr, ir, mtop, false, std::nullopt);
         const DispersionCorrection correction(mtop, ir, false, ic, "");
         matrix                     box;
