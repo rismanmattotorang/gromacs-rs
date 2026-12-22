@@ -99,6 +99,8 @@ pub mod engine;
 #[cfg(gmx_oracle)]
 mod ffi;
 #[cfg(gmx_oracle)]
+pub mod lincs;
+#[cfg(gmx_oracle)]
 pub mod listed;
 #[cfg(gmx_oracle)]
 pub mod nonbonded;

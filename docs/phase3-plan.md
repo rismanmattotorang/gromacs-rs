@@ -22,7 +22,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-1, 3-2, 3-4, 3-5 | done, T0. Gate G3a is met for every reference `.tpr` without distance restraints |
 | 3-3 | position restraints done; dihedral restraints are in 3-1; distance and orientation restraints open |
 | 3-6 | done |
-| 3-10 | SETTLE and SHAKE done; LINCS and virtual sites open |
+| 3-10 | SETTLE, SHAKE and LINCS (one task) done; virtual sites open |
 | 3-11 | leap-frog done; the rest open |
 | 3-7 | pair search done (exact pair set); Verlet buffer and lists for perturbed atoms open |
 | 3-8 | done, T0, for unperturbed atoms. Gate G3b holds for water and argon. A peptide in vacuum exceeds the 1e-5 of T1 by the rounding explained in F-41; 3-14 has to calibrate it |

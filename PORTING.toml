@@ -325,6 +325,15 @@ tests = ["crates/gmx-constraints/tests/shake.rs", "crates/gmx-oracle/tests/diffe
 note = "blocks are an input: make_shake_sblock_serial / make_shake_sblock_dd are not ported. Not benchmarked. Virial and dH/dlambda are accumulated in single precision as upstream"
 
 [[item]]
+rust = "crates/gmx-constraints/src/lincs.rs"
+upstream = ["src/gromacs/mdlib/lincs.cpp", "src/gromacs/mdlib/constr.cpp"]
+symbols = ["Lincs", "init_lincs", "set_lincs", "constrain_lincs", "do_lincs", "do_lincsp", "lincs_matrix_expand", "count_triangle_constraints", "lincs_warning", "makeLincsDeviations", "lincs_rmsd", "make_at2con"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-constraints/tests/lincs.rs", "crates/gmx-oracle/tests/differential_lincs.rs"]
+note = "one task, no domain decomposition. T0 against lincs.cpp compiled without SIMD; the SIMD path of the oracle library differs in the last bits. Warnings are returned, not printed. Not benchmarked"
+
+[[item]]
 rust = "crates/gmx-bonded/src/restcbt.rs"
 upstream = ["src/gromacs/listed_forces/restcbt.cpp"]
 symbols = ["compute_factors_restangles", "compute_factors_restrdihs", "compute_factors_cbtdihs", "restrangles", "restrdihs", "cbtdihs"]

@@ -1,6 +1,6 @@
 [package]
 name = "gmx-constraints"
-description = "gromacs-rs constraint algorithms: SETTLE"
+description = "gromacs-rs constraint algorithms: SETTLE, SHAKE and LINCS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
