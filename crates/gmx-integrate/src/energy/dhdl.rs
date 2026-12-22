@@ -75,7 +75,7 @@ fn lambda_vector(fep: &FepVals, i: usize) -> GmxResult<String> {
     values
         .collect::<Option<Vec<_>>>()
         .map(|v| vector(&v))
-        .ok_or_else(|| GmxError::InvalidInput(format!("there is no lambda state {i}")))
+        .ok_or_else(|| GmxError::InvalidInput(format!("there is no lambda state {}", i as i64)))
 }
 
 /// The head of the file, with `comment` in place of the information about the program that

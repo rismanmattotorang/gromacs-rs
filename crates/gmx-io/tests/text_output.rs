@@ -44,6 +44,8 @@ fn codes_of_graph_files() {
     let text = r"a\sb\S2\N \Lambda\xi \8l\4 é\";
     assert_eq!(xvg::escape(text, XvgFormat::Xmgrace).unwrap(), r"a\sb\S2\N \xL\f{}\xi \xl\f{} é\");
     assert_eq!(xvg::escape(text, XvgFormat::Xmgr).unwrap(), r"a\sb\S2\N \8L\4\xi \8l\4 é\");
+    let plain = xvg::escape(r"a\sb\S2\N \Lambda\xi \8l\4\Nz\mu m", XvgFormat::None).unwrap();
+    assert_eq!(plain, r"a_b^2 Lambda \xi l zmu m");
     xvg::escape(&"x".repeat(4089), XvgFormat::Xmgrace).unwrap();
     xvg::escape(&"x".repeat(4090), XvgFormat::Xmgrace).unwrap_err();
     let head = xvg::header("made by\nhand", "t", "x", "y", XvgFormat::Xmgrace).unwrap();

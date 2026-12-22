@@ -38,6 +38,11 @@ pub struct EnergySettings {
     pub xvg_format: c_int,
     /// Temperatures of 300 K and 12.5 K more for each state.
     pub simulated_tempering: c_int,
+    /// The foreign λ that are written: the first, and the one after the last.
+    pub lambda_start: c_int,
+    pub lambda_stop: c_int,
+    /// A bit for each component of λ that has a derivative of its own.
+    pub separate_mask: c_int,
     pub epsilon_surface: f32,
     pub cos_accel: f32,
     pub ref_p: [f32; 9],
@@ -193,6 +198,14 @@ pub unsafe fn energy_run(
         .collect();
     if steps.iter().any(|s| s.what & what::ENERGIES != 0 && s.term.len() != 95) {
         return Err(api("a step has 95 energies"));
+    }
+    // The start of a histogram is an integer upstream, whatever the values are (F-73).
+    let fits = |v: f64| (v.abs() / settings.dh_hist_spacing) < 9e18;
+    let small = |s: &EnergyStep| {
+        s.foreign.iter().all(|v| fits(2.0 * v)) && s.term.iter().all(|v| fits(2.0 * f64::from(*v)))
+    };
+    if settings.dh_hist_size > 0 && !steps.iter().all(small) {
+        return Err(api("free-energy values that a histogram cannot hold"));
     }
     let (tpr, edr, log) = (c_path(tpr)?, c_path(edr)?, c_path(log)?);
     let dhdl = dhdl.map(c_path).transpose()?;

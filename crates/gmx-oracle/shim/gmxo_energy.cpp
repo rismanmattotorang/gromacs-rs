@@ -44,6 +44,7 @@ struct gmxo_energy_settings
     int   coulombType, vdwType, ewaldGeometry, dispersionCorrection;
     int   efep, separateDhdlFile, dhHistSize, dhdlPrintEnergy, dhdlDerivatives, initFepState;
     int   nstenergy, nstcalcenergy, isRerun, sharedState, xvgFormat, simulatedTempering;
+    int   lambdaStart, lambdaStop, separateMask;
     float epsilonSurface, cosAccel;
     float refP[9], compress[9], deform[9];
     double initLambda, deltaLambda, dhHistSpacing;
@@ -141,6 +142,12 @@ void apply(t_inputrec* ir, const gmxo_energy_settings& s)
     ir->fepvals->edHdLPrintEnergy   = static_cast<FreeEnergyPrintEnergy>(s.dhdlPrintEnergy);
     ir->fepvals->dhdl_derivatives   = static_cast<DhDlDerivativeCalculation>(s.dhdlDerivatives);
     ir->fepvals->init_fep_state     = s.initFepState;
+    ir->fepvals->lambda_start_n     = s.lambdaStart;
+    ir->fepvals->lambda_stop_n      = s.lambdaStop;
+    for (auto i : gmx::EnumerationWrapper<FreeEnergyPerturbationCouplingType>{})
+    {
+        ir->fepvals->separate_dvdl[i] = (s.separateMask & (1 << static_cast<int>(i))) != 0;
+    }
     ir->fepvals->init_lambda_without_states = s.initLambda;
     ir->fepvals->delta_lambda               = s.deltaLambda;
     ir->outputControl.nstenergy             = s.nstenergy;

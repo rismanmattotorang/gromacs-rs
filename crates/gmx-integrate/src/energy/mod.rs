@@ -58,7 +58,7 @@ use delta_h::{DeltaHCollection, DeltaHSample, separate, written_lambdas};
 use gmx_core::units::{AMU, NANO, PICO, PRESFAC, names};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_io::cpt::EnergyHistory;
-use gmx_io::ctext::{format_exp, format_general, pad_left};
+use gmx_io::ctext::{fmt_f, format_exp, format_general, pad_left};
 use gmx_io::edr::{Block, EdrFrame, EnergyName, SubBlock, block_id};
 use gmx_io::kvt::KvtValue;
 use gmx_io::tpr::InputRec;
@@ -879,7 +879,7 @@ impl EnergyOutput {
             blocks.push(Block { id: block_id::DISTANCE_RESTRAINTS, sub });
         }
         if let Some(collection) = &mut self.delta_h {
-            blocks.extend(collection.take_blocks());
+            blocks.extend(collection.take_blocks()?);
         }
         blocks.extend(more_blocks);
         let frame = EdrFrame {
@@ -1006,7 +1006,7 @@ impl EnergyOutput {
 /// Step and time for the log file (`printHeader`).
 #[must_use]
 pub fn log_header(step: i64, time: f64) -> String {
-    format!("   {:>12}   {:>12}\n   {step:>12}   {time:12.5}\n\n", "Step", "Time")
+    format!("   {:>12}   {:>12}\n   {step:>12}   {}\n\n", "Step", "Time", fmt_f(time, 12, 5))
 }
 
 /// The reference temperatures of groups with annealing for the log file
@@ -1015,7 +1015,7 @@ pub fn log_header(step: i64, time: f64) -> String {
 pub fn log_annealing<'a>(groups: impl IntoIterator<Item = (&'a str, f32)>) -> String {
     let lines = groups
         .into_iter()
-        .map(|(name, t)| format!("Current ref_t for group {name}: {t:8.1}\n"))
+        .map(|(name, t)| format!("Current ref_t for group {name}: {}\n", fmt_f(f64::from(t), 8, 1)))
         .collect::<String>();
     lines + "\n"
 }

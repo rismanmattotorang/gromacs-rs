@@ -66,7 +66,7 @@ fn box_like(g: &mut Gen, triclinic: bool) -> [f32; 9] {
 fn settings(g: &mut Gen, ir: &InputRec) -> EnergySettings {
     let mut pick = |own: i32, others: &[i32]| if g.chance(0.4) { own } else { g.pick(others) };
     let mut s = EnergySettings {
-        integrator: pick(ir.e_i, &[0, 0, 1, 3, 9, 10, 11]),
+        integrator: pick(ir.e_i, &[0, 0, 1, 3, 7, 8, 9, 10, 11, 12]),
         etc: pick(ir.etc, &[0, 1, 2, 2, 3, 4, 5, 6]),
         epc: pick(ir.epc, &[0, 1, 2, 4, 4, 5]),
         print_nh_chains: pick(1, &[0, 1]),
@@ -87,6 +87,9 @@ fn settings(g: &mut Gen, ir: &InputRec) -> EnergySettings {
         shared_state: pick(0, &[0, 0, 1]),
         xvg_format: pick(1, &[0, 1, 2]),
         simulated_tempering: pick(0, &[0, 0, 1]),
+        lambda_start: ir.fepvals.lambda_start_n,
+        lambda_stop: ir.fepvals.lambda_stop_n,
+        separate_mask: (0..7).map(|i| i32::from(ir.fepvals.separate_dvdl[i]) << i).sum(),
         epsilon_surface: ir.epsilon_surface,
         cos_accel: ir.cos_accel,
         ref_p: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
@@ -96,6 +99,14 @@ fn settings(g: &mut Gen, ir: &InputRec) -> EnergySettings {
         delta_lambda: ir.fepvals.delta_lambda,
         dh_hist_spacing: 0.1,
     };
+    let n_lambda = ir.fepvals.all_lambda[0].len() as i32;
+    if g.chance(0.4) {
+        s.lambda_start = g.int(0, i64::from(n_lambda)) as i32;
+        s.lambda_stop = g.int(i64::from(s.lambda_start), i64::from(n_lambda)) as i32;
+    }
+    if n_lambda > 0 && g.chance(0.3) {
+        s.separate_mask = g.pick(&[1, 2, 5, 18, 127]);
+    }
     // Constraints cannot be set up for some combinations, but do not depend on these.
     if g.chance(0.2) {
         s.epsilon_surface = 1.5;
@@ -115,7 +126,7 @@ fn settings(g: &mut Gen, ir: &InputRec) -> EnergySettings {
         3 => s.deform[g.pick(&[1, 2, 5])] = 0.5,
         _ => {}
     }
-    s.dh_hist_spacing = g.pick(&[1e-7, 0.1, 10.0, 300.0]);
+    s.dh_hist_spacing = g.pick(&[1e-7, 1e-6, 0.1, 10.0, 300.0]);
     // Old-style λ, as slow growth has it.
     if g.chance(0.3) {
         (s.init_lambda, s.delta_lambda) = (g.f64(0.0, 1.0), g.pick(&[0.0, 1e-3]));
@@ -142,6 +153,9 @@ fn apply(ir: &mut InputRec, s: &EnergySettings) {
     f.dhdl_print_energy = s.dhdl_print_energy;
     f.dhdl_derivatives = s.dhdl_derivatives;
     f.init_fep_state = s.init_fep_state;
+    f.lambda_start_n = s.lambda_start;
+    f.lambda_stop_n = s.lambda_stop;
+    f.separate_dvdl = std::array::from_fn(|i| s.separate_mask & (1 << i) != 0);
     f.init_lambda_without_states = s.init_lambda;
     f.delta_lambda = s.delta_lambda;
     ir.epsilon_surface = s.epsilon_surface;
@@ -178,9 +192,8 @@ fn steps(g: &mut Gen, tpr: &Tpr, s: &EnergySettings) -> Vec<EnergyStep> {
     let small = g.chance(0.5);
     let every = s.nstcalcenergy as usize;
     // Without any free-energy samples upstream reads past an empty list at a restart (F-72).
-    let fep = &tpr.ir.as_ref().unwrap().fepvals;
-    let has_samples = n_lambda > 0
-        || (s.dhdl_derivatives == 0 && fep.separate_dvdl.contains(&true))
+    let has_samples = s.lambda_stop > s.lambda_start
+        || (s.dhdl_derivatives == 0 && s.separate_mask != 0)
         || (s.init_lambda < 0.0 && (s.dhdl_print_energy != 0 || s.epc != 0));
     let mut samples = 0;
     (0..40)
@@ -521,7 +534,7 @@ fn sums_over_energies_are_identical() {
             text.push_str(name);
             put_floats(&mut text, &data.term);
             if name != "reset" {
-                let (delta_h, dhdl) = data.foreign.terms(&fep);
+                let (delta_h, dhdl) = data.foreign.terms(&fep).unwrap();
                 text.push_str("\ndelta_h");
                 put_doubles(&mut text, &delta_h);
                 text.push_str("\ndhdl");

@@ -665,7 +665,7 @@ symbols = ["EnergyOutput", "EnergyDriftTracker"]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/energy.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
-note = "Barostat chains are never written, as upstream (F-71). print_orires_log and the reset of pull and AWH data are not ported"
+note = "Barostat chains are never written, as upstream (F-71). print_orires_log is not ported"
 
 [[item]]
 rust = "crates/gmx-integrate/src/energy/bins.rs"
@@ -688,7 +688,7 @@ note = "Kinetic dH/dlambda is counted twice, as upstream (F-70)"
 [[item]]
 rust = "crates/gmx-integrate/src/energy/delta_h.rs"
 upstream = ["src/gromacs/mdlib/mdebin_bar.cpp"]
-symbols = ["mde_delta_h", "mde_delta_h_coll", "mde_delta_h_coll_add_dh", "mde_delta_h_coll_handle_block", "mde_delta_h_coll_update_energyhistory", "mde_delta_h_coll_restore_energyhistory"]
+symbols = ["mde_delta_h", "mde_delta_h_coll", "mde_delta_h_coll_add_dh", "mde_delta_h_coll_handle_block", "mde_delta_h_coll_reset", "mde_delta_h_coll_update_energyhistory", "mde_delta_h_coll_restore_energyhistory"]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/energy.rs", "crates/gmx-oracle/tests/differential_energy.rs"]

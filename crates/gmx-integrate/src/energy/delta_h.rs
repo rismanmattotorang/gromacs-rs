@@ -83,7 +83,7 @@ struct Bins {
 
 impl Histogram {
     /// `mde_delta_h_make_hist`; `reverse` is that of the values with the opposite sign.
-    fn count(self, values: &[f32], reverse: bool) -> Bins {
+    fn count(self, values: &[f32], reverse: bool) -> GmxResult<Bins> {
         let factor = if reverse { -1.0 } else { 1.0 };
         let value = |v: &f32| factor * f64::from(*v);
         let min = values.iter().map(value).fold(
@@ -95,28 +95,28 @@ impl Histogram {
         let n = self.num_bins;
         let last = n - 1;
         // The lowest value contributes most to the free energy, so it has to be in.
+        // Beyond the integers it is the largest or smallest one; the conversion is undefined
+        // upstream (finding F-73).
         let start = (min / self.width).floor() as i64;
         let low = start as f64 * self.width;
         let high = start.wrapping_add(n as i64).wrapping_add(1) as f64 * self.width;
-        let mut counts = vec![0; n];
-        let mut highest = 0;
-        for v in values.iter().map(value) {
-            // What does not fit goes to the last bin.
-            let bin = if v >= low && v <= high {
-                (((v - low) / self.width) as usize).min(last)
-            } else {
-                last
-            };
-            highest = highest.max(bin);
-            counts[bin] += 1;
-        }
-        let complete = counts[last] == 0;
+        // What does not fit goes to the last bin.
+        let bin = |v: f64| {
+            if v >= low && v <= high { (((v - low) / self.width) as usize).min(last) } else { last }
+        };
+        let highest = values.iter().map(value).map(bin).max().unwrap_or(0);
+        let complete = highest < last;
         // An empty bin at the end tells that all is there.
-        if highest < last {
-            highest += 1;
+        let used = if complete { highest + 2 } else { n };
+        let mut counts = Vec::new();
+        counts
+            .try_reserve_exact(used)
+            .map_err(|_| GmxError::InvalidInput("dh_hist_size is too large".into()))?;
+        counts.resize(used, 0);
+        for v in values.iter().map(value) {
+            counts[bin(v)] += 1;
         }
-        counts.truncate(highest + 1);
-        Bins { start, counts, complete }
+        Ok(Bins { start, counts, complete })
     }
 }
 
@@ -134,26 +134,26 @@ impl Samples {
     }
 
     /// `mde_delta_h_handle_block`.
-    fn block(&mut self, histogram: Option<Histogram>) -> Block {
+    fn block(&mut self, histogram: Option<Histogram>) -> GmxResult<Block> {
         let Some(histogram) = histogram else {
             // One value is enough here, but not for a histogram.
             self.written |= !self.values.is_empty();
-            return Block {
+            return Ok(Block {
                 id: block_id::DH_RAW,
                 sub: vec![
                     SubBlock::Int(vec![self.kind as i32, self.derivative]),
                     SubBlock::Double(self.lambda.clone()),
                     SubBlock::Float(self.values.clone()),
                 ],
-            };
+            });
         };
         let mut bins = Vec::new();
         if self.values.len() > 1 {
-            bins.push(histogram.count(&self.values, false));
+            bins.push(histogram.count(&self.values, false)?);
             // A second one, from the other side, for derivatives that do not fit. Upstream
             // looks at the index of the derivative: the first component has none.
             if !bins[0].complete && self.derivative != 0 {
-                bins.push(histogram.count(&self.values, true));
+                bins.push(histogram.count(&self.values, true)?);
             }
             self.written = true;
         }
@@ -169,7 +169,7 @@ impl Samples {
         start.push(i64::from(self.derivative));
         let mut sub = vec![SubBlock::Double(lambda), SubBlock::Int64(start)];
         sub.extend(bins.into_iter().map(|b| SubBlock::Int(b.counts)));
-        Block { id: block_id::DH_HISTOGRAM, sub }
+        Ok(Block { id: block_id::DH_HISTOGRAM, sub })
     }
 }
 
@@ -323,7 +323,10 @@ impl DeltaHCollection {
 
     /// The blocks of an energy frame (`mde_delta_h_coll_handle_block`). The samples that
     /// were written are dropped (`mde_delta_h_coll_reset`).
-    pub fn take_blocks(&mut self) -> Vec<Block> {
+    ///
+    /// # Errors
+    /// If there is no memory for the histograms.
+    pub fn take_blocks(&mut self) -> GmxResult<Vec<Block>> {
         let mut settings = vec![
             self.temperature,
             self.start_time,
@@ -340,14 +343,14 @@ impl DeltaHCollection {
         }
         let mut blocks = vec![Block { id: block_id::FREE_ENERGY, sub }];
         for samples in &mut self.samples {
-            blocks.push(samples.block(self.histogram));
+            blocks.push(samples.block(self.histogram)?);
             if samples.written {
                 samples.values.clear();
                 samples.written = false;
             }
         }
         self.started = false;
-        blocks
+        Ok(blocks)
     }
 
     /// Adds the samples that no energy frame has yet to those of `history`

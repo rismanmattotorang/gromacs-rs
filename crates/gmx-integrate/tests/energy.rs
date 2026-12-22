@@ -5,14 +5,17 @@
 use gmx_core::GmxResult;
 use gmx_integrate::energy::bins::{EnergyBins, TableValue};
 use gmx_integrate::energy::data::EnergyData;
+use gmx_integrate::energy::dhdl::dhdl_header;
 use gmx_integrate::energy::{
     EnergyDrift, EnergyOutput, EnergyOutputOptions, ExtendedOutput, KineticOutput,
     OrientationOutput, RestraintOutput, StepOutput, log_annealing, log_header,
 };
 use gmx_io::cpt::EnergyHistory;
 use gmx_io::edr::{EdrFrame, SubBlock};
-use gmx_io::tpr::{self, InputRec, Tpr};
+use gmx_io::tpr::{self, FepVals, InputRec, Tpr};
+use gmx_io::xvg::XvgFormat;
 use gmx_testkit::{Gen, refdata};
+use gmx_topology::InteractionFunction;
 
 const UNIT: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
@@ -26,7 +29,11 @@ fn output(tpr: &Tpr, ir: &InputRec) -> EnergyOutput {
     EnergyOutput::new(tpr.mtop.as_ref().unwrap(), ir, &EnergyOutputOptions::default()).unwrap()
 }
 
-fn add(output: &mut EnergyOutput, ir: &InputRec, energies: &EnergyData) -> GmxResult<()> {
+fn add(
+    output: &mut EnergyOutput,
+    ir: &InputRec,
+    energies: &EnergyData,
+) -> GmxResult<Option<String>> {
     let kinetic =
         KineticOutput { temperatures: &[300.0; 4], velocity_scaling: &[1.0; 4], cosine: None };
     let step = StepOutput {
@@ -42,7 +49,7 @@ fn add(output: &mut EnergyOutput, ir: &InputRec, energies: &EnergyData) -> GmxRe
         dipole: [0.0; 3],
         constraint_rmsd: 0.25,
     };
-    output.add_step(&step, ir, true, true).map(|_| ())
+    output.add_step(&step, ir, true, true)
 }
 
 /// Average and squared deviation of the running sums are those of the values.
@@ -179,7 +186,7 @@ fn contradictions_are_errors() {
     ir.fepvals.separate_dhdl_file = 1;
     let mut out = output(&tpr, &ir);
     // Too few foreign λ are zeros, as upstream; samples for more than one frame are not.
-    let mut result = Ok(());
+    let mut result = Ok(None);
     let mut steps = 0;
     while result.is_ok() {
         result = add(&mut out, &ir, &EnergyData::new(1, 3));
@@ -198,6 +205,131 @@ fn contradictions_are_errors() {
     history.delta_h.as_mut().unwrap().delta_h.pop();
     out.restore(&history).unwrap_err();
     out.fill_history(&mut history).unwrap_err();
+}
+
+fn has_term(out: &EnergyOutput, name: &str) -> bool {
+    out.names().iter().any(|n| n.name == name)
+}
+
+/// What the parameters do not tell, and the comparison with GROMACS leaves out.
+#[test]
+fn options_choose_terms() {
+    let (mut tpr, mut ir) = read("spc-methanol");
+    let terms = |tpr: &Tpr, ir: &InputRec, change: &dyn Fn(&mut EnergyOutputOptions)| {
+        let mut options = EnergyOutputOptions::default();
+        change(&mut options);
+        EnergyOutput::new(tpr.mtop.as_ref().unwrap(), ir, &options).unwrap()
+    };
+    let plain = terms(&tpr, &ir, &|_| {});
+    for name in ["Dens. fitting", "Quantum En.", "NN Potential"] {
+        assert!(!has_term(&plain, name), "{name}");
+        let out = terms(&tpr, &ir, &|o| match name {
+            "Dens. fitting" => o.density_fitting = true,
+            "Quantum En." => o.qmmm = true,
+            _ => o.nn_potential = true,
+        });
+        assert!(has_term(&out, name), "{name}");
+        assert_eq!(out.names().len(), plain.names().len() + 1);
+    }
+    let pull = "COM Pull En.";
+    assert!(!has_term(&terms(&tpr, &ir, &|o| o.pull_has_potential = true), pull));
+    ir.pull = true;
+    assert!(!has_term(&terms(&tpr, &ir, &|_| {}), pull));
+    assert!(has_term(&terms(&tpr, &ir, &|o| o.pull_has_potential = true), pull));
+    (ir.pull, ir.rot) = (false, true);
+    assert!(has_term(&terms(&tpr, &ir, &|_| {}), pull));
+
+    assert!(has_term(&plain, "LJ (SR)") && has_term(&plain, "LJ-SR:Methanol-SOL"));
+    tpr.mtop.as_mut().unwrap().ffparams.functype[0] = InteractionFunction::BuckinghamShortRange;
+    let out = terms(&tpr, &ir, &|_| {});
+    assert!(has_term(&out, "Buck.ham (SR)") && has_term(&out, "Buck-SR:Methanol-SOL"));
+    assert!(!has_term(&out, "LJ (SR)") && !has_term(&out, "LJ-SR:Methanol-SOL"));
+}
+
+/// AWH that moves λ writes the state, as an expanded ensemble does.
+#[test]
+fn awh_over_lambda_writes_the_state() {
+    let (_, mut ir) = read("nonanol-fep");
+    ir.do_awh = true;
+    let head = |ir: &InputRec, awh| dhdl_header(ir, awh, "", XvgFormat::Xmgrace).unwrap();
+    assert!(!head(&ir, false).contains("Thermodynamic state"));
+    assert!(head(&ir, true).contains("Thermodynamic state"));
+    assert!(head(&ir, false).contains(" state 1: ") && !head(&ir, true).contains(" state 1: "));
+}
+
+#[test]
+fn foreign_terms_need_sums_and_the_same_states() {
+    let fep = |n: usize| FepVals {
+        n_lambda: n as i32,
+        all_lambda: std::array::from_fn(|_| (0..n).map(|i| i as f64 * 0.5).collect()),
+        ..FepVals::default()
+    };
+    let mut data = EnergyData::new(1, 3);
+    data.dvdl_linear[0] = 2.0;
+    data.foreign.terms(&fep(3)).unwrap_err();
+    data.sum_potential(&[0.0; 7], Some(&fep(3))).unwrap();
+    let first = data.foreign.terms(&fep(3)).unwrap();
+    data.foreign.terms(&fep(2)).unwrap_err();
+    // Linear terms are added once.
+    data.sum_potential(&[0.0; 7], Some(&fep(3))).unwrap();
+    assert_eq!(data.foreign.terms(&fep(3)).unwrap(), first);
+}
+
+/// Samples go to `dhdl.xvg` or to the energy file, not to both.
+#[test]
+fn samples_have_one_place() {
+    let (tpr, mut ir) = read("nonanol-fep");
+    let options = EnergyOutputOptions { dhdl_file: true, ..EnergyOutputOptions::default() };
+    for in_energy_file in [false, true] {
+        ir.fepvals.separate_dhdl_file = i32::from(in_energy_file);
+        let mut out = EnergyOutput::new(tpr.mtop.as_ref().unwrap(), &ir, &options).unwrap();
+        let line = add(&mut out, &ir, &EnergyData::new(1, 3)).unwrap();
+        assert_eq!(line.is_none(), in_energy_file);
+    }
+}
+
+/// Upstream reads the first of no samples here (F-72).
+#[test]
+fn a_restart_without_samples() {
+    let (tpr, mut ir) = read("spc2-md");
+    ir.fepvals.separate_dhdl_file = 1;
+    (ir.fepvals.dhdl_print_energy, ir.epc) = (0, 0);
+    ir.fepvals.separate_dvdl = [false; 7];
+    let mut out = output(&tpr, &ir);
+    add(&mut out, &ir, &EnergyData::new(1, 0)).unwrap();
+    let mut history = EnergyHistory::default();
+    out.fill_history(&mut history).unwrap();
+    assert!(history.delta_h.as_ref().unwrap().delta_h.is_empty());
+    out.restore(&history).unwrap();
+}
+
+/// Only the bins that are written take memory, and far values have a defined start (F-73).
+#[test]
+fn extreme_histograms() {
+    let (tpr, mut ir) = read("nonanol-fep");
+    ir.fepvals.separate_dhdl_file = 1;
+    (ir.fepvals.dh_hist_size, ir.fepvals.dh_hist_spacing) = (i32::MAX, 0.1);
+    let mut out = output(&tpr, &ir);
+    let starts = |out: &mut EnergyOutput, ir: &InputRec, energy: f64| -> Vec<i64> {
+        let mut data = EnergyData::new(1, 3);
+        for i in 1..4 {
+            data.foreign.accumulate(i, energy, &[0.0; 7]);
+        }
+        add(out, ir, &data).unwrap();
+        add(out, ir, &data).unwrap();
+        let frame = out.frame(true, &RestraintOutput::default(), Vec::new(), 7, 0.5).unwrap();
+        let mut starts = Vec::new();
+        for block in &frame.unwrap().blocks[1..] {
+            let SubBlock::Int64(v) = &block.sub[1] else { panic!() };
+            // Values that fit take one bin and an empty one.
+            assert!(block.sub[2].len() <= if energy < 1e9 { 2 } else { 4 });
+            starts.push(v[2]);
+        }
+        starts
+    };
+    assert!(starts(&mut out, &ir, 5.05).contains(&50));
+    ir.fepvals.dh_hist_size = 4;
+    assert!(starts(&mut output(&tpr, &ir), &ir, 1e27).contains(&i64::MAX));
 }
 
 /// Upstream adds the pending samples to those of the last checkpoint (F-69); a restart from

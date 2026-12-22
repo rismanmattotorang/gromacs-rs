@@ -226,11 +226,19 @@ impl ForeignLambdaTerms {
     }
 
     /// Lists of H(λ_i) - H(λ) and of dH/dλ at λ_i along the path (`getTerms`).
-    #[must_use]
-    pub fn terms(&self, fep: &FepVals) -> (Vec<f64>, Vec<f64>) {
-        (0..self.num_lambda())
+    ///
+    /// # Errors
+    /// Before [`EnergyData::sum_potential`], and for parameters with another number of λ.
+    pub fn terms(&self, fep: &FepVals) -> GmxResult<(Vec<f64>, Vec<f64>)> {
+        if !self.finalized {
+            return Err(GmxError::Internal("foreign lambda terms are not summed yet".into()));
+        }
+        if fep.all_lambda.iter().any(|l| l.len() != self.num_lambda()) {
+            return Err(GmxError::InvalidInput("another number of lambda states".into()));
+        }
+        Ok((0..self.num_lambda())
             .map(|i| (self.delta_h(i), compose_dhdl(i, &fep.all_lambda, &self.dhdl[1 + i])))
-            .unzip()
+            .unzip())
     }
 
     fn reset(&mut self) {

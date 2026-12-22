@@ -73,12 +73,13 @@ const SYMBOLS: [(&str, char); 11] = [
 const MAX_LEN: usize = 4096;
 
 /// `xvgrstr`: text with the escapes of GROMACS (`\s`, `\S`, `\N`, `\4`, `\8` and the names
-/// of Greek letters) in the codes of `format`.
+/// of Greek letters) in the codes of `format`, or in plain text for [`XvgFormat::None`].
 ///
 /// # Errors
 /// If the result is longer than upstream's buffer.
 pub fn escape(text: &str, format: XvgFormat) -> GmxResult<String> {
     let xmgr = format == XvgFormat::Xmgr;
+    let plain = format == XvgFormat::None;
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
@@ -92,6 +93,16 @@ pub fn escape(text: &str, format: XvgFormat) -> GmxResult<String> {
         };
         rest = after;
         match after.as_bytes().first() {
+            Some(&code @ (b's' | b'S' | b'N')) if plain => {
+                rest = &after[1..];
+                match code {
+                    b's' => out.push('_'),
+                    b'S' => out.push('^'),
+                    _ if !rest.starts_with(' ') => out.push(' '),
+                    _ => {}
+                }
+            }
+            Some(b'4' | b'8') if plain => rest = &after[1..],
             Some(&code @ (b's' | b'S' | b'N')) => {
                 out.push('\\');
                 out.push(char::from(code));
@@ -113,13 +124,20 @@ pub fn escape(text: &str, format: XvgFormat) -> GmxResult<String> {
                         .is_some_and(|a| a.eq_ignore_ascii_case(s.as_bytes()))
                 };
                 if let Some(&(name, letter)) = SYMBOLS.iter().find(|(name, _)| named(name)) {
+                    rest = &after[name.len()..];
+                    if plain {
+                        out.push_str(&after[..name.len()]);
+                        if !rest.starts_with(' ') {
+                            out.push(' ');
+                        }
+                        continue;
+                    }
                     let upper = after.as_bytes()[0].is_ascii_uppercase();
                     let letter = if upper { letter.to_ascii_uppercase() } else { letter };
                     let (start, end) = if xmgr { ("\\8", "\\4") } else { ("\\x", "\\f{}") };
                     out.push_str(start);
                     out.push(letter);
                     out.push_str(end);
-                    rest = &after[name.len()..];
                 } else {
                     // An unknown escape stays as it is.
                     out.push('\\');
