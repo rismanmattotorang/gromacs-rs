@@ -342,6 +342,8 @@ runs! {
     md_no_energies: "md-no-energies",
     md_nosehoover: "md-nosehoover",
     md_nve: "md-nve",
+    md_p3m: "md-p3m",
+    md_p3m_ljpme: "md-p3m-ljpme",
     md_pr_each_step: "md-pr-each-step",
     md_short: "md-short",
     md_solute: "md-solute",

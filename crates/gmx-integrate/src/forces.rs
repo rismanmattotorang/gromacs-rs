@@ -57,7 +57,7 @@
 //! not periodic in all dimensions.
 //!
 //! Not ported, and refused by [`ForceCalculator::new`]: multiple time steps, pulling, AWH,
-//! enforced rotation, P3M, a finite permittivity at the surface (it needs whole molecules),
+//! enforced rotation, a finite permittivity at the surface (it needs whole molecules),
 //! boxes that are not periodic in all dimensions without two walls, shells, test-particle
 //! insertion, density-guided simulation, QM/MM, Colvars and neural network potentials.
 //! Essential dynamics and interactive MD are options of `mdrun`.
@@ -104,6 +104,9 @@ use crate::energy::integrator;
 use crate::lambda::{Lambdas, initial_lambdas};
 use crate::leapfrog::bad;
 use crate::virial::calc_vir;
+
+/// `coulombtype` of P3M.
+const P3M: i32 = 5;
 use crate::walls::{WallOutput, Walls};
 
 mod free_energy;
@@ -297,7 +300,6 @@ fn check_supported(ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
         (ir.pull, "pulling"),
         (ir.do_awh, "AWH"),
         (ir.rot, "enforced rotation"),
-        (ir.coulombtype == 5, "P3M"),
         (ir.opts.egp_flags.iter().any(|&f| f != 0), "an energy-group exclusion"),
         (ir.implicit_solvent, "implicit solvent"),
         (is_active(params, "density-guided-simulation"), "density-guided simulation"),
@@ -499,7 +501,8 @@ impl ForceCalculator {
             Some(LongRange::Ewald(grid))
         } else if ewald || lj_pme {
             let order = usize::try_from(ir.pme_order).unwrap_or(0);
-            Some(LongRange::Pme(Box::new(Pme::new(grid, order)?)))
+            let pme = if ir.coulombtype == P3M { Pme::p3m } else { Pme::new };
+            Some(LongRange::Pme(Box::new(pme(grid, order)?)))
         } else {
             None
         };

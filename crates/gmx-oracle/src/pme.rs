@@ -29,6 +29,7 @@ mod sys {
             potential_grid: *mut f32,
             f3: *mut f32,
         ) -> c_int;
+        pub(super) fn gmxo_p3m_moduli(n3: *const c_int, order: c_int, moduli: *mut f32) -> c_int;
         #[allow(clippy::too_many_arguments)]
         pub(super) fn gmxo_pme_do(
             sizes: *const c_int,
@@ -233,11 +234,33 @@ pub fn pme_stages(input: &PmeInput<'_>) -> GmxResult<Stages> {
     Ok(s)
 }
 
+/// `make_p3m_bspline_moduli`.
+///
+/// # Errors
+/// `Api` for a grid or an order the shim does not accept, or when GROMACS threw.
+pub fn p3m_moduli(n: [usize; 3], order: usize) -> GmxResult<[Vec<f32>; 3]> {
+    let _serial = serial();
+    if n.iter().any(|n| !(1..=1024).contains(n)) || order > 12 {
+        return Err(api("P3M input outside what the shim accepts"));
+    }
+    let mut all = vec![0.0; n.iter().sum()];
+    let sizes = n.map(|n| n as c_int);
+    // SAFETY: three sizes, and room for one value per grid line of each dimension.
+    let rc = unsafe { sys::gmxo_p3m_moduli(sizes.as_ptr(), order as c_int, all.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(api("P3M failed in GROMACS"));
+    }
+    let mut rest = all.into_iter();
+    Ok(n.map(|n| rest.by_ref().take(n).collect()))
+}
+
 /// Which interaction [`pme_do`] computes.
 #[derive(Debug, Clone, Copy)]
 pub enum MeshKind<'a> {
     /// Coulomb.
     Coulomb,
+    /// Coulomb with P3M.
+    P3m,
     /// Lennard-Jones, geometric rule.
     Geometric,
     /// Lennard-Jones, Lorentz-Berthelot rule, with the sigma of each atom.
@@ -254,6 +277,7 @@ pub fn pme_do(input: &PmeInput<'_>, kind: MeshKind<'_>) -> GmxResult<MeshResult>
     let ones = vec![1.0; n];
     let (number, sigma) = match kind {
         MeshKind::Coulomb => (0, &ones[..]),
+        MeshKind::P3m => (3, &ones[..]),
         MeshKind::Geometric => (1, &ones[..]),
         MeshKind::LorentzBerthelot(sigma) => (2, sigma),
     };

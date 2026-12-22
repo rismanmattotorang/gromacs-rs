@@ -595,7 +595,7 @@ note = "Short atom lines, incomplete time steps and unequal numbers of velocitie
 [[item]]
 rust = "crates/gmx-pme/src/grid.rs"
 upstream = ["src/gromacs/ewald/calculate_spline_moduli.cpp", "src/gromacs/ewald/pme_spread.cpp", "src/gromacs/ewald/pme_gather.cpp", "src/gromacs/ewald/pme_grid.cpp"]
-symbols = ["make_bspline_moduli", "make_dft_mod", "calc_interpolation_idx", "make_bsplines", "spread_coefficients_bsplines_thread", "wrap_periodic_pmegrid", "unwrap_periodic_pmegrid", "gather_f_bsplines"]
+symbols = ["make_bspline_moduli", "make_dft_mod", "make_p3m_bspline_moduli", "do_p3m_influence", "calc_interpolation_idx", "make_bsplines", "spread_coefficients_bsplines_thread", "wrap_periodic_pmegrid", "unwrap_periodic_pmegrid", "gather_f_bsplines"]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
@@ -608,7 +608,7 @@ symbols = ["PmeSolve::solveCoulombYZX", "PmeSolve::solveLJYZX"]
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "Sums in double precision (F-48). P3M is not ported. The longer cell between walls is made by the caller. Not benchmarked"
+note = "Sums in double precision (F-48). P3M included. The longer cell between walls is made by the caller. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-pme/src/pme.rs"
@@ -860,7 +860,7 @@ symbols = ["do_force", "doPairSearch", "calc_virial", "postProcessForceWithShift
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/forces.rs", "crates/gmx-integrate/tests/free_energy.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Free-energy perturbation is in forces/free_energy.rs. Not ported and refused: multiple time steps, pull, AWH, rotation, P3M, epsilon-surface other than 0, shells, test-particle insertion, boxes not periodic in all dimensions without two walls, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
+note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Free-energy perturbation is in forces/free_energy.rs. Not ported and refused: multiple time steps, pull, AWH, rotation, epsilon-surface other than 0, shells, test-particle insertion, boxes not periodic in all dimensions without two walls, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-prep/src/cpp.rs"

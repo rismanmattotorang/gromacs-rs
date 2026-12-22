@@ -53,12 +53,7 @@ fn invalid(msg: String) -> GmxError {
     GmxError::InvalidInput(msg)
 }
 
-/// Squared moduli of the Fourier coefficients of the B-spline, per dimension
-/// (`make_bspline_moduli`).
-///
-/// # Errors
-/// `InvalidInput` for an order outside 3 to 12 or a grid smaller than `2 (order - 1)`.
-pub fn bspline_moduli(n: [usize; 3], order: usize) -> GmxResult<[Vec<f32>; 3]> {
+fn check_grid(n: [usize; 3], order: usize) -> GmxResult<()> {
     if !(3..=MAX_ORDER).contains(&order) {
         return Err(invalid(format!("PME order {order} is not between 3 and {MAX_ORDER}")));
     }
@@ -68,6 +63,16 @@ pub fn bspline_moduli(n: [usize; 3], order: usize) -> GmxResult<[Vec<f32>; 3]> {
             2 * (order - 1)
         )));
     }
+    Ok(())
+}
+
+/// Squared moduli of the Fourier coefficients of the B-spline, per dimension
+/// (`make_bspline_moduli`).
+///
+/// # Errors
+/// `InvalidInput` for an order outside 3 to 12 or a grid smaller than `2 (order - 1)`.
+pub fn bspline_moduli(n: [usize; 3], order: usize) -> GmxResult<[Vec<f32>; 3]> {
+    check_grid(n, order)?;
     let spline_order = order - 1;
     let mut data = vec![0.0_f64; spline_order];
     data[0] = 1.0;
@@ -100,6 +105,68 @@ fn dft_moduli(data: &[f64], n: usize) -> Vec<f32> {
         moduli[n / 2] = (f64::from(moduli[n / 2 - 1] + moduli[n / 2 + 1]) * 0.5) as f32;
     }
     moduli
+}
+
+/// Highest interpolation order of P3M.
+pub const MAX_P3M_ORDER: usize = 8;
+
+/// The same factors for P3M: with them the influence function is the one that is optimal for
+/// analytical differentiation (`make_p3m_bspline_moduli`), see Ballenegger et al., J. Chem.
+/// Theory Comput. 8, 936 (2012).
+///
+/// # Errors
+/// `InvalidInput` for an order outside 3 to 8 or a grid smaller than `2 (order - 1)`.
+pub fn p3m_moduli(n: [usize; 3], order: usize) -> GmxResult<[Vec<f32>; 3]> {
+    if order > MAX_P3M_ORDER {
+        return Err(invalid("The current P3M code only supports orders up to 8".to_owned()));
+    }
+    check_grid(n, order)?;
+    Ok(n.map(|n| {
+        let half = n.div_ceil(2);
+        (0..n)
+            .map(|i| {
+                if i == 0 {
+                    return 1.0;
+                }
+                // The waves of the upper half have negative numbers.
+                let wave = if i < half { i as f64 } else { i as f64 - n as f64 };
+                let z = std::f64::consts::PI / n as f64 * wave;
+                let sine = z.sin();
+                let influence = p3m_influence(sine, order);
+                (influence * influence * (sine / z).powf(-2.0 * order as f64)) as f32
+            })
+            .collect()
+    }))
+}
+
+/// `do_p3m_influence`, for orders from 3 to 8.
+fn p3m_influence(z: f64, order: usize) -> f64 {
+    let z2 = z * z;
+    let z4 = z2 * z2;
+    match order {
+        3 => 1.0 - z2 + 2.0 * z4 / 15.0,
+        4 => 1.0 - 4.0 * z2 / 3.0 + 2.0 * z4 / 5.0 + 4.0 * z2 * z4 / 315.0,
+        5 => {
+            1.0 - 5.0 * z2 / 3.0 + 7.0 * z4 / 9.0 - 17.0 * z2 * z4 / 189.0 + 2.0 * z4 * z4 / 2835.0
+        }
+        6 => {
+            1.0 - 2.0 * z2 + 19.0 * z4 / 15.0 - 256.0 * z2 * z4 / 945.0
+                + 62.0 * z4 * z4 / 4725.0
+                + 4.0 * z2 * z4 * z4 / 155_925.0
+        }
+        7 => {
+            1.0 - 7.0 * z2 / 3.0 + 28.0 * z4 / 15.0 - 16.0 * z2 * z4 / 27.0 + 26.0 * z4 * z4 / 405.0
+                - 2.0 * z2 * z4 * z4 / 1485.0
+                + 4.0 * z4 * z4 * z4 / 6_081_075.0
+        }
+        _ => {
+            1.0 - 8.0 * z2 / 3.0 + 116.0 * z4 / 45.0 - 344.0 * z2 * z4 / 315.0
+                + 914.0 * z4 * z4 / 4725.0
+                - 248.0 * z4 * z4 * z2 / 22275.0
+                + 21844.0 * z4 * z4 * z4 / 212_837_625.0
+                - 8.0 * z4 * z4 * z4 * z2 / 638_512_875.0
+        }
+    }
 }
 
 /// The unit cell as PME uses it (`PmeUnitCell`).

@@ -13,6 +13,7 @@
 #include <memory>
 #include <vector>
 
+#include "gromacs/ewald/calculate_spline_moduli.h"
 #include "gromacs/ewald/ewald.h"
 #include "gromacs/ewald/long_range_correction.h"
 #include "gromacs/ewald/pme.h"
@@ -53,12 +54,14 @@ int guarded(F&& body)
     }
 }
 
-//! One rank, one thread, no perturbation. sizes: nx, ny, nz, order, atoms, kind.
+//! One rank, one thread, no perturbation; kind 3 is P3M. sizes: nx, ny, nz, order, atoms, kind.
 std::unique_ptr<gmx_pme_t> makePme(const int* sizes, const float* box9, float beta, float epsilonR, t_inputrec* ir)
 {
     const int kind             = sizes[5];
-    ir->coulombtype            = kind == 0 ? CoulombInteractionType::Pme : CoulombInteractionType::Cut;
-    ir->vdwtype                = kind == 0 ? VanDerWaalsType::Cut : VanDerWaalsType::Pme;
+    ir->coulombtype            = kind == 0   ? CoulombInteractionType::Pme
+                                 : kind == 3 ? CoulombInteractionType::P3mAD
+                                             : CoulombInteractionType::Cut;
+    ir->vdwtype                = kind == 0 || kind == 3 ? VanDerWaalsType::Cut : VanDerWaalsType::Pme;
     ir->ljpme_combination_rule = kind == 2 ? LongRangeVdW::LB : LongRangeVdW::Geom;
     ir->efep                   = FreeEnergyPerturbationType::No;
     ir->pbcType                = PbcType::Xyz;
@@ -182,6 +185,18 @@ int gmxo_pme_stages(const int*   sizes,
     });
 }
 
+/*! make_p3m_bspline_moduli; moduli: nx + ny + nz values. */
+int gmxo_p3m_moduli(const int* n3, int order, float* moduli)
+{
+    return guarded([&] {
+        for (const auto& m : make_p3m_bspline_moduli(n3[0], n3[1], n3[2], order))
+        {
+            moduli = std::copy(m.begin(), m.end(), moduli);
+        }
+        return 0;
+    });
+}
+
 /*! gmx_pme_do. Kind 0: Coulomb, c has charges. 1, 2: Lennard-Jones with the geometric or
  *  the Lorentz-Berthelot rule, c has roots of C6 and sigma is used with kind 2.
  */
@@ -213,7 +228,7 @@ int gmxo_pme_do(const int*   sizes,
         work.computeForces          = true;
         const int rc = gmx_pme_do(pme.get(), x, f, coefficient, {}, coefficient, {}, sigmas, {}, box, 0, 0,
                                   &nrnb, nullptr, virQ, virLJ, &eQ, &eLJ, 0, 0, &dvdlQ, &dvdlLJ, work);
-        const bool coulomb = sizes[5] == 0;
+        const bool coulomb = sizes[5] == 0 || sizes[5] == 3;
         energy_virial[0]   = coulomb ? eQ : eLJ;
         std::memcpy(energy_virial + 1, coulomb ? virQ : virLJ, sizeof(matrix));
         std::memcpy(f3, f.data(), sizeof(float) * 3 * n);

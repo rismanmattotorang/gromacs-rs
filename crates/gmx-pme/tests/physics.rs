@@ -84,6 +84,31 @@ fn a_fine_grid_gives_the_plain_ewald_sum() {
     assert!(worst.iter().all(|w| *w < 2e-5), "{worst:?}");
 }
 
+/// The influence function of P3M is the one with the smallest error of the forces.
+#[test]
+fn p3m_is_more_accurate_than_pme_on_a_coarse_grid() {
+    let mut g = Gen::new(0x3914);
+    for order in 3..=8 {
+        let mut errors = [0.0_f64; 2];
+        for _ in 0..6 {
+            let b = boxes::rectangular(2.5, 2.5, 2.5);
+            let (x, q) = system(&mut g, 60, &b);
+            let mut exact = vec![[0.0; 3]; x.len()];
+            ewald::ewald_reciprocal(&x, &q, &b, [15; 3], 2.5, 1.0, &mut exact).unwrap();
+            let methods = [Pme::new([16; 3], order).unwrap(), Pme::p3m([16; 3], order).unwrap()];
+            for (pme, error) in methods.iter().zip(&mut errors) {
+                let mut f = vec![[0.0; 3]; x.len()];
+                pme.coulomb(&pme.place(&x, &b).unwrap(), &q, 2.5, 1.0, false, 1.0, &mut f).unwrap();
+                let off = f.iter().flatten().zip(exact.iter().flatten());
+                *error += off.map(|(a, b)| f64::from(a - b).powi(2)).sum::<f64>();
+            }
+        }
+        let [pme, p3m] = errors.map(f64::sqrt);
+        println!("order {order}: error of PME {pme:.3e}, of P3M {p3m:.3e}");
+        assert!(pme > p3m, "order {order}: {pme} {p3m}");
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Coulomb,
@@ -370,6 +395,9 @@ fn bad_input_is_refused() {
     assert!(fft.backward(&[Complex::default(); 47], &mut [0.0; 64]).is_err());
     for (n, order) in [([16; 3], 2), ([32; 3], 13), ([16, 5, 16], 4), ([16; 3], 10)] {
         assert!(Pme::new(n, order).is_err(), "{n:?} {order}");
+    }
+    for (n, order) in [([16; 3], 2), ([32; 3], 9), ([16, 5, 16], 4)] {
+        assert!(Pme::p3m(n, order).is_err(), "{n:?} {order}");
     }
     let pme = Pme::new([16; 3], 4).unwrap();
     for bad in [[[0.0; 3]; 3], boxes::rectangular(f32::NAN, 1.0, 1.0)] {

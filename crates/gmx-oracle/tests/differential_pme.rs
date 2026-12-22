@@ -222,10 +222,11 @@ fn compare(ours: &MeshOutput, f: &[RVec], theirs: &oracle::MeshResult, s: &Syste
 #[test]
 fn whole_pme_agrees_for_coulomb_and_lennard_jones() {
     let mut g = Gen::new(0x3902);
-    let mut worst = [[0.0_f64; 3]; 3];
+    let mut worst = [[0.0_f64; 3]; 4];
     for _ in 0..150 {
         let s = System::random(&mut g, &[3, 4, 5, 6, 8]);
         let pme = Pme::new(s.grid, s.order).unwrap();
+        let p3m = Pme::p3m(s.grid, s.order).unwrap();
         let atoms = pme.place(&s.x, &s.b).unwrap();
         let types: Vec<(f32, f32)> = (0..s.x.len())
             .map(|_| match g.below(4) {
@@ -252,6 +253,10 @@ fn whole_pme_agrees_for_coulomb_and_lennard_jones() {
                         MeshKind::Geometric,
                     ),
                 ),
+                3 => (
+                    p3m.coulomb(&atoms, &s.q, s.beta, epsilon_r, true, 1.0, &mut f),
+                    oracle::pme_do(&PmeInput { epsilon_r, ..s.input() }, MeshKind::P3m),
+                ),
                 _ => (
                     pme.lennard_jones_lorentz_berthelot(
                         &atoms, &c6, &sigma, s.beta, true, 1.0, &mut f,
@@ -270,6 +275,27 @@ fn whole_pme_agrees_for_coulomb_and_lennard_jones() {
     for w in worst {
         assert!(w[0] < 1.5e-5 && w[1] < 5e-6 && w[2] < 2e-6, "{worst:?}");
     }
+}
+
+#[test]
+fn p3m_moduli_are_identical() {
+    let mut g = Gen::new(0x3904);
+    let mut values = 0;
+    for order in 3..=8 {
+        for round in 0..200 {
+            let least = 2 * (order - 1);
+            let n =
+                std::array::from_fn(
+                    |d| if d == 0 { least + round } else { g.int(14, 400) as usize },
+                );
+            let ours = grid::p3m_moduli(n, order).unwrap();
+            let theirs = oracle::p3m_moduli(n, order).unwrap();
+            assert_eq!(bits(&ours.concat()), bits(&theirs.concat()), "{n:?}, order {order}");
+            values += ours.concat().len();
+        }
+    }
+    assert!(grid::p3m_moduli([32; 3], 9).is_err() && oracle::p3m_moduli([32; 3], 9).is_err());
+    println!("{values} P3M moduli identical");
 }
 
 #[test]

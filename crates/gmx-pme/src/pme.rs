@@ -39,7 +39,7 @@
 //!
 //! * One call treats one set of coefficients. For a free-energy perturbation the caller
 //!   calls once per state with `scale` = 1-λ and λ and combines the energies.
-//! * P3M influence functions and the z scaling of the box with walls are not ported.
+//! * The caller scales the box with walls.
 
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 
@@ -77,6 +77,16 @@ impl Pme {
     pub fn new(n: [usize; 3], order: usize) -> GmxResult<Self> {
         let fft = Fft3d::new(n)?;
         Ok(Self { n, order, moduli: grid::bspline_moduli(n, order)?, fft })
+    }
+
+    /// Prepares P3M, which differs from PME by its influence function, with splines of an order
+    /// from 3 to 8.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn p3m(n: [usize; 3], order: usize) -> GmxResult<Self> {
+        let fft = Fft3d::new(n)?;
+        Ok(Self { n, order, moduli: grid::p3m_moduli(n, order)?, fft })
     }
 
     /// Computes the splines of the atoms. They may be outside the box, by up to two cells.
