@@ -24,7 +24,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-nbnxm    L1    non-bonded parameters, tables, pair search, reference kernel (Phase 3 in progress)
                gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3)
                gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE, LINCS, all together, virtual sites
-               gmx-integrate L2   leap-frog, velocity Verlet, SD, BD, coupling, COM removal, energy output
+               gmx-integrate L2   leap-frog, velocity Verlet, SD, BD, coupling, COM removal, forces of a step, energy output
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata
 apps/        gmx-studio (Tauri 2 + React + Nivo + Mol*), gmx-tui (Ratatui)   [not started]

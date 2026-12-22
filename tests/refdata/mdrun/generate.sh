@@ -27,9 +27,12 @@ make() {
     [ -f "$DB/$sys.ndx" ] && ndx="-n $DB/$sys.ndx"
     conf="$DB/$sys.gro"
     [ -f "$conf" ] || conf="$DB/$sys.g96"
+    # Restraints only do something when the atoms are not where they are held.
+    "$GMX" -quiet editconf -f "$conf" -o restraints.gro -translate 0.03 -0.02 0.05 \
+        > "$name.log" 2>&1
     "$GMX" -quiet grompp -f "$name.mdp" -c "$conf" -p "$DB/$sys.top" $ndx \
-        -o "$name.tpr" -po "$name.out.mdp" -maxwarn 20 > "$name.log" 2>&1 \
-        || { echo "FAIL  $name"; tail -30 "$name.log"; exit 1; }
+        -o "$name.tpr" -po "$name.out.mdp" -maxwarn 20 -r restraints.gro > "$name.log" 2>&1 \
+        || { echo "FAIL  $name"; grep -A4 ERROR "$name.log"; exit 1; }
     cp "$name.tpr" "$OUT/$name.tpr"
     run "$name" "$name.tpr"
 }
@@ -40,7 +43,7 @@ run() {
     "$GMX" -quiet mdrun -s "$tpr" -nsteps 0 -deffnm "$name.run" -ntmpi 1 -ntomp 1 > "$name.md.log" 2>&1 \
         || { echo "FAIL  $name"; tail -30 "$name.md.log"; exit 1; }
     "$GMX" -quiet dump -e "$name.run.edr" 2>/dev/null \
-        | grep -E '(\(SR\)|SR:|-14|Bond|U-B|Angle|Dih|recip|Potential|Disper|Pres. DC)' | grep -E 'e[+-][0-9]+' \
+        | grep -E '(\(SR\)|SR:|-14|Bond|U-B|Angle|Dih|recip|Potential|Disper|Pres. DC|Vir-|Position Rest)' | grep -E 'e[+-][0-9]+' \
         > "$OUT/$name.energies" || true
     [ -f "$name.run.trr" ] && cp "$name.run.trr" "$OUT/$name.trr"
     echo "ok    $name"
@@ -56,5 +59,10 @@ make spc216-ljpme spc216          "nstfout=1;coulombtype=PME;vdwtype=PME;rcoulom
 make spc216-ljpme-lb spc216       "nstfout=1;coulombtype=PME;vdwtype=PME;lj-pme-comb-rule=Lorentz-Berthelot;rcoulomb=0.85;rvdw=0.85;fourier-spacing=0.12"
 make spc216-disp  spc216          "coulombtype=Reaction-Field;epsilon-rf=0;rcoulomb=0.85;rvdw=0.85;DispCorr=EnerPres"
 make villin-disp  villin          "coulombtype=Reaction-Field;epsilon-rf=78;rcoulomb=0.9;rvdw=0.9;vdw-modifier=force-switch;rvdw-switch=0.7;DispCorr=AllEnerPres"
+make spc216-ewald spc216          "nstfout=1;coulombtype=Ewald;rcoulomb=0.85;rvdw=0.85;fourier-spacing=0.2"
 run  argon5832-ljpme "$ROOT/tests/refdata/tpr/argon5832-ljpme.tpr"
+# With domain decomposition, which one rank uses too, the short-range forces of the first step
+# are those of the virtual sites where the input has them (F-77).
+export GMX_DD_SINGLE_RANK=0
+make alanine-field alanine_vsite_solvated "nstfout=1;define=-DPOSRES_WATER;refcoord-scaling=all;coulombtype=PME;rcoulomb=0.9;rvdw=0.9;fourier-spacing=0.12;electric-field-x=2 0 0 0;electric-field-z=1.5 3 0.1 0.2"
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

@@ -4,6 +4,15 @@
             Coulomb (SR)  -7.16746e+00
             Coul. recip.   5.74695e+00
                Potential  -1.19314e+00
+                  Vir-XX   5.48710e+01
+                  Vir-XY   8.17468e-01
+                  Vir-XZ  -4.88713e+00
+                  Vir-YX   8.26741e-01
+                  Vir-YY   2.17482e-01
+                  Vir-YZ  -9.39248e+00
+                  Vir-ZX  -4.88260e+00
+                  Vir-ZY  -9.39268e+00
+                  Vir-ZZ  -1.40492e+01
 Coul-SR:Methanol-Methanol  -2.68477e+00
  LJ-SR:Methanol-Methanol   0.00000e+00
     Coul-SR:Methanol-SOL  -6.56914e-01

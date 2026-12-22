@@ -53,8 +53,12 @@ dependencies = [
 name = "gmx-integrate"
 version = "0.1.0"
 dependencies = [
+ "gmx-bonded",
+ "gmx-constraints",
  "gmx-core",
  "gmx-io",
+ "gmx-nbnxm",
+ "gmx-pme",
  "gmx-testkit",
  "gmx-topology",
 ]

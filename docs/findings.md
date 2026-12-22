@@ -188,3 +188,9 @@ upstream accepts; that is restored.
 |---|---|---|---|---|
 | F-75 | `bshakef`, `check_cons` (`shake.cpp`), `pbc_dx` (`pbc.cpp`) | When SHAKE fails for velocities, or for positions without velocities, `check_cons` is called with an empty list of velocities. An assertion forbids that in debug builds; for velocities a release build reads through a null pointer and crashes instead of reporting the failure. When SHAKE diverges, distances can get so large that subtracting a box length no longer changes them in single precision, and `pbc_dx` never returns. | the failure is reported | `gmx-constraints/tests/all.rs::failures_are_reported`; excluded in `differential_constraints.rs` |
 | F-76 | `merge_sid` (`splitter.cpp`) | When two groups of connected atoms overlap as ranges and the merged group is the last one, the group merged into it stays in the list, and the run ends with "Can not have double sids for an atom". Four atoms with constraints 0-2 and 1-3 are enough; SHAKE cannot be used for such a molecule at the end of the system. | one block | `gmx-constraints::all` (`overlapping_ranges_are_one_block`) |
+
+## Phase 3: step loop (2026-12-22)
+
+| ID | Where upstream | Behaviour | In the port | Test |
+|---|---|---|---|---|
+| F-77 | `LegacySimulator::do_md` (`md.cpp`) with `dd_partition_system` | With domain decomposition, which `mdrun` uses on one rank as well, the atoms are put on the grid of the pair search before the loop; the first step then places the virtual sites, but the short-range kernels go on with the positions from the grid. With `continuation = yes` and sites that are not where they belong, as after rounding to three decimals in a `.gro` file, the short-range forces of the first step do not fit the positions and the other forces. With `continuation = no` the sites are placed before. | the forces of the positions | `whole_systems.rs`, `alanine-field` (generated with `GMX_DD_SINGLE_RANK=0`) |
