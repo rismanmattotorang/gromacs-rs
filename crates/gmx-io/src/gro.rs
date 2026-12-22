@@ -407,7 +407,26 @@ pub fn write_conf(
     v: Option<&[RVec]>,
     box_: &Matrix3,
 ) -> GmxResult<()> {
-    if atoms.len() != x.len() || v.is_some_and(|v| v.len() != x.len()) {
+    let all: Vec<usize> = (0..atoms.len()).collect();
+    write_conf_of(out, title, atoms, &all, x, v, box_)
+}
+
+/// As [`write_conf`] for some atoms of a system, with their indices in it
+/// (`write_hconf_indexed_p`).
+///
+/// # Errors
+/// As there, also for `index`.
+pub fn write_conf_of(
+    out: &mut String,
+    title: &str,
+    atoms: &[GroAtom],
+    index: &[usize],
+    x: &[RVec],
+    v: Option<&[RVec]>,
+    box_: &Matrix3,
+) -> GmxResult<()> {
+    if atoms.len() != x.len() || atoms.len() != index.len() || v.is_some_and(|v| v.len() != x.len())
+    {
         return Err(GmxError::InconsistentInput(
             "gro frame with different numbers of atoms, coordinates and velocities".to_owned(),
         ));
@@ -419,7 +438,7 @@ pub fn write_conf(
         out.push_str(&format!("{:5}", atom.resnr % 100_000));
         name5(out, &atom.resname, true);
         name5(out, &atom.name, false);
-        out.push_str(&format!("{:5}", ((i + 1) % 100_000) as i32));
+        out.push_str(&format!("{:5}", ((index[i] + 1) % 100_000) as i32));
         for c in xi {
             out.push_str(&fmt_f(f64::from(*c), 8, 3));
         }

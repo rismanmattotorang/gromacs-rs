@@ -58,6 +58,13 @@ mod sys {
             pairs2: *mut c_int,
             distances2: *mut f32,
         ) -> c_int;
+        pub(super) fn gmxo_jacobi(a9: *mut f64, values3: *mut f64, vectors9: *mut f64);
+        pub(super) fn gmxo_principal_axes(
+            n: c_int,
+            masses: *const f32,
+            x: *mut f32,
+            axes9: *mut f32,
+        );
     }
 }
 
@@ -261,4 +268,44 @@ pub unsafe fn neighborhood_pairs(
         }
         capacity = n;
     }
+}
+
+/// The eigenvalues and eigenvectors of a symmetric matrix, as `jacobi` finds them.
+///
+/// # Errors
+/// `InvalidInput` if an element is not finite, for which GROMACS ends the program.
+pub fn jacobi(mut a: [[f64; 3]; 3]) -> GmxResult<([f64; 3], [[f64; 3]; 3])> {
+    if !a.as_flattened().iter().all(|v| v.is_finite()) {
+        return Err(GmxError::InvalidInput("A matrix is not finite".into()));
+    }
+    let (mut values, mut vectors) = ([0.0; 3], [[0.0; 3]; 3]);
+    let _serial = serial();
+    // SAFETY: the arrays have the sizes that the shim wants, and the elements are finite.
+    unsafe {
+        sys::gmxo_jacobi(a.as_mut_ptr().cast(), values.as_mut_ptr(), vectors.as_mut_ptr().cast());
+    }
+    Ok((values, vectors))
+}
+
+/// The principal axes of atoms as `principal_comp` finds them.
+///
+/// # Errors
+/// `InvalidInput` if there are not as many masses as positions, or one is not finite.
+pub fn principal_axes(masses: &[f32], x: &[RVec]) -> GmxResult<Matrix3> {
+    let mut x = x.to_vec();
+    if masses.len() != x.len() || !masses.iter().chain(x.as_flattened()).all(|v| v.is_finite()) {
+        return Err(GmxError::InvalidInput("Masses or positions are wrong".into()));
+    }
+    let mut axes = Matrix3::default();
+    let _serial = serial();
+    // SAFETY: both slices have `n` elements, and the axes nine.
+    unsafe {
+        sys::gmxo_principal_axes(
+            int(masses.len())?,
+            masses.as_ptr(),
+            x.as_mut_ptr().cast(),
+            axes.as_mut_ptr().cast(),
+        );
+    }
+    Ok(axes)
 }

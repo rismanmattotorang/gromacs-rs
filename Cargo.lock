@@ -117,6 +117,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "gmx-bonded",
+ "gmx-cli",
  "gmx-constraints",
  "gmx-core",
  "gmx-integrate",

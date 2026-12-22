@@ -15,6 +15,7 @@ gmx-core = { path = "crates/gmx-core", version = "0.1.0" }
 gmx-io = { path = "crates/gmx-io", version = "0.1.0" }
 gmx-topology = { path = "crates/gmx-topology", version = "0.1.0" }
 gmx-bonded = { path = "crates/gmx-bonded", version = "0.1.0" }
+gmx-cli = { path = "crates/gmx-cli", version = "0.1.0" }
 gmx-constraints = { path = "crates/gmx-constraints", version = "0.1.0" }
 gmx-integrate = { path = "crates/gmx-integrate", version = "0.1.0" }
 gmx-nbnxm = { path = "crates/gmx-nbnxm", version = "0.1.0" }

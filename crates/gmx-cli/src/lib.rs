@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod editconf;
 pub mod genion;
 pub mod grompp;
 pub mod insert_molecules;
@@ -21,6 +22,7 @@ pub const USAGE: &str = "\
 usage: gmx <command> [options]
 
 commands:
+  editconf          change a structure and its box
   genion            replace solvent by ions
   grompp            make a run input file
   insert-molecules  put molecules into free space
@@ -37,6 +39,7 @@ commands:
 /// `InvalidInput` for an unknown command, and those of the command.
 pub fn run(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     match args.first().map(String::as_str) {
+        Some("editconf") => editconf::command(&args[1..], &mut std::io::stdin().lock(), messages),
         Some("genion") => genion::command(&args[1..], &mut std::io::stdin().lock(), messages),
         Some("grompp") => grompp::command(&args[1..], messages),
         Some("insert-molecules") => insert_molecules::command(&args[1..], messages),

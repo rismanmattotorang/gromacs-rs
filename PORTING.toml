@@ -1125,3 +1125,38 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-cli/tests/insert_molecules.rs"]
 note = "options and files; only the simplest selections for -replace"
+
+[[item]]
+rust = "crates/gmx-core/src/eigen.rs"
+upstream = ["src/gromacs/math/nrjac.cpp"]
+symbols = ["jacobi"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_editconf.rs", "crates/gmx-core/src/eigen.rs"]
+note = "for three dimensions"
+
+[[item]]
+rust = "crates/gmx-prep/src/principal_axes.rs"
+upstream = ["src/gromacs/gmxana/princ.cpp"]
+symbols = ["principal_comp", "rotate_atoms", "orient_princ", "calc_xcm"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_editconf.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/edit.rs"
+upstream = ["src/gromacs/gmxpreprocess/editconf.cpp"]
+symbols = ["gmx_editconf", "calc_geom", "center_conf", "scale_conf", "read_bfac", "set_pdb_conf_bfac", "pdb_legend", "visualize_images", "visualize_box", "calc_rotmatrix", "renum_resnr"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_editconf.rs"]
+note = "findings F-110 and F-111"
+
+[[item]]
+rust = "crates/gmx-cli/src/editconf.rs"
+upstream = ["src/gromacs/gmxpreprocess/editconf.cpp"]
+symbols = ["gmx_editconf"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/editconf.rs", "crates/gmx-oracle/tests/differential_editconf.rs"]
+note = "options and files"

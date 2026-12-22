@@ -748,6 +748,20 @@ pub fn write_model(
     Ok(())
 }
 
+/// Appends the line of one atom at `x`, in Å, with any number (`gmx_fprintf_pdb_atomline`).
+pub fn write_atom(out: &mut Vec<u8>, serial: i32, atom: &PdbAtom, residue: &PdbResidue, x: RVec) {
+    let line = Line {
+        atom,
+        residue,
+        serial: serial % 100_000,
+        number: residue.number,
+        chain_id: residue.chain_id,
+        x,
+        occupancy: atom.occupancy,
+    };
+    line.write_pdb(out);
+}
+
 /// The values of one atom line.
 struct Line<'a> {
     atom: &'a PdbAtom,

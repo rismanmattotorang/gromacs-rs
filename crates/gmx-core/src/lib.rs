@@ -13,6 +13,7 @@
 //! This crate has no dependencies, no `unsafe` code, no I/O and no global state.
 #![forbid(unsafe_code)]
 
+pub mod eigen;
 pub mod erfinv;
 pub mod error;
 pub mod math;

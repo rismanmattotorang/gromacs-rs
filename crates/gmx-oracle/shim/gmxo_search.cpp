@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //
-// C ABI over the search for neighbouring positions of the analysis tools. Same rules as
-// gmxo_shim.cpp.
+// C ABI over the search for neighbouring positions and the principal axes of the analysis
+// tools. Same rules as gmxo_shim.cpp.
 
 #include "gmxpre.h"
 
 #include <exception>
 #include <vector>
 
+#include "gromacs/gmxana/princ.h"
+#include "gromacs/math/nrjac.h"
 #include "gromacs/pbcutil/pbc.h"
 #include "gromacs/selection/nbsearch.h"
+#include "gromacs/topology/atoms.h"
 #include "gromacs/utility/vectypes.h"
 
 extern "C" {
@@ -74,6 +77,39 @@ int gmxo_neighborhood_pairs(float        cutoff,
     {
         return -1;
     }
+}
+
+/*! The eigenvalues and eigenvectors of a symmetric matrix of size 3 with finite elements. */
+void gmxo_jacobi(double* a9, double* values3, double* vectors9)
+{
+    double* a[3];
+    double* v[3];
+    for (int i = 0; i < 3; i++)
+    {
+        a[i] = a9 + 3 * i;
+        v[i] = vectors9 + 3 * i;
+    }
+    int rotations = 0;
+    jacobi(a, 3, values3, v, &rotations);
+}
+
+/*! The principal axes of `n` atoms with finite masses and positions. */
+void gmxo_principal_axes(int n, const float* masses, float* x, float* axes9)
+{
+    std::vector<int>    index(n);
+    std::vector<t_atom> atoms(n);
+    for (int i = 0; i < n; i++)
+    {
+        index[i]   = i;
+        atoms[i].m = masses[i];
+    }
+    rvec moments;
+    principal_comp(n,
+                   index.data(),
+                   atoms.data(),
+                   reinterpret_cast<rvec*>(x),
+                   reinterpret_cast<rvec*>(axes9),
+                   moments);
 }
 
 } // extern "C"

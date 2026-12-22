@@ -42,6 +42,8 @@ use std::path::Path;
 
 use gmx_core::pbc::PbcType;
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
+use gmx_io::atom_properties::AtomProperties;
+use gmx_io::ctext::is_space;
 use gmx_io::g96::{self, G96Frame};
 use gmx_io::gro::{self, GroAtom};
 use gmx_io::pdb::{self, PdbAtom, PdbModel, PdbResidue, PdbWriteOptions};
@@ -248,6 +250,35 @@ impl Configuration {
         })
     }
 
+    /// Finds the elements of the atoms of a PDB file from the columns of their names
+    /// (`get_pdb_atomnumber`), with the database of [`Property::Element`].
+    ///
+    /// [`Property::Element`]: gmx_io::atom_properties::Property::Element
+    pub fn guess_elements(&mut self, elements: &AtomProperties) {
+        let number = |name: &[u8]| elements.get("???", &String::from_utf8_lossy(name));
+        for (atom, info) in self.atoms.atom.iter_mut().zip(self.pdb.iter().flatten()) {
+            let name = info.column_name.as_bytes();
+            let mut found = None;
+            // Names of elements with two letters start in the first column.
+            if let Some(first) = name.first().filter(|c| **c != b' ')
+                && !name.get(2).is_some_and(u8::is_ascii_digit)
+            {
+                let second = name.get(1).map(u8::to_ascii_lowercase);
+                let two: Vec<u8> = std::iter::once(*first).chain(second).collect();
+                found = number(&two);
+            }
+            let is_other = |c: &&u8| is_space(**c) || c.is_ascii_digit();
+            let letter = || name.iter().find(|c| !is_other(c));
+            let found = found.or_else(|| number(letter().map_or(&[][..], std::slice::from_ref)));
+            let found = found.map(|n| n.round_ties_even() as i32);
+            if let Some(number) = found {
+                atom.atomnumber = number;
+            }
+            let element = found.and_then(|n| elements.name_of_number(n)).unwrap_or_default();
+            atom.elem = element.chars().take(3).collect();
+        }
+    }
+
     /// Whether two atoms are in different residues.
     pub(crate) fn is_other_residue(&self, a: usize, b: usize) -> bool {
         self.atoms.atom[a].resind != self.atoms.atom[b].resind
@@ -373,45 +404,56 @@ impl Configuration {
     /// # Errors
     /// The format is not known or not implemented, or the numbers of atoms do not fit.
     pub fn to_file(&self, name: &Path) -> GmxResult<Vec<u8>> {
+        self.to_file_of(name, None)
+    }
+
+    /// As [`to_file`](Self::to_file) with only the atoms of a group, in its order
+    /// (`write_sto_conf_indexed`).
+    ///
+    /// # Errors
+    /// As there, and `InconsistentInput` for atoms that do not exist.
+    pub fn to_file_of(&self, name: &Path, group: Option<&[usize]>) -> GmxResult<Vec<u8>> {
+        let all: Vec<usize>;
+        let list = if let Some(group) = group {
+            if group.iter().any(|i| *i >= self.atoms.len()) {
+                return Err(GmxError::InconsistentInput("a group with unknown atoms".into()));
+            }
+            group
+        } else {
+            all = (0..self.atoms.len()).collect();
+            &all
+        };
         let simple = || -> GmxResult<Vec<GroAtom>> {
-            let atom = |i| {
-                let residue = &self.atoms.resinfo[self.residue(i)?];
+            let atom = |i: &usize| {
+                let residue = &self.atoms.resinfo[self.residue(*i)?];
                 Ok(GroAtom {
                     resnr: residue.nr,
                     resname: residue.name.clone(),
-                    name: self.atoms.atomname[i].clone(),
+                    name: self.atoms.atomname[*i].clone(),
                 })
             };
-            (0..self.atoms.len()).map(atom).collect()
+            list.iter().map(atom).collect()
         };
+        let pick = |x: &[RVec]| -> Vec<RVec> { list.iter().map(|i| x[*i]).collect() };
+        let (x, v) = (pick(&self.x), self.v.as_deref().map(pick));
         match extension(name).as_str() {
             "gro" => {
                 let mut out = String::new();
-                gro::write_conf(
-                    &mut out,
-                    &self.title,
-                    &simple()?,
-                    &self.x,
-                    self.v.as_deref(),
-                    &self.box_,
-                )?;
+                let (atoms, box_) = (simple()?, &self.box_);
+                gro::write_conf_of(&mut out, &self.title, &atoms, list, &x, v.as_deref(), box_)?;
                 Ok(out.into_bytes())
             }
             "g96" => {
                 let mut out = String::new();
-                let frame = G96Frame {
-                    step_time: None,
-                    atoms: Some(simple()?),
-                    x: self.x.clone(),
-                    v: self.v.clone(),
-                    box_: Some(self.box_),
-                };
+                let atoms = Some(simple()?);
+                let frame = G96Frame { step_time: None, atoms, x, v, box_: Some(self.box_) };
                 g96::write_conf(&mut out, &self.title, &frame)?;
                 Ok(out.into_bytes())
             }
             "pdb" | "ent" | "brk" => {
                 let mut out = Vec::new();
-                pdb::write_model(&mut out, &self.to_pdb()?, &PdbWriteOptions::default())?;
+                let options = PdbWriteOptions { atoms: group, ..PdbWriteOptions::default() };
+                pdb::write_model(&mut out, &self.to_pdb()?, &options)?;
                 Ok(out)
             }
             "cif" | "esp" => {
