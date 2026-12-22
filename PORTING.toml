@@ -322,7 +322,7 @@ symbols = ["cshake", "crattle", "vec_shakef", "bshakef", "constrain_shake", "sha
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-constraints/tests/shake.rs", "crates/gmx-oracle/tests/differential_shake.rs"]
-note = "blocks are an input: make_shake_sblock_serial / make_shake_sblock_dd are not ported. Not benchmarked. Virial and dH/dlambda are accumulated in single precision as upstream"
+note = "blocks are an input: make_shake_sblock_serial is in all.rs, make_shake_sblock_dd is not ported. Not benchmarked. Virial and dH/dlambda are accumulated in single precision as upstream"
 
 [[item]]
 rust = "crates/gmx-constraints/src/lincs.rs"
@@ -332,6 +332,15 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-constraints/tests/lincs.rs", "crates/gmx-oracle/tests/differential_lincs.rs"]
 note = "one task, no domain decomposition. T0 against lincs.cpp compiled without SIMD; the SIMD path of the oracle library differs in the last bits. Warnings are returned, not printed. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-constraints/src/all.rs"
+upstream = ["src/gromacs/mdlib/constr.cpp", "src/gromacs/mdlib/splitter.cpp", "src/gromacs/mdlib/shake.cpp"]
+symbols = ["Constraints::apply", "Constraints::Impl::setConstraints", "makeConstraints", "do_constrain_first", "gen_sblocks", "make_shake_sblock_serial"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-constraints/tests/all.rs", "crates/gmx-oracle/tests/differential_constraints.rs"]
+note = "one thread, no domain decomposition. T0 against constr.cpp compiled without SIMD. Not ported: constraint pulling, essential dynamics, ConstraintVariable::ForceDispl, the PDB files of a failed step. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-constraints/src/vsite.rs"

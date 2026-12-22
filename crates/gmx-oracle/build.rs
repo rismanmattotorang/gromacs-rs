@@ -30,6 +30,8 @@ fn main() -> ExitCode {
     println!("cargo::rerun-if-changed=shim/gmxo_pme.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_lincs.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_lincs_plain.cpp");
+    println!("cargo::rerun-if-changed=shim/gmxo_plain.h");
+    println!("cargo::rerun-if-changed=shim/gmxo_constr.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_vsite.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_coupling.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_update.cpp");
@@ -79,6 +81,7 @@ fn main() -> ExitCode {
         .file("shim/gmxo_pme.cpp")
         .file("shim/gmxo_lincs.cpp")
         .file("shim/gmxo_lincs_plain.cpp")
+        .file("shim/gmxo_constr.cpp")
         .file("shim/gmxo_vsite.cpp")
         .file("shim/gmxo_coupling.cpp")
         .file("shim/gmxo_update.cpp")

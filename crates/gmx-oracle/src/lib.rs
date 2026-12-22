@@ -95,6 +95,8 @@ pub fn rust_units() -> [f64; 30] {
 }
 
 #[cfg(gmx_oracle)]
+pub mod constraints;
+#[cfg(gmx_oracle)]
 pub mod coupling;
 #[cfg(gmx_oracle)]
 pub mod energy;

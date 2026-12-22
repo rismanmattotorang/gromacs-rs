@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Constraint algorithms of gromacs-rs (layer L1, SPECS §5.2).
 //!
+//! * [`all`] — all constraints of a system in one step.
 //! * [`lincs`] — LINCS, distance constraints by matrix expansion.
 //! * [`settle`] — the analytical SETTLE algorithm for rigid three-site water.
 //! * [`shake`] — SHAKE and RATTLE, iterative distance constraints.
@@ -8,11 +9,16 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod all;
 pub mod lincs;
 pub mod settle;
 pub mod shake;
 pub mod vsite;
 
+pub use all::{
+    ConstraintAlgorithm, ConstraintReport, ConstraintSettings, ConstraintStep, ConstraintVariable,
+    Constraints,
+};
 pub use lincs::{
     Lincs, LincsDeviations, LincsOptions, LincsReport, LincsVariable, LincsWarning,
     count_flexible_constraints,

@@ -181,3 +181,9 @@ upstream accepts; that is restored.
 | F-72 | `mde_delta_h_coll_restore_energyhistory` (`mdebin_bar.cpp`) | It looks at the first set of samples without checking that there is one. With `separate-dhdl-file = no` and nothing to sample (no free-energy perturbation, or no derivatives, no foreign λ, no energy and no pressure coupling), a restart reads memory that does not exist. | no samples are restored | `gmx-integrate/tests/energy.rs::a_restart_without_samples`; excluded in `differential_energy.rs` |
 | F-73 | `mde_delta_h_make_hist` (`mdebin_bar.cpp`) | The lowest value divided by the width of a bin is converted to a 64-bit integer without a check. From 9.2e18 on, as in a run that blows up, the conversion is undefined. | the largest or smallest integer | `gmx-integrate/tests/energy.rs::extreme_histograms`; excluded by the wrapper |
 | F-74 | `fprintf` of values that are not numbers (log, `dhdl.xvg`) | glibc shows the sign of a NaN (`-nan` for ∞ − ∞ on x86), macOS does not, so the text of a run that blew up depends on the platform. | always `nan` | `gmx-io/tests/text_output.rs::numbers_as_printf_writes_them` |
+
+## Phase 3: constraints of a whole system (2026-12-22)
+
+| ID | Where upstream | Behaviour | In the port | Test |
+|---|---|---|---|---|
+| F-75 | `bshakef`, `check_cons` (`shake.cpp`), `pbc_dx` (`pbc.cpp`) | When SHAKE fails for velocities, or for positions without velocities, `check_cons` is called with an empty list of velocities. An assertion forbids that in debug builds; for velocities a release build reads through a null pointer and crashes instead of reporting the failure. When SHAKE diverges, distances can get so large that subtracting a box length no longer changes them in single precision, and `pbc_dx` never returns. | the failure is reported | `gmx-constraints/tests/all.rs::failures_are_reported`; excluded in `differential_constraints.rs` |
