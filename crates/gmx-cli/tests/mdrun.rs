@@ -48,11 +48,15 @@ impl Scratch {
 
     /// Runs `gmx mdrun -s system.tpr` and more; the error message if it fails.
     fn mdrun(&self, system: &str, more: &str) -> Result<String, String> {
+        self.mdrun_with(system, &more.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    fn mdrun_with(&self, system: &str, more: &[String]) -> Result<String, String> {
         let out = Command::new(env!("CARGO_BIN_EXE_gmx"))
             .current_dir(&self.0)
             .args(["mdrun", "-s"])
             .arg(input(&format!("{system}.tpr")))
-            .args(more.split_whitespace())
+            .args(more)
             .output()
             .unwrap();
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -376,6 +380,15 @@ fn tables_of_bonded_interactions_are_read() {
     assert!(!log.contains("WARNING"));
     let error = dir.mdrun("md-nmr-tables", &format!("-tableb{b2}")).unwrap_err();
     assert!(error.contains("'Tab. Bonds' or 'Tab. Bonds NC' with index 0"), "{error}");
+    // Names can lack their ending and have spaces.
+    let _ = std::fs::create_dir(dir.path("a b"));
+    let mut args = vec!["-tableb".to_owned()];
+    for name in ["b2", "b0", "a1", "d0"] {
+        let to = dir.path(&format!("a b/table_{name}.xvg"));
+        std::fs::copy(input(&format!("table_{name}.xvg")), &to).unwrap();
+        args.push(to.with_extension("").to_string_lossy().into_owned());
+    }
+    dir.mdrun_with("md-nmr-tables", &args).unwrap();
     let error = dir.mdrun("md-nmr-tables", "").unwrap_err();
     assert!(error.contains("'_b0.xvg'"), "{error}");
 }
@@ -407,7 +420,11 @@ fn tables_of_walls_are_read() {
     }
     // Without the option they are looked for in the directory.
     dir.mdrun("sd-walls-tables", "").unwrap();
-    std::fs::remove_file(file(0)).unwrap();
+    // Or under the name of all files.
+    for wall in 0..2 {
+        std::fs::rename(file(wall), dir.path(&format!("all_System_wall{wall}.xvg"))).unwrap();
+    }
+    dir.mdrun("sd-walls-tables", &format!("-deffnm {}", dir.path("all").display())).unwrap();
     let error = dir.mdrun("sd-walls-tables", "").unwrap_err();
     assert!(error.contains("table_System_wall0.xvg"), "{error}");
 }

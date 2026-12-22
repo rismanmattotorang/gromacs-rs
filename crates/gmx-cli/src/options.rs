@@ -46,6 +46,7 @@ pub struct Opt {
 pub struct Options {
     switches: BTreeMap<&'static str, bool>,
     values: BTreeMap<&'static str, String>,
+    lists: BTreeMap<&'static str, Vec<String>>,
     set: Vec<&'static str>,
     /// Options given without their optional value.
     bare: Vec<&'static str>,
@@ -111,12 +112,12 @@ impl Options {
                     return Err(invalid(format!("option '{arg}' needs a value")));
                 }
                 (Kind::Values(_), Some(v)) => {
-                    let mut list = v.clone();
+                    let mut list = vec![v.clone()];
                     while let Some(v) = args.next_if(|v| !is_option(v)) {
-                        list.push(' ');
-                        list.push_str(v);
+                        list.push(v.clone());
                     }
-                    out.values.insert(option.name, list);
+                    out.values.insert(option.name, list.join(" "));
+                    out.lists.insert(option.name, list);
                 }
                 (_, Some(v)) => {
                     out.values.insert(option.name, v.clone());
@@ -148,6 +149,12 @@ impl Options {
     #[must_use]
     pub fn value(&self, name: &str) -> Option<&str> {
         self.values.get(name).map(String::as_str)
+    }
+
+    /// The values that were given for an option with several.
+    #[must_use]
+    pub fn list(&self, name: &str) -> &[String] {
+        self.lists.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// The value as a number.

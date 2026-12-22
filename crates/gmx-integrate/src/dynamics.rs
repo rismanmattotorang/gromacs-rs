@@ -1399,7 +1399,9 @@ impl<'a> Dynamics<'a> {
             dt: ir.delta_t,
             full_step: ir.e_i == integrator::VV,
             ensemble_temperature,
-            has_volume: true,
+            // Upstream passes a wrong number of walls (F-134).
+            has_volume: ir.nwall == 0
+                || self.pressure_options.kind == PressureCouplingType::SemiIsotropic,
             ekin: &self.kinetic.ekin,
             vir: &self.total_virial,
             box_: &state.barostat.box_,

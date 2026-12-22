@@ -97,7 +97,11 @@ const OPTIONS: [Opt; 31] = [
     Opt { name: "e", kind: Kind::Value(Some("ener.edr")), help: "energies" },
     Opt { name: "dhdl", kind: Kind::Value(Some("dhdl.xvg")), help: "dH/dlambda and energies" },
     Opt { name: "g", kind: Kind::Value(Some("md.log")), help: "log" },
-    Opt { name: "table", kind: Kind::Value(None), help: "table_*_*.xvg are those of walls" },
+    Opt {
+        name: "table",
+        kind: Kind::Value(Some("table.xvg")),
+        help: "table_*_*.xvg are those of walls",
+    },
     Opt { name: "tableb", kind: Kind::Values(None), help: "tables of bonded interactions" },
     Opt { name: "deffnm", kind: Kind::Value(None), help: "name for all files not given" },
     Opt { name: "nsteps", kind: Kind::Value(Some("-2")), help: "steps, -1: no end, -2: input" },
@@ -157,6 +161,8 @@ struct Names {
     energies: PathBuf,
     free_energy: PathBuf,
     log: PathBuf,
+    /// The tables of walls have this name with those of the groups added.
+    wall_tables: PathBuf,
 }
 
 impl Names {
@@ -195,6 +201,7 @@ impl Names {
             energies: name("e", "edr")?,
             free_energy: name("dhdl", "xvg")?,
             log: name("g", "log")?,
+            wall_tables: name("table", "xvg")?,
         })
     }
 
@@ -755,19 +762,21 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     };
     let with_trajectory = writes(&["nstxout", "nstvout", "nstfout"]);
     let with_compressed = writes(&["nstxout-compressed"]);
-    let table_files: Vec<String> = options
-        .value("tableb")
-        .map_or_else(Vec::new, |v| v.split(' ').map(str::to_owned).collect());
+    let with_extension = |file: &String| match Path::new(file).extension() {
+        None => format!("{file}.xvg"),
+        Some(_) => file.clone(),
+    };
+    let table_files: Vec<String> = options.list("tableb").iter().map(with_extension).collect();
     let read_table = |file: &str| {
         let path = library_file(file);
         xvg::read(&std::fs::read(&path).map_err(failed("read", &path))?)
     };
-    let wall_file = options.value("table").unwrap_or("table.xvg");
-    if options.value("table").is_some() && !library_file(wall_file).exists() {
+    let wall_file = names.wall_tables.to_string_lossy().into_owned();
+    if options.is_set("table") && !library_file(&wall_file).exists() {
         // It only gives the names of the others, but upstream wants to have it.
         return Err(invalid(format!("File '{wall_file}' does not exist or is not accessible.")));
     }
-    let (wall_tables, mut tables) = read_wall_tables(run_input, &mtop, wall_file, read_table)?;
+    let (wall_tables, mut tables) = read_wall_tables(run_input, &mtop, &wall_file, read_table)?;
     let reading_walls = (!wall_tables.is_empty()).then(|| {
         let (groups, walls) = (wall_tables[0].len(), wall_tables.len());
         format!("Reading user tables for {groups} energy groups with {walls} walls\n")

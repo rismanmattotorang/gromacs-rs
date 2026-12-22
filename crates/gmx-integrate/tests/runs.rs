@@ -350,6 +350,7 @@ runs! {
     vv_nve: "vv-nve",
     vv_vrescale: "vv-vrescale",
     vv_walls: "vv-walls",
+    vv_walls_mttk: "vv-walls-mttk",
 }
 
 /// Largest difference of two lists of numbers relative to the largest of them.

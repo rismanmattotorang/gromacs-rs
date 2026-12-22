@@ -314,6 +314,7 @@ COMMON=$PLAIN
 make md-walls         spc216 "integrator=md;$PME;$WATER;tcoupl=v-rescale;nstfout=20"
 make md-walls-ewald   spc-and-methanol "integrator=md;coulombtype=Ewald;fourier-spacing=0.3;$SLAB;wall-atomtype=OW CMet;wall-type=10-4;wall-ewald-zfac=2;energygrps=SOL Methanol;tcoupl=berendsen;pcoupl=c-rescale;pcoupltype=semiisotropic;compressibility=4.5e-5 0;ref-p=1 1;nstpcouple=5"
 make vv-walls         spc216 "integrator=md-vv;$WATER;wall-type=12-6;wall-r-linpot=0.35;tcoupl=nose-hoover;nsttcouple=1;pcoupl=no"
+make vv-walls-mttk    spc216 "integrator=md-vv;$FLEXIBLE;$WATER;wall-type=12-6;wall-r-linpot=0.35;tcoupl=nose-hoover;pcoupl=mttk;nsttcouple=1;nstpcouple=1;nh-chain-length=4"
 # The tables have the shape of 9-3 and the size of 12-6 interactions, one without forces.
 for wall in 0 1; do
     awk -v made="$wall" 'BEGIN { for (i = 0; i <= 300; i++) { r = i * 0.01; s = r < 0.1 ? 0.1 : r

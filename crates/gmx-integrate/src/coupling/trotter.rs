@@ -306,7 +306,7 @@ pub struct TrotterInput<'a> {
     pub ensemble_temperature: f32,
     /// Whether the system has a volume, see [`calc_pres`]. To reproduce upstream, which
     /// passes a wrong number of walls, this is false for slabs (`pbc = xy`) unless the
-    /// coupling is semi-isotropic, whatever walls there are.
+    /// coupling is semi-isotropic, whatever walls there are (F-134).
     pub has_volume: bool,
     /// Kinetic energy tensor of the system.
     pub ekin: &'a Matrix3,
