@@ -5,17 +5,37 @@
 
 #include "gmxpre.h"
 
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "gromacs/fileio/warninp.h"
 #include "gromacs/gmxpreprocess/gmxcpp.h"
+#include "gromacs/gmxpreprocess/gpp_atomtype.h"
+#include "gromacs/gmxpreprocess/grompp_impl.h"
+#include "gromacs/gmxpreprocess/readir.h"
+#include "gromacs/gmxpreprocess/topio.h"
+#include "gromacs/mdtypes/inputrec.h"
+#include "gromacs/mdtypes/md_enums.h"
+#include "gromacs/topology/ifunc.h"
+#include "gromacs/topology/symtab.h"
+#include "gromacs/topology/topology.h"
 #include "gromacs/utility/cstringutil.h"
 #include "gromacs/utility/datafilefinder.h"
+#include "gromacs/utility/fatalerror.h"
 #include "gromacs/utility/futil.h"
+#include "gromacs/utility/logger.h"
 #include "gromacs/utility/smalloc.h"
 
 namespace
@@ -100,6 +120,249 @@ int gmxo_cpp(const char* lib, const char* cwd, const char* path, const char* con
         rc = -1;
     }
     std::filesystem::current_path(before);
+    return rc < 0 ? rc : give(s, out, cap);
+}
+
+} // extern "C"
+
+namespace
+{
+
+//! What GROMACS would end the process for.
+struct FatalError
+{
+    std::string message;
+};
+
+[[noreturn]] void throwFatal(const char* /*title*/, const std::string& msg, const std::filesystem::path& /*file*/, int /*line*/)
+{
+    throw FatalError{ msg };
+}
+
+void put(std::string& s, float v)
+{
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, 4);
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), v != v ? " nan" : " %08x", bits);
+    s += buf;
+}
+
+void put(std::string& s, double v)
+{
+    uint64_t bits;
+    std::memcpy(&bits, &v, 8);
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), " %016llx", static_cast<unsigned long long>(bits));
+    s += buf;
+}
+
+void put(std::string& s, int v)
+{
+    s += " " + std::to_string(v);
+}
+
+void putInteractions(std::string& s, const gmx::EnumerationArray<InteractionFunction, gmx::InteractionsOfType>& all, bool withAtoms)
+{
+    for (int f = 0; f < static_cast<int>(InteractionFunction::Count); f++)
+    {
+        const auto  ftype = static_cast<InteractionFunction>(f);
+        const auto& list  = all[ftype];
+        if (list.interactionTypes.empty())
+        {
+            continue;
+        }
+        const int n = interaction_function[ftype].nrfpA + interaction_function[ftype].nrfpB;
+        s += std::string(interaction_function[ftype].name) + " " + std::to_string(list.size()) + "\n";
+        for (const auto& t : list.interactionTypes)
+        {
+            if (withAtoms)
+            {
+                for (const int a : t.atoms())
+                {
+                    put(s, a);
+                }
+            }
+            for (int i = 0; i < n; i++)
+            {
+                put(s, t.forceParam()[i]);
+            }
+            s += "\n";
+        }
+        for (const auto& t : list.cmapTypes_)
+        {
+            s += "map " + t.name_ + "/";
+            for (int i = 0; i < 5; i++)
+            {
+                s += std::to_string(t.atomTypes_[i]) + "-" + t.residueTypeNames_[i] + " ";
+            }
+            for (const float v : t.gridA_.toArrayRef())
+            {
+                put(s, v);
+            }
+            s += "\n";
+        }
+    }
+}
+
+} // namespace
+
+extern "C" {
+
+struct GmxoTopologyOptions
+{
+    const char* define;
+    const char* include;
+    const char* coupleMolecule;
+    int         constraints;
+    int         coupleA;
+    int         coupleB;
+    int         coupleIntramolecular;
+    int         freeEnergy;
+    int         zeroMissing;
+    int         fullElectrostatics;
+    int         userVdw;
+};
+
+// Reads a topology with do_top. The text has the messages counted, then the result; after a
+// fatal error it is "fatal message".
+int gmxo_topology(const char* lib, const char* path, const char* preprocessed, const GmxoTopologyOptions* o, char* out, int cap)
+{
+    const std::filesystem::path before = std::filesystem::current_path();
+    std::string                 s;
+    WarningHandler              wi(true, 1000000);
+    int                         rc = 0;
+    // The messages are not wanted.
+    std::fflush(stderr);
+    const int saved = dup(2);
+    const int null  = open("/dev/null", O_WRONLY);
+    dup2(null, 2);
+    close(null);
+    gmx_set_error_handler(throwFatal);
+    try
+    {
+        useLibraryDirectory(lib);
+        gmx::t_gromppopts opts;
+        opts.define       = const_cast<char*>(o->define);
+        opts.include      = const_cast<char*>(o->include);
+        opts.nshake       = o->constraints;
+        opts.couple_lam0  = o->coupleA;
+        opts.couple_lam1  = o->coupleB;
+        opts.bCoupleIntra = o->coupleIntramolecular != 0;
+        if (o->coupleMolecule[0] != '\0')
+        {
+            opts.couple_moltype = const_cast<char*>(o->coupleMolecule);
+        }
+        t_inputrec ir;
+        ir.efep = o->freeEnergy ? FreeEnergyPerturbationType::Yes : FreeEnergyPerturbationType::No;
+        ir.coulombtype = o->fullElectrostatics ? CoulombInteractionType::Pme : CoulombInteractionType::Cut;
+        ir.vdwtype = o->userVdw ? VanDerWaalsType::User : VanDerWaalsType::Cut;
+        t_symtab symtab;
+        open_symtab(&symtab);
+        gmx::EnumerationArray<InteractionFunction, gmx::InteractionsOfType> table;
+        CombinationRule             comb    = CombinationRule::None;
+        double                      reppow  = 0;
+        real                        fudgeQQ = 1;
+        double                      scaling = 1;
+        gmx::PreprocessingAtomTypes atypes;
+        std::vector<gmx::MoleculeInformation>     mols;
+        std::unique_ptr<gmx::MoleculeInformation> inter;
+        std::vector<gmx_molblock_t>               blocks;
+        bool                                      hbonds = false;
+        gmx::MDLogger                             logger;
+        char** title = gmx::do_top(false, path, preprocessed, &opts, o->zeroMissing != 0, &symtab, table, &comb,
+                                   &reppow, &fudgeQQ, &scaling, &atypes, &mols, &inter, &ir, &blocks, &hbonds, &wi, logger);
+        s += std::string("system ") + *title + "\n";
+        put(s, static_cast<int>(comb));
+        put(s, reppow);
+        put(s, fudgeQQ);
+        put(s, scaling);
+        put(s, static_cast<int>(hbonds));
+        s += "\n";
+        for (int i = 0; i < static_cast<int>(atypes.size()); i++)
+        {
+            s += *atypes.atomNameFromAtomType(i);
+            put(s, *atypes.atomMassFromAtomType(i));
+            put(s, *atypes.atomChargeFromAtomType(i));
+            put(s, static_cast<int>(*atypes.atomParticleTypeFromAtomType(i)));
+            put(s, *atypes.bondAtomTypeFromAtomType(i));
+            put(s, *atypes.atomNumberFromAtomType(i));
+            for (int j = 0; j < 3; j++)
+            {
+                put(s, *atypes.atomNonBondedParamFromAtomType(i, j));
+            }
+            s += "\n";
+        }
+        putInteractions(s, table, true);
+        for (auto& m : mols)
+        {
+            s += std::string("molecule ") + *m.name;
+            put(s, m.nrexcl);
+            put(s, static_cast<int>(m.bProcessed));
+            s += "\n";
+            for (int i = 0; i < m.atoms.nr; i++)
+            {
+                const t_atom&    a = m.atoms.atom[i];
+                const t_resinfo& r = m.atoms.resinfo[a.resind];
+                s += std::string(*m.atoms.atomname[i]) + " " + *m.atoms.atomtype[i] + " " + *m.atoms.atomtypeB[i] + " "
+                     + *r.name + " " + std::to_string(r.nr) + "/" + std::to_string(static_cast<int>(r.ic));
+                put(s, a.m);
+                put(s, a.q);
+                put(s, a.mB);
+                put(s, a.qB);
+                put(s, static_cast<int>(a.type));
+                put(s, static_cast<int>(a.typeB));
+                put(s, static_cast<int>(a.ptype));
+                put(s, a.resind);
+                put(s, a.atomnumber);
+                s += "\n";
+            }
+            for (gmx::Index i = 0; i < m.excls.ssize(); i++)
+            {
+                s += "excl";
+                for (const int j : m.excls[i])
+                {
+                    put(s, j);
+                }
+                s += "\n";
+            }
+            putInteractions(s, m.interactions, true);
+        }
+        if (inter)
+        {
+            s += "intermolecular\n";
+            putInteractions(s, inter->interactions, true);
+        }
+        for (const auto& b : blocks)
+        {
+            s += "block";
+            put(s, b.type);
+            put(s, b.nmol);
+            s += "\n";
+        }
+        int left = symtab.nr;
+        for (const t_symbuf* b = symtab.symbuf; b != nullptr; b = b->next)
+        {
+            for (int i = 0; i < b->bufsize && left > 0; i++, left--)
+            {
+                s += std::string("name ") + b->buf[i] + "\n";
+            }
+        }
+    }
+    catch (const FatalError& e)
+    {
+        s = "fatal " + e.message + "\n";
+    }
+    catch (...)
+    {
+        rc = -1;
+    }
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    std::filesystem::current_path(before);
+    s = std::to_string(wi.noteCount()) + " notes, " + std::to_string(wi.warningCount()) + " warnings, "
+        + std::to_string(wi.errorCount()) + " errors\n" + s;
     return rc < 0 ? rc : give(s, out, cap);
 }
 

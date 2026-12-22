@@ -142,6 +142,7 @@ dependencies = [
  "gmx-core",
  "gmx-io",
  "gmx-testkit",
+ "gmx-topology",
 ]
 
 [[package]]

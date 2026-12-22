@@ -147,6 +147,12 @@ fn include_name(value: &[u8]) -> &[u8] {
 }
 
 fn bytes_to_path(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
@@ -157,7 +163,7 @@ impl Preprocessor {
     ///
     /// # Errors
     /// [`GmxError::FileIo`] if the file is not found or cannot be read;
-    /// [`GmxError::InvalidInput`] for `-I` without a directory and `-D` without a name.
+    /// [`GmxError::InvalidInput`] for `-I` without a directory and `-D=value`.
     pub fn open<S: AsRef<str>>(path: &Path, options: &[S], library: &[PathBuf]) -> GmxResult<Self> {
         let mut this = Self {
             defines: Vec::new(),
@@ -178,7 +184,8 @@ impl Preprocessor {
                 }
             } else if let Some(define) = option.strip_prefix("-D") {
                 let (name, value) = define.split_once('=').unwrap_or((define, ""));
-                if name.is_empty() {
+                // Without a value it is never looked for.
+                if name.is_empty() && !value.is_empty() {
                     return Err(GmxError::InvalidInput(format!(
                         "The option '{option}' defines a macro without a name"
                     )));

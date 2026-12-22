@@ -798,3 +798,79 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-prep/src/cpp.rs", "crates/gmx-oracle/tests/differential_prep.rs"]
 note = "does not change the working directory of the process. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-prep/src/topology.rs"
+upstream = ["src/gromacs/gmxpreprocess/topio.cpp"]
+symbols = ["do_top", "read_topol", "cpp_opts", "gen_pairs", "sum_q", "roundedMoleculeCharge", "make_atoms_sys"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/src/topology.rs", "crates/gmx-oracle/tests/differential_prep.rs"]
+note = "without generate_qmexcl (QM/MM). Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-prep/src/force_field.rs"
+upstream = ["src/gromacs/gmxpreprocess/toppush.cpp"]
+symbols = ["push_at", "push_bondtype", "push_bt", "push_dihedraltype", "push_nbt", "push_cmaptype", "generate_nbparams", "copy_nbparams", "realloc_nb_params"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_prep.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/molecule.rs"
+upstream = ["src/gromacs/gmxpreprocess/toppush.cpp"]
+symbols = ["push_molt", "push_atom", "push_bond", "push_cmap", "push_vsitesn", "push_excl", "push_mol", "default_nb_params", "defaultInteractionsOfType", "convert_moltype_couple"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_prep.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/directives.rs"
+upstream = ["src/gromacs/gmxpreprocess/topdirs.cpp"]
+symbols = ["str2dir", "enumValueToString", "ifunc_index", "DS_Check_Order", "DS_Push"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/src/directives.rs", "crates/gmx-oracle/tests/differential_prep.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/types.rs"
+upstream = ["src/gromacs/gmxpreprocess/gpp_atomtype.cpp", "src/gromacs/gmxpreprocess/gpp_bond_atomtype.cpp"]
+symbols = ["PreprocessingAtomTypes", "PreprocessingBondAtomType", "InteractionOfType", "MoleculeInformation"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/src/types.rs", "crates/gmx-oracle/tests/differential_prep.rs"]
+note = "renumberTypes comes with the rest of grompp"
+
+[[item]]
+rust = "crates/gmx-prep/src/exclusions.rs"
+upstream = ["src/gromacs/gmxpreprocess/gpp_nextnb.cpp"]
+symbols = ["generate_excl", "mergeExclusions"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/src/exclusions.rs", "crates/gmx-oracle/tests/differential_prep.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/bonds_to_constraints.rs"
+upstream = ["src/gromacs/gmxpreprocess/topshake.cpp"]
+symbols = ["make_shake"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_prep.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/warnings.rs"
+upstream = ["src/gromacs/fileio/warninp.cpp"]
+symbols = ["WarningHandler", "check_warning_error", "done_warning", "warning_error_and_exit"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/src/warnings.rs", "crates/gmx-oracle/tests/differential_prep.rs"]
+note = "keeps the messages; the caller prints them. The numbers of messages are compared, their texts are not"
+
+[[item]]
+rust = "crates/gmx-prep/src/scan.rs"
+upstream = ["src/gromacs/utility/cstringutil.cpp"]
+symbols = ["gmx_strcasecmp_min", "trim"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/src/scan.rs", "crates/gmx-oracle/tests/differential_prep.rs"]
+note = "also sscanf and istringstream as far as topologies need them"

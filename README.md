@@ -260,7 +260,7 @@ crates/gmx-nbnxm     L1 non-bonded parameters, tables, pair search, reference ke
 crates/gmx-pme       L1 PME, plain Ewald sum, long-range corrections
 crates/gmx-constraints L1 SETTLE, SHAKE, RATTLE, LINCS, virtual sites
 crates/gmx-integrate L2 leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output
-crates/gmx-prep      L3 preparation: the preprocessor of topology files
+crates/gmx-prep      L3 preparation: reading topologies and force fields
 crates/gmx-cli       L6 the program gmx: mdrun (one thread)
 crates/gmx-oracle    C-ABI shim over the pinned C++ GROMACS, differential tests
 crates/gmx-testkit   deterministic generators, standard boxes, bit and ulp comparisons

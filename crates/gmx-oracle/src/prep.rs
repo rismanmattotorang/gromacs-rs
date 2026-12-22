@@ -2,12 +2,13 @@
 //! Safe wrappers over `shim/gmxo_prep.cpp`: the preparation tools. Every wrapper holds the
 //! process-wide oracle lock; results come as text.
 
+use std::ffi::{CString, c_char, c_int};
 use std::path::Path;
 
 use gmx_core::GmxResult;
 
 use crate::oracle::serial;
-use crate::text::{c_path, c_strings, int, pointers, text};
+use crate::text::{c_path, c_strings, int, pointers, text, text_of};
 
 mod sys {
     use std::ffi::{c_char, c_int};
@@ -24,7 +25,95 @@ mod sys {
             out: *mut u8,
             cap: c_int,
         ) -> c_int;
+        pub(super) fn gmxo_topology(
+            lib: *const c_char,
+            path: *const c_char,
+            preprocessed: *const c_char,
+            options: *const super::RawOptions,
+            out: *mut u8,
+            cap: c_int,
+        ) -> c_int;
     }
+}
+
+/// `GmxoTopologyOptions` of the shim.
+#[repr(C)]
+struct RawOptions {
+    define: *const c_char,
+    include: *const c_char,
+    couple_molecule: *const c_char,
+    constraints: c_int,
+    couple_a: c_int,
+    couple_b: c_int,
+    couple_intramolecular: c_int,
+    free_energy: c_int,
+    zero_missing: c_int,
+    full_electrostatics: c_int,
+    user_vdw: c_int,
+}
+
+/// The run parameters that matter for a topology; numbers are those of the C++ enumerations.
+#[derive(Debug, Clone, Default)]
+pub struct TopologyOptions {
+    /// `define`
+    pub define: String,
+    /// `include`
+    pub include: String,
+    /// `couple-moltype`, or empty
+    pub couple_molecule: String,
+    /// `constraints`
+    pub constraints: i32,
+    /// `couple-lambda0` and `couple-lambda1`
+    pub couple: [i32; 2],
+    /// `couple-intramol`
+    pub couple_intramolecular: bool,
+    /// Whether `free-energy` is on
+    pub free_energy: bool,
+    /// `-zero`
+    pub zero_missing: bool,
+    /// PME instead of a cut-off
+    pub full_electrostatics: bool,
+    /// `vdwtype = user`
+    pub user_vdw: bool,
+}
+
+/// Reads a topology with `do_top`, which writes it to `preprocessed` without directives of
+/// the preprocessor. The first line has the numbers of notes, warnings and
+/// errors; the rest is the result, or `fatal` with the message GROMACS would end with.
+///
+/// # Safety
+/// The file must not have what `docs/findings.md` lists as undefined for this function.
+///
+/// # Errors
+/// `Api` when GROMACS threw something else.
+pub unsafe fn topology(
+    lib: &Path,
+    path: &Path,
+    preprocessed: &Path,
+    options: &TopologyOptions,
+) -> GmxResult<String> {
+    let _serial = serial();
+    let (lib, path, preprocessed) = (c_path(lib)?, c_path(path)?, c_path(preprocessed)?);
+    let strings: Vec<CString> =
+        c_strings(&[&options.define, &options.include, &options.couple_molecule])?;
+    let raw = RawOptions {
+        define: strings[0].as_ptr(),
+        include: strings[1].as_ptr(),
+        couple_molecule: strings[2].as_ptr(),
+        constraints: options.constraints,
+        couple_a: options.couple[0],
+        couple_b: options.couple[1],
+        couple_intramolecular: c_int::from(options.couple_intramolecular),
+        free_energy: c_int::from(options.free_energy),
+        zero_missing: c_int::from(options.zero_missing),
+        full_electrostatics: c_int::from(options.full_electrostatics),
+        user_vdw: c_int::from(options.user_vdw),
+    };
+    // SAFETY: the strings live as long as the call, the buffer has the length passed, and the
+    // caller vouches for the file.
+    text_of(1 << 26, |out, cap| unsafe {
+        sys::gmxo_topology(lib.as_ptr(), path.as_ptr(), preprocessed.as_ptr(), &raw, out, cap)
+    })
 }
 
 /// Reads `path` from the directory `cwd` with the preprocessor to its end, past errors.

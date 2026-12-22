@@ -112,7 +112,12 @@ pub(crate) fn int(v: usize) -> GmxResult<c_int> {
 
 /// Calls `f` with a buffer, again with a larger one when the text did not fit.
 pub(crate) fn text(f: impl Fn(*mut u8, c_int) -> c_int) -> GmxResult<String> {
-    let mut buffer = vec![0u8; 1 << 16];
+    text_of(1 << 16, f)
+}
+
+/// [`text`] with the size of the first buffer, for calls that take long.
+pub(crate) fn text_of(size: usize, f: impl Fn(*mut u8, c_int) -> c_int) -> GmxResult<String> {
+    let mut buffer = vec![0u8; size];
     loop {
         let needed = usize::try_from(f(buffer.as_mut_ptr(), int(buffer.len())?))
             .map_err(|_| api("reading failed in GROMACS"))?;
