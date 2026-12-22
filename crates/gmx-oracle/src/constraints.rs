@@ -85,6 +85,8 @@ unsafe extern "C" {
     #[allow(clippy::too_many_arguments)]
     fn gmxo_constraints(
         tpr: *const c_char,
+        natoms: c_int,
+        ntypes: c_int,
         settings: *const ConstrSettings,
         num_freeze: c_int,
         freeze: *const c_int,
@@ -110,7 +112,8 @@ unsafe extern "C" {
 /// atoms and `ntypes` types of interactions. `false` if it has no constraints.
 ///
 /// # Errors
-/// [`gmx_core::GmxError::Api`] if arrays do not have the right length or GROMACS throws.
+/// [`gmx_core::GmxError::Api`] if arrays do not have the right length, the file has other numbers
+/// of atoms or types, or GROMACS throws.
 pub fn constraints(
     tpr: &Path,
     natoms: usize,
@@ -122,6 +125,9 @@ pub fn constraints(
     let groups = system.freeze.len();
     if settings.algorithm == 1 && settings.no_warnings == 0 {
         return Err(api("SHAKE can only be called without warnings"));
+    }
+    if settings.algorithm == 1 && calls.iter().any(|c| c.what > 1) {
+        return Err(api("SHAKE constrains positions and velocities only"));
     }
     let short = |c: &ConstrCall| [&c.x, &c.prime, &c.v].iter().any(|a| a.len() != natoms);
     if system.length_b.len() != ntypes
@@ -153,10 +159,13 @@ pub fn constraints(
     let tpr = c_path(tpr)?;
     let _guard = serial();
     // SAFETY: the path is NUL-terminated and every array has the length that the shim
-    // expects for `natoms`, `ntypes` and the numbers of groups and calls (checked above).
+    // expects for `natoms`, `ntypes` and the numbers of groups and calls (checked above);
+    // the shim compares `natoms` and `ntypes` with the file before it uses them.
     let result = unsafe {
         gmxo_constraints(
             tpr.as_ptr(),
+            natoms as c_int,
+            ntypes as c_int,
             settings,
             groups as c_int,
             freeze.as_ptr(),

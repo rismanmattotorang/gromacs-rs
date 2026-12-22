@@ -44,9 +44,10 @@ struct gmxo_constr_settings
  *  ConstraintVariable, or -1 for do_constrain_first; scaling and lambda per call. freezeGroup: per
  *  atom; freeze: 3 per group. For call c, a (positions x), p (xprime or derivative) and v are
  *  the c-th arrays of 3*natoms, changed in place. vir: 9 per call, dhdl, rmsd, ok per call.
- *  Returns 1, 0 without constraints, negative on an exception.
+ *  Returns 1, 0 without constraints, negative on an exception or if the file does not have natoms
+ *  atoms and ntypes types.
  */
-int gmxo_constraints(const char* tpr, const gmxo_constr_settings* s, int numFreeze, const int* freeze,
+int gmxo_constraints(const char* tpr, int natoms, int ntypes, const gmxo_constr_settings* s, int numFreeze, const int* freeze,
                      const unsigned short* freezeGroup, const float* lengthB, const float* massB,
                      int numCalls, const int* calls, const float* scaling, const float* lambda, float setLambda,
                      float* x, float* p, float* v, float* vir, float* dhdl, float* rmsd, int* ok)
@@ -57,6 +58,10 @@ int gmxo_constraints(const char* tpr, const gmxo_constr_settings* s, int numFree
         t_state    state;
         gmx_mtop_t mtop;
         read_tpx_state(tpr, &ir, &state, &mtop);
+        if (mtop.natoms != natoms || mtop.ffparams.numTypes() != ntypes)
+        {
+            return -3;
+        }
         ir.eConstrAlg     = static_cast<ConstraintAlgorithm>(s->algorithm);
         ir.eI             = static_cast<IntegrationAlgorithm>(s->integrator);
         ir.pbcType        = static_cast<PbcType>(s->pbcType);

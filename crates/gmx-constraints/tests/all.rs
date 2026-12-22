@@ -26,6 +26,7 @@ fn settings(algorithm: ConstraintAlgorithm) -> ConstraintSettings {
         algorithm,
         dynamics: true,
         velocity_verlet: false,
+        state_velocity: true,
         average_kinetic: false,
         mttk: false,
         delta_t: 0.002,
@@ -110,7 +111,7 @@ fn a_step_restores_lengths_and_keeps_momentum() {
     let mut g = Gen::new(1);
     for algorithm in [ConstraintAlgorithm::Lincs, ConstraintAlgorithm::Shake] {
         let mut c = ready(&mtop, settings(algorithm), &[]);
-        assert_eq!((c.num_constraints(), c.num_flexible()), (3, 0));
+        assert_eq!((c.num_constraints(), c.num_flexible()), (2, 0));
         for _ in 0..50 {
             let free = moved(&mut g, &x, 0.005);
             let (mut prime, mut v) = (free.clone(), vec![[0.0; 3]; 6]);
@@ -207,7 +208,9 @@ fn a_run_starts_with_constrained_positions_and_velocities() {
         let mut c = ready(&mtop, set, &[]);
         let mut x = moved(&mut g, &start(), 0.002);
         let mut v = moved(&mut g, &[[0.0; 3]; 6], 0.5);
-        c.constrain_start(&mtop, &BOX, &mut x, Some(&mut v), 0.0).unwrap();
+        let reports = c.constrain_start(&mtop, &BOX, &mut x, &mut v, 0.0).unwrap();
+        assert_eq!(reports.len(), if average_kinetic { 3 } else { 2 });
+        assert!(reports.iter().all(|r| r.ok));
         for (i, j, length) in PAIRS {
             let d = difference(x[i], x[j]);
             assert!((dot(d, d).sqrt() - f64::from(length)).abs() < 2e-6);
@@ -220,9 +223,32 @@ fn a_run_starts_with_constrained_positions_and_velocities() {
                 assert!(dot(d, dv).abs() < 1e-5);
             }
         }
-        // Without velocities only the positions change.
-        c.constrain_start(&mtop, &BOX, &mut x, None, 0.0).unwrap();
     }
+    // Velocities that are no part of the state stay as they are.
+    let set = ConstraintSettings { state_velocity: false, ..settings(ConstraintAlgorithm::Lincs) };
+    let mut v = [[1.0, 2.0, 3.0]; 6];
+    let mut c = ready(&mtop, set, &[]);
+    assert_eq!(c.constrain_start(&mtop, &BOX, &mut start(), &mut v, 0.0).unwrap().len(), 1);
+    assert_eq!(v, [[1.0, 2.0, 3.0]; 6]);
+}
+
+/// A start far from the constraints is reported, not refused, whatever number of warnings
+/// a run may have.
+#[test]
+fn a_bad_start_is_reported() {
+    let mtop = system();
+    let mut c = ready(&mtop, settings(ConstraintAlgorithm::Lincs), &[]);
+    let mut g = Gen::new(4);
+    let mut warned = 0;
+    for _ in 0..200 {
+        let mut x = moved(&mut g, &start(), 0.15);
+        x[3..].copy_from_slice(&start()[3..]);
+        let reports = c.constrain_start(&mtop, &BOX, &mut x, &mut [[0.0; 3]; 6], 0.0).unwrap();
+        let first = reports[0].lincs.as_ref().unwrap();
+        assert!(first.warnings.is_empty());
+        warned += usize::from(first.warn && !reports[0].ok);
+    }
+    assert!(warned > 0);
 }
 
 #[test]
@@ -321,4 +347,22 @@ fn failures_are_reported() {
     out[1] = [2.95, 0.5, 1.7];
     let r = c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None).unwrap();
     assert!(!r.ok && r.shake_failed && !r.settle_failed);
+
+    // SHAKE cannot get velocities like these below the tolerance, and gives up (F-75).
+    let mut g = Gen::new(5);
+    let failures = (0..100).filter(|_| {
+        let turned = moved(&mut g, &x, 0.05);
+        let mut v = moved(&mut g, &[[0.0; 3]; 6], 1e20);
+        let variable = ConstraintVariable::Velocities;
+        let r = c.apply_to_derivative(&mtop, variable, STEP, &BOX, &turned, &mut v, None, None);
+        let r = r.unwrap();
+        assert_eq!(r.ok, !r.shake_failed);
+        r.shake_failed
+    });
+    assert!(failures.count() > 0);
+    // Upstream does not come back from distances like this one.
+    let mut out = x.clone();
+    out[1] = [1e30, 0.0, 0.0];
+    let r = c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None).unwrap();
+    assert!(!r.ok && r.shake_failed);
 }

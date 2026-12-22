@@ -73,6 +73,9 @@ pub struct ConstraintSettings {
     pub dynamics: bool,
     /// The integrator is velocity Verlet (`EI_VV`).
     pub velocity_verlet: bool,
+    /// The velocities are part of the state: leap-frog, `sd` and velocity Verlet
+    /// (`EI_STATE_VELOCITY`).
+    pub state_velocity: bool,
     /// Velocity Verlet that averages the kinetic energy (`md-vv-avek`).
     pub average_kinetic: bool,
     /// Pressure is coupled with MTTK, which excludes constraints.
@@ -103,7 +106,7 @@ pub struct ConstraintSettings {
     pub max_warn: i32,
 }
 
-/// What [`Constraints::apply`] corrects (`ConstraintVariable`).
+/// What `Constraints::apply` corrects (`ConstraintVariable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstraintVariable {
     /// Positions, mass-weighted.
@@ -132,7 +135,7 @@ pub struct ConstraintStep {
     pub lambda: f32,
 }
 
-/// What happened in [`Constraints::apply`].
+/// What happened in one call of [`Constraints`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ConstraintReport {
     /// The constraints are fulfilled.
@@ -175,7 +178,7 @@ fn bad(m: impl Into<String>) -> GmxError {
 /// (`make_shake_sblock_serial`, `gen_sblocks`), and returns the boundaries of the blocks.
 ///
 /// A block is a range of atoms: groups of connected atoms whose ranges overlap are one
-/// block.
+/// block. Upstream aborts when it merges the last two groups (F-76).
 fn sort_shake_blocks(iatoms: &mut Vec<i32>, natoms: usize) -> GmxResult<Vec<usize>> {
     let mut constraints: Vec<[i32; 3]> = iatoms.as_chunks().0.to_vec();
     let atom = |i: i32| {
@@ -269,7 +272,7 @@ impl Constraints {
         Ok(Some(Self {
             settings,
             num_flexible,
-            num_constraints: num_distances + num_settles,
+            num_constraints: num_distances,
             distances,
             settles,
             settle_atoms: Vec::new(),
@@ -285,8 +288,7 @@ impl Constraints {
         self.num_flexible
     }
 
-    /// Number of all constraints, a water molecule counting as one
-    /// (`numConstraintsTotal`).
+    /// Number of all distance constraints, without rigid water (`numConstraintsTotal`).
     #[must_use]
     pub fn num_constraints(&self) -> i64 {
         self.num_constraints
@@ -360,9 +362,26 @@ impl Constraints {
         b: &Matrix3,
         x: &[RVec],
         xprime: &mut [RVec],
+        v: Option<&mut [RVec]>,
+        dhdl: Option<&mut f32>,
+        virial: Option<&mut Matrix3>,
+    ) -> GmxResult<ConstraintReport> {
+        self.positions(mtop, step, b, x, xprime, v, dhdl, virial, self.settings.max_warn)
+    }
+
+    /// [`Self::apply_to_positions`] with a limit of its own on the warnings of LINCS.
+    #[allow(clippy::too_many_arguments)]
+    fn positions(
+        &mut self,
+        mtop: &Mtop,
+        step: ConstraintStep,
+        b: &Matrix3,
+        x: &[RVec],
+        xprime: &mut [RVec],
         mut v: Option<&mut [RVec]>,
         dhdl: Option<&mut f32>,
         mut virial: Option<&mut Matrix3>,
+        max_lincs_warn: i32,
     ) -> GmxResult<ConstraintReport> {
         let v_len = v.as_ref().map_or(usize::MAX, |v| v.len());
         self.check(&[x.len(), xprime.len(), v_len])?;
@@ -384,7 +403,7 @@ impl Constraints {
                         fep: self.settings.fep,
                         delta_t: self.settings.delta_t,
                         warn_angle: self.settings.lincs_warn_angle,
-                        max_warn: self.settings.max_warn,
+                        max_warn: max_lincs_warn,
                     },
                     &self.inverse_masses,
                     x,
@@ -552,9 +571,13 @@ impl Constraints {
     /// Constrains the positions and velocities a run starts from (`do_constrain_first`).
     ///
     /// Velocity Verlet starts from velocities at the same time as the positions. The other
-    /// integrators have them half a step before: there the positions one step back are
-    /// constrained, which corrects the velocities. With `md-vv-avek` upstream does one after
-    /// the other. Brownian dynamics has no velocities to correct.
+    /// integrators with velocities have them half a step before: there the positions one step
+    /// back are constrained, which corrects the velocities. With `md-vv-avek` upstream does
+    /// one after the other. Integrators whose velocities are no part of the state leave
+    /// them alone.
+    ///
+    /// Returns the reports of the calls in this order. LINCS lists no rotated constraints
+    /// for the first: upstream compares the result with itself there.
     ///
     /// # Errors
     /// As for [`Self::apply_to_positions`].
@@ -563,24 +586,27 @@ impl Constraints {
         mtop: &Mtop,
         b: &Matrix3,
         x: &mut [RVec],
-        v: Option<&mut [RVec]>,
+        v: &mut [RVec],
         lambda: f32,
-    ) -> GmxResult<()> {
+    ) -> GmxResult<Vec<ConstraintReport>> {
         let step = |delta_step| ConstraintStep {
             compute_rmsd: true,
             delta_step,
             step_scaling: 1.0,
             lambda,
         };
+        self.check(&[x.len(), v.len()])?;
         let start = x.to_vec();
-        self.apply_to_positions(mtop, step(0), b, &start, x, None, Some(&mut 0.0), None)?;
-        let Some(v) = v else { return Ok(()) };
+        let mut reports =
+            vec![self.positions(mtop, step(0), b, &start, x, None, None, None, i32::MAX)?];
         if self.settings.velocity_verlet {
             let variable = ConstraintVariable::Velocities;
-            self.apply_to_derivative(mtop, variable, step(0), b, x, v, Some(&mut 0.0), None)?;
+            reports.push(self.apply_to_derivative(mtop, variable, step(0), b, x, v, None, None)?);
             if !self.settings.average_kinetic {
-                return Ok(());
+                return Ok(reports);
             }
+        } else if !self.settings.state_velocity {
+            return Ok(reports);
         }
         let dt = self.settings.delta_t as f32;
         let mut before = Vec::with_capacity(x.len());
@@ -588,10 +614,11 @@ impl Constraints {
             *v = v.map(|v| -v);
             before.push(std::array::from_fn(|d| x[d] + dt * v[d]));
         }
-        let v = &mut v[..];
-        self.apply_to_positions(mtop, step(-1), b, x, &mut before, Some(v), Some(&mut 0.0), None)?;
+        let report =
+            self.apply_to_positions(mtop, step(-1), b, x, &mut before, Some(v), None, None)?;
+        reports.push(report);
         v.iter_mut().for_each(|v| *v = v.map(|v| -v));
-        Ok(())
+        Ok(reports)
     }
 
     fn check(&self, lengths: &[usize]) -> GmxResult<()> {
@@ -650,6 +677,9 @@ mod tests {
         let blocks = sort_shake_blocks(&mut iatoms, 10).unwrap();
         assert_eq!(iatoms, [4, 0, 1, 3, 5, 2, 2, 3, 4, 0, 8, 7, 1, 7, 9]);
         assert_eq!(blocks, [0, 1, 3, 5]);
+        // Upstream aborts here (F-76).
+        let mut iatoms = vec![0, 0, 2, 0, 1, 3];
+        assert_eq!(sort_shake_blocks(&mut iatoms, 4).unwrap(), [0, 2]);
         assert_eq!(sort_shake_blocks(&mut Vec::new(), 3).unwrap(), [0]);
         assert!(sort_shake_blocks(&mut vec![0, 0, 3], 3).is_err());
         assert!(sort_shake_blocks(&mut vec![0, -1, 2], 3).is_err());

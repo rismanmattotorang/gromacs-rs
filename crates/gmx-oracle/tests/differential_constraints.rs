@@ -132,6 +132,7 @@ fn ours(tpr: &Tpr, s: &ConstrSettings, system: &ConstrSystem, calls: &mut [Const
                 [s.algorithm as usize],
             dynamics: s.integrator != 1,
             velocity_verlet: matches!(s.integrator, 10 | 11),
+            state_velocity: matches!(s.integrator, 0 | 9 | 10 | 11),
             average_kinetic: s.integrator == 11,
             mttk: false,
             delta_t: s.delta_t,
@@ -163,8 +164,7 @@ fn ours(tpr: &Tpr, s: &ConstrSettings, system: &ConstrSystem, calls: &mut [Const
         let virial = c.compute_virial.then_some(&mut c.virial);
         let report = match c.what {
             -1 => {
-                let v = (s.integrator != 3).then_some(&mut c.v[..]);
-                constraints.constrain_start(&mtop, b, &mut c.x, v, c.lambda).unwrap();
+                constraints.constrain_start(&mtop, b, &mut c.x, &mut c.v, c.lambda).unwrap();
                 None
             }
             0 => {
