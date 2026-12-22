@@ -183,7 +183,7 @@ gromacs-rs/
 | `gmx-pme` | L1 | Spline, spread, solve, gather; Ewald; LJ-PME | no | gmx-fft |
 | `gmx-bonded` | L1 | Listed interactions and restraints | no | gmx-simd |
 | `gmx-constraints` | L1 | LINCS, P-LINCS, SETTLE, SHAKE, vsites | no | — |
-| `gmx-integrate` | L2 | Leap-frog, md-vv, SD, BD, thermostats, barostats, MTS | no | — |
+| `gmx-integrate` | L2 | Leap-frog, md-vv, SD, BD, thermostats, barostats, MTS, energy output | no | — |
 | `gmx-forces` | L2 | `ForceProvider`: pull, AWH, E-field, density fitting, restraints | no | — |
 | `gmx-comm` | L2 | Typed MPI wrapper; in-process ranks | **yes** | mpi (rsmpi) |
 | `gmx-domdec` | L2 | Eighth-shell DD, DLB, halo exchange, PME ranks | no | gmx-comm |

@@ -54,7 +54,9 @@ name = "gmx-integrate"
 version = "0.1.0"
 dependencies = [
  "gmx-core",
+ "gmx-io",
  "gmx-testkit",
+ "gmx-topology",
 ]
 
 [[package]]

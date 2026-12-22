@@ -299,6 +299,59 @@ pub fn fmt_f(v: f64, width: usize, precision: usize) -> String {
     }
 }
 
+fn non_finite(v: f64) -> Option<String> {
+    if v.is_nan() {
+        // The C libraries differ in whether they show the sign.
+        return Some("nan".into());
+    }
+    v.is_infinite().then(|| if v > 0.0 { "inf".into() } else { "-inf".into() })
+}
+
+/// `printf("%.*e")`: at least two digits in the exponent, which has a sign.
+#[must_use]
+pub fn format_exp(v: f64, precision: usize) -> String {
+    if let Some(s) = non_finite(v) {
+        return s;
+    }
+    let s = format!("{v:.precision$e}");
+    let (mantissa, exponent) = s.split_once('e').unwrap_or((&s, "0"));
+    let (sign, digits) = exponent.strip_prefix('-').map_or(('+', exponent), |d| ('-', d));
+    format!("{mantissa}e{sign}{digits:0>2}")
+}
+
+/// `printf("%.*g")`, with `alternate` `printf("%#.*g")`: `precision` significant digits,
+/// with an exponent when that is below -4 or not below the precision. Zeros at the end are
+/// kept only in the alternate form, which always has a decimal point.
+#[must_use]
+pub fn format_general(v: f64, precision: usize, alternate: bool) -> String {
+    if let Some(s) = non_finite(v) {
+        return s;
+    }
+    let precision = precision.max(1);
+    let exp = format_exp(v, precision - 1);
+    let (mantissa, exponent) = exp.split_once('e').unwrap_or((&exp, "+00"));
+    let x: i32 = exponent.parse().unwrap_or(0);
+    let tidy = |s: &str| {
+        if alternate {
+            if s.contains('.') { s.to_owned() } else { format!("{s}.") }
+        } else if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
+    match usize::try_from(i64::try_from(precision).unwrap_or(i64::MAX) - 1 - i64::from(x)) {
+        Ok(decimals) if x >= -4 => tidy(&format!("{v:.decimals$}")),
+        _ => format!("{}e{exponent}", tidy(mantissa)),
+    }
+}
+
+/// `printf("%*s")`: right-aligned in a field of `width` bytes.
+#[must_use]
+pub fn pad_left(s: &str, width: usize) -> String {
+    format!("{}{s}", " ".repeat(width.saturating_sub(s.len())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -94,7 +94,7 @@ fn c_string(s: &str) -> GmxResult<CString> {
     CString::new(s).map_err(|_| api("a string with a NUL byte"))
 }
 
-fn c_path(path: &Path) -> GmxResult<CString> {
+pub(crate) fn c_path(path: &Path) -> GmxResult<CString> {
     c_string(&path.to_string_lossy())
 }
 
@@ -111,7 +111,7 @@ fn int(v: usize) -> GmxResult<c_int> {
 }
 
 /// Calls `f` with a buffer, again with a larger one when the text did not fit.
-fn text(f: impl Fn(*mut u8, c_int) -> c_int) -> GmxResult<String> {
+pub(crate) fn text(f: impl Fn(*mut u8, c_int) -> c_int) -> GmxResult<String> {
     let mut buffer = vec![0u8; 1 << 16];
     loop {
         let needed = usize::try_from(f(buffer.as_mut_ptr(), int(buffer.len())?))

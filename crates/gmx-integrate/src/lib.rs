@@ -6,6 +6,7 @@
 //! * [`update`] — stochastic dynamics, Brownian dynamics and velocity Verlet;
 //! * [`kinetic`] — kinetic energy and temperature;
 //! * [`com`] — removal of centre-of-mass motion;
+//! * [`energy`] — averages of the energies, energy file and log output;
 //! * [`deform`] — continuous deformation of the box;
 //! * [`virial`] — the virial from positions and forces.
 #![forbid(unsafe_code)]
@@ -14,6 +15,7 @@
 pub mod com;
 pub mod coupling;
 pub mod deform;
+pub mod energy;
 pub mod kinetic;
 pub mod leapfrog;
 pub mod update;

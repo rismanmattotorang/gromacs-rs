@@ -657,3 +657,57 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/integrators.rs", "crates/gmx-oracle/tests/differential_integrators.rs"]
 note = "One thread. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/energy/mod.rs"
+upstream = ["src/gromacs/mdlib/energyoutput.cpp", "src/gromacs/mdlib/energyoutput.h", "src/gromacs/mdlib/energydrifttracker.cpp"]
+symbols = ["EnergyOutput", "EnergyDriftTracker"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/energy.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
+note = "Barostat chains are never written, as upstream (F-71). print_orires_log and the reset of pull and AWH data are not ported"
+
+[[item]]
+rust = "crates/gmx-integrate/src/energy/bins.rs"
+upstream = ["src/gromacs/mdlib/ebin.cpp", "src/gromacs/mdlib/ebin.h"]
+symbols = ["t_ebin", "pr_ebin"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/energy.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
+note = "Sums as upstream, with its single-precision product"
+
+[[item]]
+rust = "crates/gmx-integrate/src/energy/data.rs"
+upstream = ["src/gromacs/mdtypes/enerdata.h", "src/gromacs/mdlib/enerdata_utils.cpp"]
+symbols = ["gmx_enerdata_t", "gmx_grppairener_t", "ForeignLambdaTerms", "sum_epot", "accumulatePotentialEnergies", "accumulateKineticLambdaComponents", "reset_enerdata", "reset_dvdl_enerdata"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/energy.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
+note = "Kinetic dH/dlambda is counted twice, as upstream (F-70)"
+
+[[item]]
+rust = "crates/gmx-integrate/src/energy/delta_h.rs"
+upstream = ["src/gromacs/mdlib/mdebin_bar.cpp"]
+symbols = ["mde_delta_h", "mde_delta_h_coll", "mde_delta_h_coll_add_dh", "mde_delta_h_coll_handle_block", "mde_delta_h_coll_update_energyhistory", "mde_delta_h_coll_restore_energyhistory"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/energy.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
+note = "Samples are appended to the history, as upstream (F-69); a restart without samples works (F-72)"
+
+[[item]]
+rust = "crates/gmx-integrate/src/energy/dhdl.rs"
+upstream = ["src/gromacs/mdlib/energyoutput.cpp"]
+symbols = ["open_dhdl"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/energy.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
+note = "Text of the header only; the lines that name the program are left to the caller"
+
+[[item]]
+rust = "crates/gmx-io/src/xvg.rs"
+upstream = ["src/gromacs/fileio/xvgr.cpp"]
+symbols = ["xvgrstr", "xvgr_header", "xvgr_subtitle", "xvgrLegend"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/text_output.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
+note = "Reading, views, colours and boxes are not ported"
