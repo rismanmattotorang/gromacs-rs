@@ -104,3 +104,5 @@ pub mod listed;
 pub mod nonbonded;
 #[cfg(gmx_oracle)]
 pub mod oracle;
+#[cfg(gmx_oracle)]
+pub mod text;

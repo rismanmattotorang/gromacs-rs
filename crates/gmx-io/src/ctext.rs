@@ -162,7 +162,9 @@ fn hex_float(s: &[u8]) -> Option<(f64, usize)> {
     }
     // Sixty significant bits plus a sticky bit round correctly to 53.
     let m = (mantissa << 1) | u64::from(sticky);
-    let v = (m as f64) * 2f64.powi((exponent - 1).clamp(-2200, 2200) as i32);
+    // In two factors: the power alone can be too small for an `f64` when the value is not.
+    let power = (exponent - 1).clamp(-2200, 2200) as i32;
+    let v = (m as f64) * 2f64.powi(power / 2) * 2f64.powi(power - power / 2);
     Some((v, i))
 }
 
@@ -217,22 +219,70 @@ pub fn scan_word(s: &[u8], max: usize) -> Option<(&[u8], usize)> {
     (len > 0).then(|| (&s[start..start + len], start + len))
 }
 
-/// The lines of a text file as `fgets2` returns them: split at `\n`, cut at the first
-/// `\r` and at the first NUL. A last line without a newline is returned too.
-pub fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+/// The lines of a text file as `fgets2` returns them with a buffer of `size` bytes: split
+/// at `\n` and cut at the first `\r`. A last line without a newline is returned too, cut at
+/// its first NUL. `None` stands for a line `fgets2` ends the program on: longer than
+/// `size - 2` characters, or with a NUL before its newline.
+pub fn lines(text: &[u8], size: usize) -> impl Iterator<Item = Option<&[u8]>> {
     let mut rest = text;
     std::iter::from_fn(move || {
         if rest.is_empty() {
             return None;
         }
-        let (line, tail) = match rest.iter().position(|b| *b == b'\n') {
-            Some(n) => (&rest[..n], &rest[n + 1..]),
-            None => (rest, &rest[rest.len()..]),
-        };
-        rest = tail;
+        let end = rest.iter().position(|b| *b == b'\n');
+        let line = &rest[..end.unwrap_or(rest.len())];
+        rest = end.map_or(&[], |n| &rest[n + 1..]);
+        if line.len() + 2 > size || (end.is_some() && line.contains(&0)) {
+            return Some(None);
+        }
         let cut = line.iter().position(|b| *b == b'\r' || *b == 0).unwrap_or(line.len());
-        Some(&line[..cut])
+        Some(Some(&line[..cut]))
     })
+}
+
+/// `sscanf(s, "%lf", &v)`: the value and the bytes consumed. `None` when the conversion
+/// fails. For a field width, pass that many bytes from the first that is no white space.
+///
+/// Where [`strtod`] finds the longest number, this takes characters as long as they can
+/// begin one, as glibc does: `1e` and `1e+` are read completely with the value 1, and `0x`
+/// and `infi` are no numbers. `nan(…)` ends after `nan`.
+#[must_use]
+pub fn scan_float(s: &[u8]) -> Option<(f64, usize)> {
+    let start = skip_space(s);
+    let first = start + usize::from(matches!(s.get(start), Some(b'+' | b'-')));
+    let body = &s[first..];
+    if eq_ignore_case(body, b"nan") {
+        return strtod(&s[..first + 3]);
+    }
+    if eq_ignore_case(body, b"inf") {
+        let more = matches!(body.get(3), Some(b'i' | b'I'));
+        return if !more || eq_ignore_case(body, b"infinity") { strtod(s) } else { None };
+    }
+    let hex = eq_ignore_case(body, b"0x");
+    let exponent_letter = if hex { b'p' } else { b'e' };
+    let mut n = if hex { 2 } else { 0 };
+    let (mut digit, mut point, mut exponent) = (false, false, false);
+    while let Some(c) = body.get(n) {
+        if c.is_ascii_digit() || (hex && !exponent && c.is_ascii_hexdigit()) {
+            digit = true;
+        } else if exponent && matches!(c, b'+' | b'-') {
+            if !body[n - 1].eq_ignore_ascii_case(&exponent_letter) {
+                break;
+            }
+        } else if digit && !exponent && c.eq_ignore_ascii_case(&exponent_letter) {
+            exponent = true;
+            point = true;
+        } else if *c == b'.' && !point {
+            point = true;
+        } else {
+            break;
+        }
+        n += 1;
+    }
+    if hex && n == 2 {
+        return None;
+    }
+    strtod(&s[..first + n]).map(|(v, _)| (v, first + n))
 }
 
 /// `printf("%W.Pf", v)`: fixed notation, right-aligned in `width`. Infinite values
@@ -288,6 +338,7 @@ mod tests {
         assert!(v.is_nan() && n == 3);
         // Correct rounding of a long decimal and of a hex float beyond 53 bits.
         assert_eq!(strtod(b"0.1").unwrap().0.to_bits(), 0.1_f64.to_bits());
+        assert_eq!(strtod(b"0x1p-1060").unwrap().0, f64::from_bits(1 << 14));
         assert_eq!(strtod(b"0x1.00000000000008p0").unwrap().0, 1.0);
         assert_eq!(strtod(b"0x1.00000000000018p0").unwrap().0, 1.0 + 2.0 * f64::EPSILON);
         assert_eq!(strtod(b"0x1.00000000000008001p0").unwrap().0, 1.0 + f64::EPSILON);
@@ -309,11 +360,38 @@ mod tests {
 
     #[test]
     fn lines_follow_fgets2() {
-        let text = b"one\r\ntwo\n\nthr\0ee\nlast";
-        let got: Vec<&[u8]> = lines(text).collect();
-        assert_eq!(got, [&b"one"[..], b"two", b"", b"thr", b"last"]);
-        assert_eq!(lines(b"").count(), 0);
-        assert_eq!(lines(b"\n").count(), 1);
+        let text = b"one\r\ntwo\n\nthr\0ee\nlast\0x";
+        let got: Vec<Option<&[u8]>> = lines(text, 100).collect();
+        assert_eq!(got, [Some(&b"one"[..]), Some(b"two"), Some(b""), None, Some(b"last")]);
+        assert_eq!(lines(b"", 100).count(), 0);
+        assert_eq!(lines(b"\n", 100).count(), 1);
+        // The carriage return and what follows count.
+        assert_eq!(lines(b"abcd\n", 6).next(), Some(Some(&b"abcd"[..])));
+        assert_eq!(lines(b"a\rbcd\n", 6).next(), Some(None));
+    }
+
+    #[test]
+    fn scan_float_takes_what_can_begin_a_number() {
+        for (text, want) in [
+            ("1.5 2", Some((1.5, 3))),
+            (" -2e", Some((-2.0, 4))),
+            ("1e+ 2", Some((1.0, 3))),
+            ("1e5+2", Some((1e5, 3))),
+            ("0x", None),
+            ("0xg", None),
+            ("0x1p", Some((1.0, 4))),
+            ("0x1.8p1", Some((3.0, 7))),
+            ("infi", None),
+            ("inf x", Some((f64::INFINITY, 3))),
+            ("infinity", Some((f64::INFINITY, 8))),
+            (".", None),
+            ("e5", None),
+            ("1..2", Some((1.0, 2))),
+            ("", None),
+        ] {
+            assert_eq!(scan_float(text.as_bytes()), want, "{text:?}");
+        }
+        assert_eq!(scan_float(b"nan(1)").unwrap().1, 3);
     }
 
     #[test]

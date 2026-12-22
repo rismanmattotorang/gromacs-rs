@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! Safe wrappers over `shim/gmxo_text.cpp`: index files, default index groups and
+//! GROMOS-96 files. Every wrapper holds the process-wide oracle lock.
+//!
+//! Results come as text: a group per line, `[name] 0 1 2`; for a G96 file lines `title`,
+//! `frame`, `step`, one line per atom, and `x`, `v` and `box` with the bits of each value.
+
+use std::ffi::{CString, c_char, c_int};
+use std::path::Path;
+
+use gmx_core::GmxResult;
+
+use crate::oracle::{api, serial};
+
+mod sys {
+    use std::ffi::{c_char, c_int};
+    unsafe extern "C" {
+        pub(super) fn gmxo_index_read(path: *const c_char, out: *mut u8, cap: c_int) -> c_int;
+        pub(super) fn gmxo_index_rewrite(
+            from: *const c_char,
+            to: *const c_char,
+            duplicate: c_int,
+            num_atoms: c_int,
+        ) -> c_int;
+        pub(super) fn gmxo_find_group(
+            path: *const c_char,
+            names: *const *const c_char,
+            n: c_int,
+            found: *mut c_int,
+        ) -> c_int;
+        pub(super) fn gmxo_default_groups(
+            lib: *const c_char,
+            tpr: *const c_char,
+            out: *mut u8,
+            cap: c_int,
+        ) -> c_int;
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn gmxo_default_groups_of(
+            lib: *const c_char,
+            nr: c_int,
+            nres: c_int,
+            resind: *const c_int,
+            atom_names: *const *const c_char,
+            res_names: *const *const c_char,
+            out: *mut u8,
+            cap: c_int,
+        ) -> c_int;
+        pub(super) fn gmxo_g96_read(
+            path: *const c_char,
+            rewrite: *const c_char,
+            max_atoms: c_int,
+            out: *mut u8,
+            cap: c_int,
+        ) -> c_int;
+    }
+}
+
+fn c_string(s: &str) -> GmxResult<CString> {
+    CString::new(s).map_err(|_| api("a string with a NUL byte"))
+}
+
+fn c_path(path: &Path) -> GmxResult<CString> {
+    c_string(&path.to_string_lossy())
+}
+
+fn c_strings(v: &[&str]) -> GmxResult<Vec<CString>> {
+    v.iter().map(|s| c_string(s)).collect()
+}
+
+fn pointers(v: &[CString]) -> Vec<*const c_char> {
+    v.iter().map(|s| s.as_ptr()).collect()
+}
+
+fn int(v: usize) -> GmxResult<c_int> {
+    c_int::try_from(v).map_err(|_| api("too many entries"))
+}
+
+/// Calls `f` with a buffer, again with a larger one when the text did not fit.
+fn text(f: impl Fn(*mut u8, c_int) -> c_int) -> GmxResult<String> {
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let needed = usize::try_from(f(buffer.as_mut_ptr(), int(buffer.len())?))
+            .map_err(|_| api("reading failed in GROMACS"))?;
+        if needed <= buffer.len() {
+            buffer.truncate(needed);
+            return String::from_utf8(buffer).map_err(|_| api("text that is not UTF-8"));
+        }
+        buffer.resize(needed, 0);
+    }
+}
+
+/// `init_index`.
+///
+/// # Safety
+/// GROMACS ends the process on a malformed file: the file must have a header on its first
+/// line with content and a `]` in every line with a `[`.
+///
+/// # Errors
+/// `Api` when GROMACS threw.
+pub unsafe fn index_read(path: &Path) -> GmxResult<String> {
+    let _serial = serial();
+    let path = c_path(path)?;
+    // SAFETY: the buffer has the size passed; the caller vouches for the file.
+    text(|out, cap| unsafe { sys::gmxo_index_read(path.as_ptr(), out, cap) })
+}
+
+/// `init_index` of one file, then `write_index` to another.
+///
+/// # Safety
+/// As [`index_read`]; `to` must be writable.
+///
+/// # Errors
+/// `Api` when GROMACS threw.
+pub unsafe fn index_rewrite(from: &Path, to: &Path, copy_after: Option<i32>) -> GmxResult<()> {
+    let _serial = serial();
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: two valid strings; the caller vouches for the files.
+    let rc = unsafe {
+        sys::gmxo_index_rewrite(
+            from.as_ptr(),
+            to.as_ptr(),
+            c_int::from(copy_after.is_some()),
+            copy_after.unwrap_or(0),
+        )
+    };
+    if rc == 0 { Ok(()) } else { Err(api("write_index failed in GROMACS")) }
+}
+
+/// `find_group` for each name among the groups of a file: the index, or -1 for no group and
+/// for several.
+///
+/// # Safety
+/// As [`index_read`]; names must be shorter than 4096 bytes.
+///
+/// # Errors
+/// `Api` when GROMACS threw.
+pub unsafe fn find_group(path: &Path, names: &[&str]) -> GmxResult<Vec<i32>> {
+    let _serial = serial();
+    let (path, names) = (c_path(path)?, c_strings(names)?);
+    let mut found = vec![0; names.len()];
+    // SAFETY: as many names and results as passed; the caller vouches for the file.
+    let rc = unsafe {
+        sys::gmxo_find_group(
+            path.as_ptr(),
+            pointers(&names).as_ptr(),
+            int(names.len())?,
+            found.as_mut_ptr(),
+        )
+    };
+    if rc == 0 { Ok(found) } else { Err(api("find_group failed in GROMACS")) }
+}
+
+/// `analyse` for the atoms of a run input file. `lib` has the file `residuetypes.dat`.
+///
+/// # Safety
+/// GROMACS ends the process when one of the files is missing or malformed.
+///
+/// # Errors
+/// `Api` when GROMACS threw.
+pub unsafe fn default_groups(lib: &Path, tpr: &Path) -> GmxResult<String> {
+    let _serial = serial();
+    let (lib, tpr) = (c_path(lib)?, c_path(tpr)?);
+    // SAFETY: the buffer has the size passed; the caller vouches for the files.
+    text(|out, cap| unsafe { sys::gmxo_default_groups(lib.as_ptr(), tpr.as_ptr(), out, cap) })
+}
+
+/// `analyse` for atoms given by the residue of each, the names of the atoms and of the
+/// residues.
+///
+/// # Safety
+/// As [`default_groups`] for `lib`.
+///
+/// # Errors
+/// `Api` for a residue out of range, or when GROMACS threw.
+pub unsafe fn default_groups_of(
+    lib: &Path,
+    residue: &[i32],
+    atom_names: &[&str],
+    residue_names: &[&str],
+) -> GmxResult<String> {
+    let _serial = serial();
+    let known = |&r: &i32| usize::try_from(r).is_ok_and(|r| r < residue_names.len());
+    if residue.len() != atom_names.len() || !residue.iter().all(known) {
+        return Err(api("inconsistent atoms"));
+    }
+    let lib = c_path(lib)?;
+    let (atoms, residues) = (c_strings(atom_names)?, c_strings(residue_names)?);
+    let (atom_pointers, residue_pointers) = (pointers(&atoms), pointers(&residues));
+    let (nr, nres) = (int(atoms.len())?, int(residues.len())?);
+    // SAFETY: the arrays have the lengths passed and the residues are in range.
+    text(|out, cap| unsafe {
+        sys::gmxo_default_groups_of(
+            lib.as_ptr(),
+            nr,
+            nres,
+            residue.as_ptr(),
+            atom_pointers.as_ptr(),
+            residue_pointers.as_ptr(),
+            out,
+            cap,
+        )
+    })
+}
+
+/// Reads all frames of a G96 file with `read_g96_conf` and, with `rewrite`, writes them to
+/// another file with `write_g96_conf`.
+///
+/// # Safety
+/// GROMACS ends the process on a malformed file and reads stale memory for atom lines
+/// shorter than 24 characters and incomplete time steps: the file must have none.
+///
+/// # Errors
+/// `Api` when the file cannot be read or GROMACS threw.
+pub unsafe fn g96_read(path: &Path, rewrite: Option<&Path>) -> GmxResult<String> {
+    let _serial = serial();
+    let bytes = std::fs::read(path).map_err(|_| api("cannot read the file"))?;
+    let lines = int(bytes.iter().filter(|&&b| b == b'\n').count() + 1)?;
+    let path = c_path(path)?;
+    let rewrite = rewrite.map(c_path).transpose()?;
+    let to = rewrite.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+    // SAFETY: the buffer has the size passed; no block has more atoms than the file lines.
+    text(|out, cap| unsafe { sys::gmxo_g96_read(path.as_ptr(), to, lines, out, cap) })
+}

@@ -58,11 +58,11 @@ use std::path::Path;
 
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 
-use crate::ctext::{self, fmt_f, scan_int, scan_word, strtod, strtol};
+use crate::ctext::{self, fmt_f, scan_float, scan_int, scan_word, strtod, strtol};
 use crate::xtc::io_error;
 
-/// Longest line `fgets2` accepts with its buffer of `STRLEN` (4096) bytes.
-const MAX_LINE: usize = 4094;
+/// Buffer size of upstream's `fgets2` calls (`STRLEN`).
+const LINE_BUFFER: usize = 4096;
 
 /// The identity of one atom in a GRO file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,7 +120,7 @@ impl GroFrame {
     #[must_use]
     pub fn time(&self) -> Option<f64> {
         let at = self.title.find("t=")?;
-        strtod(&self.title.as_bytes()[at + 2..]).map(|(v, _)| v)
+        scan_float(&self.title.as_bytes()[at + 2..]).map(|(v, _)| v)
     }
 
     /// The step given as `step=` in the title.
@@ -160,7 +160,7 @@ fn field<'a>(line: &'a [u8], pos: &mut usize, width: usize) -> &'a [u8] {
 /// Reads GRO frames one after another from a text.
 #[derive(Debug, Clone)]
 pub struct GroReader<'a> {
-    lines: Vec<&'a [u8]>,
+    lines: Vec<Option<&'a [u8]>>,
     next: usize,
 }
 
@@ -168,19 +168,19 @@ impl<'a> GroReader<'a> {
     /// A reader at the start of `text`.
     #[must_use]
     pub fn new(text: &'a [u8]) -> Self {
-        Self { lines: ctext::lines(text).collect(), next: 0 }
+        Self { lines: ctext::lines(text, LINE_BUFFER).collect(), next: 0 }
     }
 
     fn line(&mut self) -> GmxResult<Option<&'a [u8]>> {
         let Some(line) = self.lines.get(self.next).copied() else {
             return Ok(None);
         };
-        if line.len() > MAX_LINE {
-            return Err(invalid(format!(
-                "An input file contains a line longer than {} characters",
-                MAX_LINE + 1
-            )));
-        }
+        let line = line.ok_or_else(|| {
+            invalid(format!(
+                "An input file contains a NUL or a line longer than {} characters",
+                LINE_BUFFER - 2
+            ))
+        })?;
         self.next += 1;
         Ok(Some(line))
     }
@@ -294,7 +294,7 @@ impl<'a> GroReader<'a> {
         if let Some(line) = box_line {
             let mut rest = line;
             while count < 9 {
-                let Some((value, n)) = strtod(rest) else { break };
+                let Some((value, n)) = scan_float(rest) else { break };
                 values[count] = value;
                 count += 1;
                 rest = &rest[n..];

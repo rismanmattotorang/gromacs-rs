@@ -1,6 +1,6 @@
 [package]
 name = "gmx-io"
-description = "gromacs-rs file formats: XDR primitives and the XTC coordinate codec (more formats follow in Phase 2)"
+description = "gromacs-rs file formats: XDR, XTC, TRR, GRO, G96, index files and run input files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

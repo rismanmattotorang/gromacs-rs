@@ -175,6 +175,11 @@ fn unusual_but_valid_files_are_read_identically() {
                 "3 4 5 0 0 1 0 2 2\n",
                 "3 4\n",
                 "not a box\n",
+                "1 2 3 4 5 6 7 8e 9\n",
+                "1 2 3 4 5 6 7 8 0x\n",
+                "1 2 0x\n",
+                "1 2 nan(1) 4 5 6 7 8 9\n",
+                "1 2 infi 4\n",
                 "1e1 2.5e0 .5 1 2\n",
             ]));
             let path = scratch(&format!("p{ndec}{velocities}.gro"));

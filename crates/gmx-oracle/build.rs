@@ -22,6 +22,7 @@ fn main() -> ExitCode {
     println!("cargo::rerun-if-changed=shim/gmxo_engine.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_listed.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_nonbonded.cpp");
+    println!("cargo::rerun-if-changed=shim/gmxo_text.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_libm.cpp");
     println!("cargo::rerun-if-changed=build.rs");
 
@@ -60,6 +61,7 @@ fn main() -> ExitCode {
         .file("shim/gmxo_engine.cpp")
         .file("shim/gmxo_listed.cpp")
         .file("shim/gmxo_nonbonded.cpp")
+        .file("shim/gmxo_text.cpp")
         .define("HAVE_CONFIG_H", None)
         .define("GMX_DOUBLE", "0")
         // The oracle is built without floating-point contraction (ADR 0004); the shim's

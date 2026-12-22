@@ -8,6 +8,8 @@
 //!   bit-exact with GROMACS in both directions;
 //! * [`xtc`]: XTC trajectory frames and files;
 //! * [`gro`]: GRO structure files and trajectories;
+//! * [`g96`]: GROMOS-96 structure files and trajectories;
+//! * [`index`]: index files, default index groups and residue types;
 //! * [`trr`]: TRR trajectory frames and files, single and double precision;
 //! * [`tpr`]: the run input file reader (topology, coordinates, simulation parameters),
 //!   file versions 58 to 140.
@@ -17,7 +19,9 @@
 #![forbid(unsafe_code)]
 
 pub mod ctext;
+pub mod g96;
 pub mod gro;
+pub mod index;
 pub mod tpr;
 pub mod trr;
 pub mod xdr;
