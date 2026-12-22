@@ -856,6 +856,24 @@ mod tests {
     const TENTHS: Resolutions = Resolutions { inv_mass: 0.1, charge: 0.1, length: 0.1 };
 
     #[test]
+    fn constraints_that_change_have_no_known_length() {
+        let mut kind = MolType::default();
+        kind.atoms.atom = vec![gmx_topology::Atom::default(); 2];
+        let mut params = FfParams::default();
+        for (d_a, d_b) in [(0.1, 0.1), (0.1, 0.2), (0.0, 0.0)] {
+            kind.ilist[InteractionFunction::Constraints].push(params.iparams.len() as i32, &[0, 1]);
+            params.functype.push(InteractionFunction::Constraints);
+            params.iparams.push(IParams::Constraint { d_a, d_b });
+        }
+        for (perturbed, expected) in [(false, vec![0.1, 0.1]), (true, vec![0.1])] {
+            let mut found = Vec::new();
+            let settings = Settings { equal_masses: false, perturbed };
+            settings.constraints(&kind, &params, |_, _, length| found.push(length)).unwrap();
+            assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
     fn atoms_far_apart_do_not_cover_each_other() {
         // Up to half the distance between the atoms their spheres do not touch.
         assert_eq!(surface_fraction(2, 0.2, 0.09).unwrap(), 1.0);

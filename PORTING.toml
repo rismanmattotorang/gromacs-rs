@@ -1030,3 +1030,38 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-cli/tests/grompp.rs"]
 note = "options and files; the preparation is in gmx-prep"
+
+[[item]]
+rust = "crates/gmx-prep/src/ions.rs"
+upstream = ["src/gromacs/gmxpreprocess/genion.cpp"]
+symbols = ["insert_ion", "sort_ions", "update_topol", "aname"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_genion.rs", "crates/gmx-prep/src/ions.rs"]
+note = "findings F-105 and F-106"
+
+[[item]]
+rust = "crates/gmx-prep/src/configuration.rs"
+upstream = ["src/gromacs/fileio/confio.cpp", "src/gromacs/topology/chainid.cpp", "src/gromacs/topology/atomsbuilder.cpp"]
+symbols = ["read_tps_conf", "readConfAndAtoms", "write_sto_conf", "tpx_make_chain_identifiers", "AtomsBuilder::mergeAtoms", "AtomsRemover"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_genion.rs", "crates/gmx-prep/src/configuration.rs"]
+note = "without mmCIF and ESPResSo files"
+
+[[item]]
+rust = "crates/gmx-cli/src/select.rs"
+upstream = ["src/gromacs/topology/index.cpp"]
+symbols = ["get_index", "rd_groups", "qgroup"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/src/select.rs", "crates/gmx-cli/tests/genion.rs"]
+
+[[item]]
+rust = "crates/gmx-cli/src/genion.rs"
+upstream = ["src/gromacs/gmxpreprocess/genion.cpp"]
+symbols = ["gmx_genion"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/genion.rs"]
+note = "options and files; the ions are in gmx-prep"

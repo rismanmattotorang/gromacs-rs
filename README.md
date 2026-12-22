@@ -261,7 +261,7 @@ crates/gmx-pme       L1 PME, plain Ewald sum, long-range corrections
 crates/gmx-constraints L1 SETTLE, SHAKE, RATTLE, LINCS, virtual sites
 crates/gmx-integrate L2 leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output
 crates/gmx-prep      L3 preparation of runs: topologies, parameters, grompp
-crates/gmx-cli       L6 the program gmx: grompp, mdrun (one thread)
+crates/gmx-cli       L6 the program gmx: grompp, genion, mdrun (one thread)
 crates/gmx-oracle    C-ABI shim over the pinned C++ GROMACS, differential tests
 crates/gmx-testkit   deterministic generators, standard boxes, bit and ulp comparisons
 xtask/               vendors · oracle · check · validate · bench

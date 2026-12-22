@@ -21,6 +21,7 @@
 mod domain;
 mod gamma;
 mod normal;
+mod shuffle;
 mod tabulated_normal;
 mod threefry;
 mod uniform_int;
@@ -29,6 +30,7 @@ mod uniform_real;
 pub use domain::RandomDomain;
 pub use gamma::{ExponentialDistribution, GammaDistribution};
 pub use normal::{NormalDistribution, NormalReal};
+pub use shuffle::shuffle;
 pub use tabulated_normal::TabulatedNormalDistribution;
 pub use threefry::{DefaultRandomEngine, ThreeFry2x64, ThreeFry2x64Fast, ThreeFry2x64General};
 pub use uniform_int::{UniformInt, UniformIntDistribution};

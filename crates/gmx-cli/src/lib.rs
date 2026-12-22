@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod genion;
 pub mod grompp;
 pub mod mdrun;
 pub mod options;
@@ -18,6 +19,7 @@ pub const USAGE: &str = "\
 usage: gmx <command> [options]
 
 commands:
+  genion   replace solvent by ions
   grompp   make a run input file
   mdrun    run a simulation of molecular dynamics
   help     show this text
@@ -31,6 +33,7 @@ commands:
 /// `InvalidInput` for an unknown command, and those of the command.
 pub fn run(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     match args.first().map(String::as_str) {
+        Some("genion") => genion::command(&args[1..], &mut std::io::stdin().lock(), messages),
         Some("grompp") => grompp::command(&args[1..], messages),
         Some("mdrun") => mdrun::command(&args[1..], messages),
         None | Some("help" | "-h" | "-help" | "--help") => options::say(messages, USAGE),

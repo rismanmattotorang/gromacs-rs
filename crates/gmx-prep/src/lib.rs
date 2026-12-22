@@ -12,6 +12,7 @@
 //!   system.
 //! * [`groups`], [`interaction_types`], [`virtual_sites`], [`correction_maps`],
 //!   [`mass_repartitioning`], [`velocities`] — the parts of the run input.
+//! * [`ions`] — replacing solvent by ions, and [`configuration`], the structure it changes.
 //! * [`estimates`] — grids for long-range interactions, and what a run costs.
 //! * [`types`] — atom types, interactions and molecule types while a topology is read.
 //! * [`warnings`] — notes, warnings and errors on input files.
@@ -19,6 +20,7 @@
 #![warn(missing_docs)]
 
 mod bonds_to_constraints;
+pub mod configuration;
 pub mod correction_maps;
 pub mod cpp;
 pub mod directives;
@@ -28,6 +30,7 @@ mod force_field;
 pub mod grompp;
 pub mod groups;
 pub mod interaction_types;
+pub mod ions;
 pub mod mass_repartitioning;
 pub mod mdp;
 mod mdp_modules;

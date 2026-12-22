@@ -641,6 +641,10 @@ fn random_topologies_give_the_same_input() {
         let mut m = parameters(&mut g, &["System".to_owned()], &topology);
         m.set("rcoulomb", "0.9");
         m.set("rvdw", "0.9");
+        if g.chance(0.4) {
+            m.set("coulombtype", "PME");
+            m.set("rvdw", "0.7");
+        }
         let files = Files {
             structure: structure.clone(),
             topology: topology.clone(),
