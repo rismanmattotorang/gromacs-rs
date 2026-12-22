@@ -3,10 +3,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use gmx_core::{Matrix3, RVec};
+use gmx_integrate::energy::data::EnergyData;
+use gmx_integrate::expanded::ExpandedEnsemble;
 use gmx_integrate::{
     Acceleration, LeapfrogStep, PressureCoupling, SimdUpdate, TemperatureCoupling, do_per_step,
     update_md,
 };
+use gmx_io::tpr::{ExpandedVals, FepVals, InputRec};
 use gmx_testkit::Gen;
 
 const ZERO: Matrix3 = [[0.0; 3]; 3];
@@ -149,4 +152,91 @@ fn bad_input_is_an_error() {
     q.step = 1;
     q.nh_vxi = &[];
     assert!(update_md(&q, &x, &mut xp, &mut v, &x).is_err());
+}
+
+/// Walks over three states with fixed weights, for each kind of move.
+fn walk_settings(elmcmove: i32) -> InputRec {
+    let n = 3;
+    InputRec {
+        efep: 4,
+        expanded: true,
+        fepvals: FepVals {
+            n_lambda: n,
+            all_lambda: std::array::from_fn(|_| vec![0.0, 0.5, 1.0]),
+            ..FepVals::default()
+        },
+        expandedvals: Some(ExpandedVals {
+            nstexpanded: 1,
+            elmcmove,
+            lmc_repeats: 1,
+            gibbsdeltalam: -1,
+            lmc_seed: 1993,
+            mc_temp: 300.0,
+            init_lambda_weights: vec![0.0, 1.5, 0.4],
+            init_lambda_counts: vec![0.0; 3],
+            init_wl_histogram_counts: vec![0.0; 3],
+            ..ExpandedVals::default()
+        }),
+        ..InputRec::default()
+    }
+}
+
+/// The states are visited as often as their weights and energies say, whatever the moves are.
+#[test]
+fn expanded_ensembles_sample_the_weighted_distribution() {
+    const MOVES: i64 = 200_000;
+    // In kJ/mol, relative to the first state.
+    let energy = [0.0, 2.0, 1.0];
+    let kt = gmx_core::units::BOLTZ * 300.0;
+    let expected = [0.0, 1.5, 0.4];
+    let expected: Vec<f64> =
+        expected.iter().zip(energy).map(|(w, e)| f64::exp(w - e / kt)).collect();
+    let sum: f64 = expected.iter().sum();
+    for elmcmove in 1..=4 {
+        let mut walk = ExpandedEnsemble::new(&walk_settings(elmcmove)).unwrap().unwrap();
+        let (mut state, mut visits) = (0, [0; 3]);
+        for step in 1..=MOVES {
+            let mut energies = EnergyData::new(1, 3);
+            for (i, e) in energy.iter().enumerate() {
+                energies.foreign.accumulate(1 + i, e - energy[state as usize], &[0.0; 7]);
+            }
+            (state, _) = walk.update(&energies, state, step).unwrap();
+            visits[state as usize] += 1;
+        }
+        for (visits, expected) in visits.iter().zip(&expected) {
+            let (found, expected) = (f64::from(*visits) / MOVES as f64, expected / sum);
+            assert!((found - expected).abs() < 0.006, "move {elmcmove}: {found}, {expected}");
+        }
+        // Each row of the transition matrix sums up to the samples of its state.
+        let h = &walk.history;
+        for (row, &samples) in h.transitions.chunks(3).zip(&h.samples) {
+            let sum: f32 = row.iter().sum();
+            assert!((sum - samples as f32).abs() < 1e-3 * samples as f32, "{sum} {samples}");
+        }
+    }
+}
+
+#[test]
+fn expanded_ensembles_refuse_what_upstream_cannot_do() {
+    let mut ir = walk_settings(4);
+    let settings = ir.expandedvals.as_mut().unwrap();
+    // Three guesses for three states are fine, five are not.
+    (settings.elamstats, settings.c_range) = (2, 1);
+    assert!(ExpandedEnsemble::new(&ir).unwrap().is_some());
+    ir.expandedvals.as_mut().unwrap().c_range = 2;
+    let error = ExpandedEnsemble::new(&ir).unwrap_err();
+    assert!(error.to_string().contains("weight-c-range"), "{error}");
+
+    let mut walk = ExpandedEnsemble::new(&walk_settings(4)).unwrap().unwrap();
+    let energies = EnergyData::new(1, 3);
+    assert!(walk.update(&energies, 3, 1).is_err());
+    assert!(walk.update(&energies, -1, 1).is_err());
+    assert_eq!(walk.log(0, 0, 10), "");
+    assert_eq!(walk.log(0, 3, 10), "");
+    assert!(walk.log(0, 5, 10).contains("MC-lambda"));
+    let mut stored = walk.stored_history();
+    walk.restore(&stored).unwrap();
+    stored.weights = Some(vec![0.0; 2]);
+    assert!(walk.restore(&stored).is_err());
+    assert!(ExpandedEnsemble::new(&InputRec::default()).unwrap().is_none());
 }

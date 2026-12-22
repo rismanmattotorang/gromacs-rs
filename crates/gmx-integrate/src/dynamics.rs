@@ -41,8 +41,9 @@
 //! all of them. What a run writes goes to a [`DynamicsOutput`]; files are left to the caller.
 //!
 //! One rank computes everything, without domain decomposition: atoms stay in the order of
-//! the topology. What [`ForceCalculator`] refuses is refused here too, as are simulated
-//! tempering, expanded ensembles, exchanging ions and interactive dynamics.
+//! the topology. What [`ForceCalculator`] refuses is refused here too, as are
+//! exchanging ions and interactive dynamics. Expanded ensembles and simulated tempering need
+//! velocity Verlet, as in `grompp`.
 //!
 //! Pairs of atoms that come into the cut-off between two searches are not missed, see
 //! [`crate::forces`].
@@ -77,8 +78,8 @@ use crate::coupling::temperature::{
     rescale_velocities, update_tcouple,
 };
 use crate::coupling::trotter::{
-    ExtendedMass, Integrator, NoseHooverState, TrotterInput, TrotterSequences, init_npt_vars,
-    trotter_update,
+    ExtendedMass, Integrator, NoseHooverState, TrotterInput, TrotterSequences, init_npt_masses,
+    init_npt_vars, trotter_update,
 };
 use crate::coupling::{CoupledState, calc_pres, npt_energy, trace};
 use crate::deform::BoxDeformation;
@@ -88,6 +89,7 @@ use crate::energy::{
     RestraintOutput, StepOutput, has_conserved_energy, integrator, log_annealing, log_header,
     log_order_tensors, output_setting, pressure_coupling, temperature_coupling,
 };
+use crate::expanded::ExpandedEnsemble;
 use crate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy, unsupported};
 use crate::kinetic::{
     FlowProfile, KineticEnergy, KineticInput, PerturbedMasses, compute_kinetic_energy,
@@ -245,11 +247,16 @@ struct MassPerturbation {
     totals: [f32; 2],
 }
 
+/// Whether a run has λ states: free-energy perturbation or simulated tempering.
+fn has_lambda(ir: &InputRec) -> bool {
+    ir.efep != 0 || ir.sim_temp
+}
+
 /// Whether a run writes `dhdl.xvg` (`init_mdoutf`).
 #[must_use]
 pub fn writes_dhdl_file(ir: &InputRec) -> bool {
     const SEPARATE: i32 = 0;
-    ir.efep != 0
+    has_lambda(ir)
         && ir.fepvals.nstdhdl > 0
         && ir.fepvals.separate_dhdl_file == SEPARATE
         && integrator::is_dynamics(ir.e_i)
@@ -572,6 +579,8 @@ pub struct Dynamics<'a> {
     /// The kinetic energies of the start are those of the checkpoint (`hasReadEkinState`).
     kinetic_energies_read: bool,
     history: EnergyHistory,
+    /// The walk over λ states.
+    expanded: Option<ExpandedEnsemble>,
     /// dH/dλ of the constraints in this step.
     dhdl_constraint: f32,
 }
@@ -647,7 +656,11 @@ fn check_supported(ir: &InputRec) -> GmxResult<()> {
         return Err(unsupported("an integrator that is not one of dynamics"));
     }
     for (used, what) in [
-        (ir.expanded || ir.sim_temp, "an expanded ensemble"),
+        // As in grompp: only velocity Verlet moves between the states.
+        (
+            (ir.expanded || ir.sim_temp) && !integrator::is_velocity_verlet(ir.e_i),
+            "an expanded ensemble without velocity Verlet",
+        ),
         (ir.e_swap_coords != 0, "swapping of ions and water"),
         (ir.imd, "interactive molecular dynamics"),
         // Upstream has it in the modular simulator only.
@@ -679,17 +692,19 @@ impl<'a> Dynamics<'a> {
         options: DynamicsOptions,
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<Self> {
-        let mut run = Self::prepare(ir, mtop, start, options)?;
+        let mut run = Self::prepare(ir, mtop, start, options, None)?;
         run.start(out)?;
         Ok(run)
     }
 
-    /// The run before anything is computed.
+    /// The run before anything is computed. `mass_state` is the λ state of the masses if it is
+    /// not that of the start.
     fn prepare(
         ir: &'a InputRec,
         mtop: &'a Mtop,
         start: &TprState,
         mut options: DynamicsOptions,
+        mass_state: Option<i32>,
     ) -> GmxResult<Self> {
         check_supported(ir)?;
         let Some(x) = start.x.clone() else { return Err(bad("a run needs positions")) };
@@ -697,10 +712,13 @@ impl<'a> Dynamics<'a> {
         let wall_tables = std::mem::take(&mut options.wall_tables);
         let forces = ForceCalculator::with_tables(ir, mtop, &x, bonded_tables, wall_tables)?;
         let mut atoms = Atoms::new(ir, mtop)?;
-        let has_perturbation = ir.efep != 0;
-        let lambda =
-            if has_perturbation { initial_lambdas(&ir.fepvals)? } else { Lambdas::default() };
-        atoms.set_mass_lambda(lambda[MASS]);
+        let has_lambda = has_lambda(ir);
+        let lambda = if has_lambda { initial_lambdas(&ir.fepvals)? } else { Lambdas::default() };
+        let mass_lambda = match mass_state {
+            Some(state) if ir.expanded => current_lambdas(0, &ir.fepvals, state)?,
+            _ => lambda,
+        };
+        atoms.set_mass_lambda(mass_lambda[MASS]);
         let n = atoms.mass.len();
         let v = start.v.clone().unwrap_or_else(|| vec![[0.0; 3]; n]);
         if x.len() != n || v.len() != n {
@@ -721,11 +739,17 @@ impl<'a> Dynamics<'a> {
         if ir.opts.nrdf.len() != num_groups || ir.opts.ref_t.len() != num_groups {
             return Err(bad("temperature groups without all parameters"));
         }
+        let expanded = ExpandedEnsemble::new(ir)?;
+        // With simulated tempering, all groups with coupling have the temperature of the state.
+        let tempering = expanded.as_ref().and_then(|e| e.temperature(ir.fepvals.init_fep_state));
         let groups = (0..num_groups)
             .map(|i| TemperatureGroup {
                 nrdf: ir.opts.nrdf[i],
                 tau_t: ir.opts.tau_t[i],
-                reference_temperature: ir.opts.ref_t[i],
+                reference_temperature: match ir.opts.ref_t[i] {
+                    t if t > 0.0 => tempering.unwrap_or(t),
+                    t => t,
+                },
                 ..TemperatureGroup::default()
             })
             .collect();
@@ -754,7 +778,7 @@ impl<'a> Dynamics<'a> {
             constraint_virial_previous: ZERO,
             force_virial_previous: ZERO,
             lambda,
-            fep_state: if has_perturbation { ir.fepvals.init_fep_state } else { 0 },
+            fep_state: if has_lambda { ir.fepvals.init_fep_state } else { 0 },
         };
         let mut constraints = Constraints::new(mtop, constraint_settings(ir, &options)?)?;
         if let Some(c) = &mut constraints {
@@ -776,11 +800,18 @@ impl<'a> Dynamics<'a> {
         )?;
         let output_options =
             EnergyOutputOptions { dhdl_file: writes_dhdl_file(ir), ..Default::default() };
+        let intervals = Intervals::new(ir)?;
+        if expanded.as_ref().is_some_and(|e| e.interval() % intervals.calc_energy.max(1) != 0) {
+            return Err(bad(
+                "With expanded ensemble, nstexpanded should be a multiple of nstcalcenergy",
+            ));
+        }
         Ok(Self {
             ir,
             mtop,
             options,
-            intervals: Intervals::new(ir)?,
+            intervals,
+            expanded,
             tcoupl,
             pressure_options,
             com,
@@ -826,7 +857,7 @@ impl<'a> Dynamics<'a> {
     /// What is done before the first step.
     fn start(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
         let ir = self.ir;
-        if ir.efep != 0 {
+        if has_lambda(ir) {
             out.log(&log_lambdas(&self.state.lambda, true))?;
         }
         if !ir.continuation && !ir.periodic_mols {
@@ -1182,6 +1213,14 @@ impl<'a> Dynamics<'a> {
         if may_stop_here && out.wants_checkpoint(step, plan.last) {
             out.checkpoint(self.checkpoint(step, t)?)?;
         }
+        // After the checkpoint, so that a run that goes on makes the same move in its first step.
+        // Upstream makes it before, and does not write checkpoints because of that (F-142).
+        let next_state = match &self.expanded {
+            Some(e) if (!first || self.resumed) && do_per_step(step, e.interval()) => {
+                self.move_state(step, out)?
+            }
+            _ => None,
+        };
         self.write_trajectory(step, t, out)?;
         if first && self.resumed && self.pressure_options.pcoupl == PressureCoupling::Mttk {
             // They come from the first half step, which is not done again. The coupling of
@@ -1253,7 +1292,12 @@ impl<'a> Dynamics<'a> {
             self.sum_kinetic_lambda()?;
         }
         self.couple_pressure(step, out)?;
+        if let Some(e) = self.expanded.as_ref().filter(|_| plan.log && next_state.is_some()) {
+            out.log(&e.log(self.state.fep_state, self.intervals.log, step))?;
+        }
         self.finish_energies(step, t, &plan, &last_box, out)?;
+        // The output of this step is still that of the state before.
+        self.state.fep_state = next_state.unwrap_or(self.state.fep_state);
 
         // Parrinello-Rahman coupling uses the pressure in the next step.
         if self.intervals.global == 1 || do_per_step(step, i64::from(ir.nstpcouple)) {
@@ -1268,7 +1312,7 @@ impl<'a> Dynamics<'a> {
     fn set_lambda(&mut self, step: i64) -> GmxResult<()> {
         const SLOW_GROWTH: i32 = 3;
         let ir = self.ir;
-        if ir.efep == 0 {
+        if !has_lambda(ir) {
             return Ok(());
         }
         let state = &mut self.state;
@@ -1279,6 +1323,67 @@ impl<'a> Dynamics<'a> {
             && let Some(c) = &mut self.constraints
         {
             c.set_inverse_masses(&self.atoms.inv_mass)?;
+        }
+        Ok(())
+    }
+
+    /// Chooses the λ state for the next steps (`ExpandedEnsembleDynamics`). With simulated
+    /// tempering the velocities already become those of the new temperature.
+    fn move_state(&mut self, step: i64, out: &mut dyn DynamicsOutput) -> GmxResult<Option<i32>> {
+        let Some(expanded) = &mut self.expanded else { return Ok(None) };
+        let state = self.state.fep_state;
+        let (next, text) = expanded.update(&self.energies, state, step)?;
+        out.log(&text)?;
+        let temperature = expanded.temperature(next).filter(|_| next != state);
+        if let Some(temperature) = temperature {
+            self.change_temperature(temperature)?;
+        }
+        Ok(Some(next))
+    }
+
+    /// `simulatedTemperingUpdateTemperature`
+    fn change_temperature(&mut self, temperature: f32) -> GmxResult<()> {
+        let scaling: Vec<f32> = self
+            .groups
+            .iter_mut()
+            .map(|g| {
+                let old = g.reference_temperature;
+                if old > 0.0 {
+                    g.reference_temperature = temperature;
+                    (temperature / old).sqrt()
+                } else {
+                    // Atoms without coupling lose their velocities, as upstream (F-143).
+                    0.0
+                }
+            })
+            .collect();
+        for (i, v) in self.state.v.iter_mut().enumerate() {
+            let group = self.atoms.temperature.get(i).map_or(0, |&g| usize::from(g));
+            let factor = scaling.get(group).ok_or_else(|| bad("no temperature group"))?;
+            v.iter_mut().for_each(|v| *v *= factor);
+        }
+        if self.trotter {
+            let ensemble_temperature = self.ensemble_temperature();
+            let integrator = self.integrator();
+            let state = &mut self.state;
+            init_npt_masses(
+                integrator,
+                &self.pressure_options,
+                &self.groups,
+                ensemble_temperature,
+                &state.barostat.box_,
+                &mut state.nose_hoover,
+                &mut self.mass,
+            );
+            let chains = &mut state.nose_hoover;
+            // Upstream means other elements, but stops before it gets here (F-145).
+            for (group, factor) in scaling.iter().enumerate() {
+                for link in 0..chains.chain_length {
+                    if let Some(vxi) = chains.vxi.get_mut(group * chains.chain_length + link) {
+                        *vxi *= f64::from(*factor);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1584,6 +1689,9 @@ impl<'a> Dynamics<'a> {
         // A run that goes on from a checkpoint has done this half step already.
         if !(first && self.resumed) {
             self.verlet_first_update(step, first, plan, out)?;
+        } else if self.expanded.is_some() {
+            // Needed for the next move. Upstream loses it in other runs (F-128).
+            self.energies.dvdl_linear[MASS] = f64::from(self.kinetic.dekindl);
         }
         self.conserved = self.coupling_energy()?;
         if self.ir.e_i != integrator::VV_AVEK {
@@ -1785,7 +1893,7 @@ impl<'a> Dynamics<'a> {
                 dipole: self.step_forces.dipole,
                 constraint_rmsd: self.constraints.as_ref().map_or(0.0, Constraints::rmsd),
             };
-            let dhdl = ir.efep != 0 && do_per_step(step, i64::from(ir.fepvals.nstdhdl));
+            let dhdl = has_lambda(ir) && do_per_step(step, i64::from(ir.fepvals.nstdhdl));
             let line = self.output.add_step(&data, ir, plan.calc_energy_step, dhdl)?;
             if let Some(line) = line {
                 out.free_energy(&line)?;
@@ -1818,7 +1926,7 @@ impl<'a> Dynamics<'a> {
                 out.energies(&frame)?;
             }
         }
-        if plan.log && ir.efep != 0 && ir.fepvals.delta_lambda != 0.0 {
+        if plan.log && ir.fepvals.delta_lambda != 0.0 {
             out.log(&log_lambdas(&self.state.lambda, false))?;
         }
         Ok(())

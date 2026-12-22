@@ -338,4 +338,16 @@ fep_slab() {
 fep_slab coulandvdwtogether-net-charge net-charge-slab
 fep fep-walls         net-charge-slab "$SLAB;wall-atomtype=opls_116 opls_136;nstdhdl=5"
 
+# Walks over the states of an expanded ensemble, with weights and moves of each kind.
+EXPANDED="free-energy=expanded;integrator=md-vv;tcoupl=v-rescale;nstexpanded=1;nstcalcenergy=1;nstdhdl=1;lmc-seed=52435;lmc-weights-equil=no;weight-equil-wl-delta=-1"
+fep fep-expanded      expanded "nsteps=20;$EXPANDED;lmc-stats=wang-landau;init-wl-delta=5"
+fep fep-expanded-wwl  expanded "nsteps=20;$EXPANDED;lmc-stats=weighted-wang-landau;lmc-move=gibbs;init-wl-delta=10;separate-dhdl-file=no"
+fep fep-expanded-bar  transformAtoB "$EXPANDED;init-lambda-state=0;fep-lambdas=0 0.02 0.04 0.06 0.08;sc-coul=yes;lmc-stats=barker-transition;lmc-move=barker;lmc-repeats=3;weight-c-range=2;lmc-forced-nstart=1"
+# The masses stay those of the first state.
+fep fep-expanded-minvar relative "$EXPANDED;lmc-forced-nstart=1;init-lambda-state=0;lmc-stats=minvar;lmc-move=metropolis;mininum-var-min=1;weight-c-range=1;fep-lambdas=0 0.01 0.02 0.03;mass-lambdas=0 0.1 0.3 1;coul-lambdas=0 0.02 0.04 0.06;vdw-lambdas=0 0 0 0;bonded-lambdas=0 0.01 0.02 0.03"
+# Simulated tempering, without and with free-energy perturbation.
+TEMPERING="integrator=md-vv;nstexpanded=1;nstcalcenergy=1;nstdhdl=1;lmc-seed=52435;lmc-weights-equil=no;weight-equil-wl-delta=-1;sim-temp-high=304;tc-grps=Protein SOL;tau-t=0.5 0.5;ref-t=300 300"
+fep fep-tempering     simtemp "$TEMPERING;tcoupl=berendsen;init-wl-delta=1"
+fep fep-tempering-both transformAtoB "$TEMPERING;$EXPANDED;tcoupl=v-rescale;pcoupl=c-rescale;tau-p=1;ref-p=1;compressibility=4.5e-5;init-lambda-state=2;simulated-tempering=yes;simulated-tempering-scaling=linear;sim-temp-low=300;fep-lambdas=0 0.01 0.02 0.03 0.04;temperature-lambdas=0 0.2 0.5 0.8 1;sc-coul=yes;lmc-stats=weighted-wang-landau;init-wl-delta=3;lmc-move=metropolized-gibbs;separate-dhdl-file=no"
+
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

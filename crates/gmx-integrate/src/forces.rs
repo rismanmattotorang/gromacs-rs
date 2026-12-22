@@ -259,6 +259,8 @@ pub struct ForceCalculator {
     graph: Option<MoleculeGraph>,
     whole_shifts: Vec<IVec>,
     perturbation: Option<Perturbation>,
+    /// The number of states of simulated tempering, all without a perturbation.
+    num_tempering_states: usize,
     /// Zeros without a perturbation.
     lambda: Lambdas,
 }
@@ -568,6 +570,11 @@ impl ForceCalculator {
             graph,
             whole_shifts: Vec::new(),
             perturbation,
+            num_tempering_states: if ir.sim_temp {
+                usize::try_from(ir.fepvals.n_lambda).unwrap_or(0)
+            } else {
+                0
+            },
             lambda: if has_perturbation {
                 initial_lambdas(&ir.fepvals)?
             } else {
@@ -641,7 +648,7 @@ impl ForceCalculator {
     /// Number of foreign λ, for [`EnergyData::new`].
     #[must_use]
     pub fn num_foreign_lambda(&self) -> usize {
-        self.perturbation.as_ref().map_or(0, Perturbation::num_foreign)
+        self.perturbation.as_ref().map_or(self.num_tempering_states, Perturbation::num_foreign)
     }
 
     /// Sets λ for the next steps; at the start they are those of the run input. Without

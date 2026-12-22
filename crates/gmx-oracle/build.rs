@@ -28,6 +28,7 @@ fn main() -> ExitCode {
     println!("cargo::rerun-if-changed=shim/gmxo_edr.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_cpt.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_energy.cpp");
+    println!("cargo::rerun-if-changed=shim/gmxo_expanded.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_pdb.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_prep.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_search.cpp");
@@ -87,6 +88,7 @@ fn main() -> ExitCode {
         .file("shim/gmxo_edr.cpp")
         .file("shim/gmxo_cpt.cpp")
         .file("shim/gmxo_energy.cpp")
+        .file("shim/gmxo_expanded.cpp")
         .file("shim/gmxo_pdb.cpp")
         .file("shim/gmxo_prep.cpp")
         .file("shim/gmxo_search.cpp")

@@ -50,6 +50,7 @@ use gmx_topology::Mtop;
 use super::{Dynamics, DynamicsOptions, DynamicsOutput};
 use crate::coupling::pressure::BarostatState;
 use crate::coupling::trotter::NoseHooverState;
+use crate::expanded::ExpandedEnsemble;
 use crate::forces::unsupported;
 use crate::leapfrog::{PressureCoupling, TemperatureCoupling};
 use crate::list_tuning::tune_pair_list;
@@ -63,6 +64,9 @@ fn mismatch(m: impl Into<String>) -> GmxError {
 #[derive(Debug, Clone)]
 pub struct Continuation<'a> {
     ir: InputRec,
+    /// The λ state in the run input. The masses are those of this state in an expanded ensemble,
+    /// also after moves to others, as upstream (F-141).
+    first_state: i32,
     checkpoint: &'a Checkpoint,
     append: bool,
 }
@@ -83,6 +87,7 @@ impl<'a> Continuation<'a> {
         if header.modular_simulator {
             return Err(unsupported("checkpoints of the modular simulator"));
         }
+        let first_state = ir.fepvals.init_fep_state;
         let mut ir = ir.clone();
         ir.continuation = true;
         if ir.nsteps >= 0 {
@@ -100,12 +105,12 @@ impl<'a> Continuation<'a> {
             ir.nsteps = left;
         }
         ir.init_step = header.step;
-        if ir.efep != 0 {
+        if ir.efep != 0 || ir.sim_temp {
             ir.fepvals.init_fep_state =
                 checkpoint.state.fep_state.unwrap_or(ir.fepvals.init_fep_state);
         }
         ir.simulation_part = header.simulation_part.saturating_add(1);
-        Ok(Self { ir, checkpoint, append })
+        Ok(Self { ir, first_state, checkpoint, append })
     }
 
     /// The parameters of the rest of the run.
@@ -188,7 +193,8 @@ impl<'a> Dynamics<'a> {
         options: DynamicsOptions,
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<Self> {
-        let mut run = Self::prepare(&continuation.ir, mtop, start, options)?;
+        let mut run =
+            Self::prepare(&continuation.ir, mtop, start, options, Some(continuation.first_state))?;
         run.resumed = true;
         run.restore(continuation)?;
         run.start(out)?;
@@ -258,6 +264,12 @@ impl<'a> Dynamics<'a> {
             orientations.map(|(init_factor, tensors)| OrientationHistory { init_factor, tensors }),
         )?;
 
+        match (&mut self.expanded, &continuation.checkpoint.free_energy_history) {
+            (Some(expanded), Some(history)) => expanded.restore(history)?,
+            (None, None) => {}
+            _ => return Err(mismatch("only one of run and checkpoint is of an expanded ensemble")),
+        }
+
         if let Some(ekin) = ekin.as_ref().filter(|e| e.has_kinetic_energies) {
             fits(&self.groups, &ekin.half_step, "temperature groups")?;
             fits(&self.groups, &ekin.full_step, "temperature groups")?;
@@ -299,7 +311,7 @@ impl<'a> Dynamics<'a> {
         let distances = self.forces.distance_restraints().and_then(DistanceRestraints::history);
         let orientations =
             self.forces.orientation_restraints().and_then(OrientationRestraints::history);
-        let perturbed = self.ir.efep != 0;
+        let perturbed = self.ir.efep != 0 || self.ir.expanded;
         State {
             box_: Some(*box_),
             box_rel: matrix(options.preserves_shape(), box_rel),
@@ -350,6 +362,7 @@ impl<'a> Dynamics<'a> {
                 time,
                 num_ranks: 1,
                 dd_cells: [0; 3],
+                num_lambda: if self.expanded.is_some() { ir.fepvals.n_lambda } else { 0 },
                 ..Header::default()
             },
             state: self.stored_state(),
@@ -366,6 +379,7 @@ impl<'a> Dynamics<'a> {
                 ..EkinState::default()
             }),
             energy_history: Some(self.history.clone()),
+            free_energy_history: self.expanded.as_ref().map(ExpandedEnsemble::stored_history),
             ..Checkpoint::default()
         })
     }

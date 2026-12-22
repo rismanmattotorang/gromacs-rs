@@ -174,12 +174,13 @@ fn compare_run(
     };
     // The perturbed systems have 60 molecules, so that the largest energy is small. Rounding of
     // the positions, 2e-7 nm, is a force of m * 0.2 nm/ps² in a constraint of 0.1 nm, which is
-    // 0.01 kJ/mol in the virial for a mass of 1 u. All atoms of state B have 10 u.
+    // 0.01 kJ/mol in the virial for a mass of 1 u. All atoms of state B have 10 u. With velocity
+    // Verlet and the light atoms of `fep-expanded-minvar` it reaches 0.24 kJ/mol after 20 steps.
     let virial_factor = |term: &str| {
         let virial = ["Vir", "Pres", "#Surf"].iter().any(|start| term.starts_with(start));
         match name {
             _ if !virial => 1.0,
-            "fep-a-to-b" | "fep-sd" | "fep-vv" => 15.0,
+            "fep-a-to-b" | "fep-sd" | "fep-vv" | "fep-expanded-minvar" => 15.0,
             _ if name.contains("fep-lengths") => 15.0,
             _ if name.contains("fep") => 5.0,
             _ => 1.0,
@@ -291,6 +292,10 @@ runs! {
     fep_cmap: "fep-cmap",
     fep_coul: "fep-coul",
     fep_counter_charge: "fep-counter-charge",
+    fep_expanded: "fep-expanded",
+    fep_expanded_bar: "fep-expanded-bar",
+    fep_expanded_minvar: "fep-expanded-minvar",
+    fep_expanded_wwl: "fep-expanded-wwl",
     fep_frozen: "fep-frozen",
     fep_gapsys: "fep-gapsys",
     fep_intramol: "fep-intramol",
@@ -307,6 +312,8 @@ runs! {
     fep_sd: "fep-sd",
     fep_slab: "fep-slab",
     fep_slow_lincs: "fep-slow-lincs",
+    fep_tempering: "fep-tempering",
+    fep_tempering_both: "fep-tempering-both",
     fep_together: "fep-together",
     fep_vdw: "fep-vdw",
     fep_vdw_alone: "fep-vdw-alone",
@@ -519,6 +526,34 @@ fn md_nmr_linked() {
     let out = compare("md-nmr-linked", 5e-5, 1e-6, 1.5e-4);
     assert_eq!(out.frames.len(), 21);
     assert_eq!(out.frames.iter().filter(|f| f.energies.is_empty()).count(), 16);
+}
+
+/// A walk over the states of an expanded ensemble goes on from a checkpoint as if it had not
+/// stopped. `mdrun` cannot do that with this simulator (F-142).
+/// The masses depend on λ in two of them.
+#[test]
+fn expanded_ensembles_go_on() {
+    for name in ["fep-expanded", "fep-expanded-bar", "fep-tempering", "fep-tempering-both"] {
+        let (ir, mtop, state) = load(name);
+        let mut whole = Record { at: vec![10], ..Record::default() };
+        let mut run = Dynamics::new(&ir, &mtop, &state, options(), &mut whole).unwrap();
+        run.run(&mut whole).unwrap();
+        let end = run.state().clone();
+        let stored = whole.checkpoints[0].to_bytes().unwrap();
+        let stored = Checkpoint::from_bytes(&stored).unwrap();
+        assert!(stored.free_energy_history.is_some());
+        let goes_on = Continuation::new(&ir, &stored, true).unwrap();
+        let mut out = Record::default();
+        let mut run = Dynamics::resume(&goes_on, &mtop, &state, options(), &mut out).unwrap();
+        run.run(&mut out).unwrap();
+        let table = |log: &str| {
+            let table = &log[log.rfind("MC-lambda").unwrap()..];
+            table[..table.find("\n\n").unwrap()].to_owned()
+        };
+        assert_eq!(table(&out.log), table(&whole.log), "{name}");
+        assert!(out.frames.iter().eq(whole.frames.iter().filter(|f| f.step >= 10)), "{name}");
+        assert!(run.state() == &end, "{name}");
+    }
 }
 
 /// λ grows with the steps, with the masses, and is in the log as `mdrun` writes it.
