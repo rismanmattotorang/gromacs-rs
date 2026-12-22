@@ -29,6 +29,7 @@
 // in the README & COPYING files - if they are missing, get the
 // official version at https://www.gromacs.org.
 // Ported from: src/gromacs/nbnxm/pairlist.cpp @ ee69e670
+// Ported from: src/gromacs/nbnxm/exclusionchecker.cpp @ ee69e670
 
 //! Pair search: the list of atom pairs inside a radius, with periodic shifts and
 //! exclusions.
@@ -48,6 +49,7 @@ use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_topology::ListOfLists;
 
 use crate::kernel_ref::{IEntry, INTERACTION_MASK_ALL, JEntry, PairList};
+use crate::perturbed::{PerturbedI, PerturbedJ, PerturbedList};
 
 /// Atoms further outside the box than this fraction of it are refused. It allows for the
 /// rounding in `put_atoms_in_box`, not more: an atom further out could be close to an
@@ -182,8 +184,7 @@ fn check_in_box(x: &[RVec], pbc_type: PbcType, b: &Matrix3) -> GmxResult<()> {
 /// computed as the kernel computes them. An i-entry in the central shift begins with the
 /// pair of the atom with itself, which the self-energy needs.
 ///
-/// Atoms with perturbed parameters get no separate list as in GROMACS: the caller has to
-/// deal with them.
+/// Pairs with a perturbed atom are in the list too; [`take_perturbed_pairs`] moves them out.
 ///
 /// # Errors
 /// * `InvalidInput` when the arrays do not fit together, a position is not finite or
@@ -295,4 +296,96 @@ pub fn atom_pair_list(
         }
     }
     Ok(list)
+}
+
+/// Moves the pairs with a perturbed atom out of a list of atom pairs into one for
+/// [`crate::perturbed::PerturbedKernel`] (`make_fep_list`).
+///
+/// `energy_group` is read when there is more than one of the `num_groups` groups. The
+/// energies of groups `i` and `j` have the place `min * num_groups + max`.
+///
+/// # Errors
+/// `InvalidInput` for a list of clusters of several atoms, and when the arrays are too short
+/// for the atoms in the list or a group is out of range.
+pub fn take_perturbed_pairs(
+    list: &mut PairList,
+    is_perturbed: &[bool],
+    energy_group: &[u16],
+    num_groups: usize,
+) -> GmxResult<PerturbedList> {
+    let bad = |what: &str| Err(GmxError::InvalidInput(format!("perturbed pairs: {what}")));
+    let atoms = list.i.iter().map(|e| e.cluster).chain(list.j.iter().map(|j| j.cluster));
+    if list.cluster_size != 1 {
+        return bad("the list is not one of atoms");
+    }
+    if atoms.max().is_some_and(|last| last as usize >= is_perturbed.len()) {
+        return bad("an atom of the list is not among the atoms");
+    }
+    if num_groups > 1
+        && (energy_group.len() != is_perturbed.len()
+            || energy_group.iter().any(|&g| usize::from(g) >= num_groups))
+    {
+        return bad("missing energy group, or one out of range");
+    }
+    let group = |atom: u32| {
+        if num_groups > 1 { u32::from(energy_group[atom as usize]) } else { 0 }
+    };
+    let mut perturbed = PerturbedList::default();
+    let (mut kept_i, mut kept_j) = (Vec::new(), Vec::new());
+    for e in &list.i {
+        let start = kept_j.len() as u32;
+        let i_perturbed = is_perturbed[e.cluster as usize];
+        let gi = group(e.cluster);
+        let mut open = false;
+        for j in &list.j[e.j_start as usize..e.j_end as usize] {
+            if !(i_perturbed || is_perturbed[j.cluster as usize]) {
+                kept_j.push(*j);
+                continue;
+            }
+            let gj = group(j.cluster);
+            let energy_pair = gi.min(gj) * num_groups as u32 + gi.max(gj);
+            let at = perturbed.j.len() as u32;
+            perturbed.j.push(PerturbedJ { atom: j.cluster, interacts: j.interacts & 1 != 0 });
+            match perturbed.i.last_mut() {
+                Some(last) if open && last.energy_pair == energy_pair => last.j_end = at + 1,
+                _ => perturbed.i.push(PerturbedI {
+                    atom: e.cluster,
+                    shift: e.shift,
+                    energy_pair,
+                    j_start: at,
+                    j_end: at + 1,
+                }),
+            }
+            open = true;
+        }
+        if kept_j.len() > start as usize {
+            kept_i.push(IEntry { j_start: start, j_end: kept_j.len() as u32, ..*e });
+        }
+    }
+    (list.i, list.j) = (kept_i, kept_j);
+    Ok(perturbed)
+}
+
+/// Number of excluded pairs with a perturbed atom, an atom with itself included
+/// (`computeNumGlobalPerturbedExclusions`).
+///
+/// With Ewald electrostatics the grid acts on all of them, however far apart they are, and
+/// only pairs in the list are corrected. A run must stop when
+/// [`PerturbedList::num_excluded`] is less.
+#[must_use]
+pub fn num_perturbed_exclusions(is_perturbed: &[bool], exclusions: &ListOfLists) -> usize {
+    let mut later = Vec::new();
+    let mut count = 0;
+    for (i, &perturbed) in is_perturbed.iter().enumerate() {
+        later.clear();
+        later.extend(exclusions.list(i).iter().filter_map(|&j| {
+            usize::try_from(j)
+                .ok()
+                .filter(|&j| j > i && is_perturbed.get(j).is_some_and(|&other| perturbed || other))
+        }));
+        later.sort_unstable();
+        later.dedup();
+        count += later.len() + usize::from(perturbed);
+    }
+    count
 }

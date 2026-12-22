@@ -499,16 +499,34 @@ symbols = ["nbnxn_kernel_*_ref", "getCoulombKernelType", "getVdwKernelType", "se
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-nbnxm/tests/pair_search_and_kernel.rs", "crates/gmx-oracle/tests/differential_kernel.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "Clusters of 1 and 4. Perturbed atoms, clusters of 8 and threads are not ported. The second j-loop of upstream never runs (F-40). Not benchmarked"
+note = "Clusters of 1 and 4. Clusters of 8 and threads are not ported; perturbed atoms are in perturbed.rs. The second j-loop of upstream never runs (F-40). Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/perturbed.rs"
+upstream = ["src/gromacs/nbnxm/freeenergykernel.cpp", "src/gromacs/nbnxm/softcore_functions.h", "src/gromacs/nbnxm/atompairlist.h", "src/gromacs/nbnxm/freeenergydispatch.cpp", "src/gromacs/simd/include/gromacs/simd/scalar/scalar_math.h"]
+symbols = ["nb_free_energy_kernel (ScalarDataTypes)", "gmx_nb_free_energy_kernel", "dispatchKernel", "haveSoftCore", "AtomPairlist", "ewaldQuadraticPotential", "reactionFieldQuadraticPotential", "lennardJonesQuadraticPotential", "pmeForceCorrection(float)", "pmePotentialCorrection(float)"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-nbnxm/tests/perturbed.rs", "crates/gmx-oracle/tests/differential_perturbed.rs"]
+note = "The scalar kernel. One thread. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-core/src/softcore.rs"
+upstream = ["src/gromacs/mdtypes/interaction_const.h"]
+symbols = ["interaction_const_t::SoftCoreParameters", "SoftcoreType"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_perturbed.rs", "crates/gmx-oracle/tests/differential_pairs.rs"]
+note = "Shared by the listed and the non-bonded kernels"
 
 [[item]]
 rust = "crates/gmx-nbnxm/src/pairlist.rs"
-upstream = ["src/gromacs/nbnxm/pairlist.cpp"]
-symbols = ["PairlistSet::constructPairlists"]
+upstream = ["src/gromacs/nbnxm/pairlist.cpp", "src/gromacs/nbnxm/exclusionchecker.cpp"]
+symbols = ["PairlistSet::constructPairlists", "make_fep_list", "computeNumGlobalPerturbedExclusions"]
 tolerance = "T0"
 status = "verified"
-tests = ["crates/gmx-nbnxm/tests/pair_search_and_kernel.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "The contract, not the code: every pair inside the radius once, with shift and exclusions, compared with a brute-force search. Verlet buffer, cluster layout and lists for perturbed atoms are not ported. Not benchmarked"
+tests = ["crates/gmx-nbnxm/tests/pair_search_and_kernel.rs", "crates/gmx-nbnxm/tests/perturbed.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
+note = "The contract, not the code: every pair inside the radius once, with shift and exclusions, compared with a brute-force search. The list of perturbed pairs is taken out of it. Verlet buffer and cluster layout are not ported. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-io/src/index.rs"

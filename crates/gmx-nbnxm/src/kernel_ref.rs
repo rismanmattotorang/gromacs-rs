@@ -159,6 +159,12 @@ impl LjParameters {
         self.num_types
     }
 
+    /// `6 C6`, `12 C12` for every pair of types.
+    #[must_use]
+    pub fn matrix(&self) -> &[f32] {
+        &self.nbfp
+    }
+
     /// The two parameters per type for the grid part of Lennard-Jones PME.
     #[must_use]
     pub fn combination_parameters(&self) -> &[f32] {

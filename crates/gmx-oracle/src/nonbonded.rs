@@ -47,6 +47,29 @@ mod sys {
             out4: *mut f32,
         ) -> c_int;
         #[allow(clippy::too_many_arguments)]
+        pub(super) fn gmxo_nb_free_energy_kernel(
+            types4: *const c_int,
+            in9: *const f32,
+            sc9: *const f32,
+            sizes6: *const c_int,
+            work3: *const c_int,
+            lambda2: *const f32,
+            nbfp: *const f32,
+            nbfp_grid: *const f32,
+            x: *const f32,
+            q_a: *const f32,
+            q_b: *const f32,
+            type_a: *const c_int,
+            type_b: *const c_int,
+            i_list: *const c_int,
+            j_list: *const c_int,
+            shift_vec: *const f32,
+            f: *mut f32,
+            fshift: *mut f32,
+            energies: *mut f32,
+            dvdl2: *mut f32,
+        ) -> c_int;
+        #[allow(clippy::too_many_arguments)]
         pub(super) fn gmxo_nbnxm_kernel_ref(
             types4: *const c_int,
             in9: *const f32,
@@ -360,6 +383,142 @@ pub fn kernel_ref(k: &KernelIn<'_>) -> GmxResult<KernelOut> {
         return Err(api("the reference kernel failed in GROMACS"));
     }
     out.vdw = energies.split_off(pairs);
+    out.coulomb = energies;
+    Ok(out)
+}
+
+/// Input of [`perturbed_kernel`].
+#[derive(Debug, Clone, Copy)]
+pub struct PerturbedIn<'a> {
+    /// As for [`interaction_constants`].
+    pub types: [i32; 4],
+    /// As for [`interaction_constants`].
+    pub reals: [f32; 9],
+    /// The members of `SoftCoreParameters` in their order.
+    pub soft_core: [f32; 9],
+    /// Number of atom types.
+    pub num_types: usize,
+    /// `6 C6`, `12 C12` for every pair of types.
+    pub nbfp: &'a [f32],
+    /// The same for the Lennard-Jones PME grid.
+    pub nbfp_grid: &'a [f32],
+    /// Positions.
+    pub x: &'a [[f32; 3]],
+    /// Charges in states A and B.
+    pub charge: [&'a [f32]; 2],
+    /// Atom types in states A and B.
+    pub atom_type: [&'a [i32]; 2],
+    /// Atom, shift, place of the energies and number of j-atoms.
+    pub i: &'a [[i32; 4]],
+    /// The j-atoms of all i-atoms one after the other, and whether the pair interacts.
+    pub j: &'a [[i32; 2]],
+    /// Shift vectors.
+    pub shift_vectors: &'a [[f32; 3]; 45],
+    /// Number of places for energies.
+    pub num_energies: usize,
+    /// λ for Coulomb and for Van der Waals.
+    pub lambda: [f32; 2],
+    /// Forces, shift forces, energies; `None` computes as for another λ, without forces.
+    pub work: Option<[bool; 3]>,
+    /// The SIMD kernel instead of the scalar one.
+    pub simd: bool,
+}
+
+/// Output of [`perturbed_kernel`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerturbedOut {
+    /// Forces.
+    pub f: Vec<[f32; 3]>,
+    /// Shift forces.
+    pub fshift: Vec<[f32; 3]>,
+    /// Coulomb energies.
+    pub coulomb: Vec<f32>,
+    /// Lennard-Jones energies.
+    pub vdw: Vec<f32>,
+    /// dV/dλ, Coulomb and Van der Waals.
+    pub dvdl: [f32; 2],
+    /// GROMACS refused an excluded pair beyond the cut-off, after computing all of this.
+    pub refused: bool,
+}
+
+/// `gmx_nb_free_energy_kernel`.
+///
+/// # Errors
+/// `Api` for sizes or indices that do not fit together, and when GROMACS threw.
+pub fn perturbed_kernel(k: &PerturbedIn<'_>) -> GmxResult<PerturbedOut> {
+    let _serial = serial();
+    check_parameters(k.types, k.reals)?;
+    let n = k.x.len();
+    let below = |v: i32, max: usize| usize::try_from(v).is_ok_and(|v| v < max);
+    let matrix = 2 * k.num_types * k.num_types;
+    let count =
+        k.i.iter().try_fold(0_i32, |sum, e| if e[3] < 0 { None } else { sum.checked_add(e[3]) });
+    let ok = n > 0
+        && !k.i.is_empty()
+        && k.nbfp.len() == matrix
+        && k.nbfp_grid.len() == matrix
+        && k.charge.iter().all(|q| q.len() == n)
+        && k.atom_type.iter().all(|t| t.len() == n && t.iter().all(|&t| below(t, k.num_types)))
+        && k.i.iter().all(|e| below(e[0], n) && below(e[1], 45) && below(e[2], k.num_energies))
+        && k.j.iter().all(|j| below(j[0], n))
+        && count.and_then(|c| usize::try_from(c).ok()) == Some(k.j.len())
+        && matches!(k.soft_core[5], 0.0 | 1.0)
+        // An assertion in GROMACS stops the process otherwise.
+        && k.types[1] != 3
+        && k.types[3] != 4
+        && (k.types[2] != 5 || matches!(k.types[3], 1 | 2));
+    if !ok {
+        return Err(api("inconsistent kernel input"));
+    }
+    let sizes = [
+        int(n)?,
+        int(k.num_types)?,
+        int(k.i.len())?,
+        int(k.num_energies)?,
+        c_int::from(k.simd),
+        c_int::from(k.work.is_none()),
+    ];
+    let work = k.work.unwrap_or_default().map(c_int::from);
+    let mut out = PerturbedOut {
+        f: vec![[0.0; 3]; n],
+        fshift: vec![[0.0; 3]; 45],
+        coulomb: Vec::new(),
+        vdw: Vec::new(),
+        dvdl: [0.0; 2],
+        refused: false,
+    };
+    let mut energies = vec![0.0f32; 2 * k.num_energies];
+    // SAFETY: all lengths and indices were checked above against what the shim and the
+    // kernel read and write; the output buffers have the sizes the shim documents.
+    let rc = unsafe {
+        sys::gmxo_nb_free_energy_kernel(
+            k.types.as_ptr(),
+            k.reals.as_ptr(),
+            k.soft_core.as_ptr(),
+            sizes.as_ptr(),
+            work.as_ptr(),
+            k.lambda.as_ptr(),
+            k.nbfp.as_ptr(),
+            k.nbfp_grid.as_ptr(),
+            k.x.as_ptr().cast(),
+            k.charge[0].as_ptr(),
+            k.charge[1].as_ptr(),
+            k.atom_type[0].as_ptr(),
+            k.atom_type[1].as_ptr(),
+            k.i.as_ptr().cast(),
+            k.j.as_ptr().cast(),
+            k.shift_vectors.as_ptr().cast(),
+            out.f.as_mut_ptr().cast(),
+            out.fshift.as_mut_ptr().cast(),
+            energies.as_mut_ptr(),
+            out.dvdl.as_mut_ptr(),
+        )
+    };
+    if !(0..=1).contains(&rc) {
+        return Err(api("the perturbed kernel failed in GROMACS"));
+    }
+    out.refused = rc == 1;
+    out.vdw = energies.split_off(k.num_energies);
     out.coulomb = energies;
     Ok(out)
 }

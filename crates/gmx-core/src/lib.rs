@@ -22,6 +22,7 @@ pub mod neighborhood;
 pub mod pbc;
 pub mod precision;
 pub mod random;
+pub mod softcore;
 pub mod special;
 pub mod sum;
 pub mod units;

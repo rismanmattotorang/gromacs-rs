@@ -257,7 +257,7 @@ crates/gmx-topology  L0 topology data model, local topology
 crates/gmx-io        L0 file formats: XDR, XTC, TRR, EDR, checkpoints, GRO, G96, PDB, index files, run input files
 crates/gmx-simd      L0 vector code chosen at run time, scalar reference (skeleton)
 crates/gmx-bonded    L1 bonded forces, listed pairs, position restraints (scalar)
-crates/gmx-nbnxm     L1 non-bonded parameters, tables, pair search, reference kernel
+crates/gmx-nbnxm     L1 non-bonded parameters, tables, pair search, reference kernel, kernel for perturbed atoms
 crates/gmx-pme       L1 PME, plain Ewald sum, long-range corrections
 crates/gmx-constraints L1 SETTLE, SHAKE, RATTLE, LINCS, virtual sites
 crates/gmx-integrate L2 leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output

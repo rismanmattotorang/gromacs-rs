@@ -46,6 +46,7 @@
 use crate::kernels::{Flavor, bad_params, d, invsqrt, u};
 use gmx_core::math::{dot, sub};
 use gmx_core::pbc::{CENTRAL_SHIFT_INDEX, NUM_SHIFT_VECTORS, Pbc};
+pub use gmx_core::softcore::{SoftCoreParameters, SoftcoreType};
 use gmx_core::{GmxError, GmxResult, RVec};
 use gmx_topology::{IParams, InteractionFunction};
 
@@ -161,38 +162,6 @@ impl PairTable {
         }
         Ok(Self { interaction_range: range, scale, data })
     }
-}
-
-/// Form of the soft-core interaction (`SoftcoreType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SoftcoreType {
-    /// Beutler et al. 1994.
-    Beutler,
-    /// Gapsys et al. 2012.
-    Gapsys,
-}
-
-/// Soft-core parameters (`interaction_const_t::SoftCoreParameters`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SoftCoreParameters {
-    /// Soft-core strength for Van der Waals.
-    pub alpha_vdw: f32,
-    /// Soft-core strength for Coulomb.
-    pub alpha_coulomb: f32,
-    /// Power of λ in the soft-core term (1 or 2).
-    pub lambda_power: i32,
-    /// σ⁶ of pairs with C6 or C12 zero.
-    pub sigma6_with_invalid_sigma: f32,
-    /// Lower bound of σ⁶.
-    pub sigma6_minimum: f32,
-    /// Which soft-core function.
-    pub softcore_type: SoftcoreType,
-    /// Gapsys: scaling of the linearisation point, Van der Waals.
-    pub gapsys_scale_linpoint_vdw: f32,
-    /// Gapsys: scaling of the linearisation point, Coulomb.
-    pub gapsys_scale_linpoint_coul: f32,
-    /// Gapsys: σ⁶ of pairs with C6 or C12 zero.
-    pub gapsys_sigma6_vdw: f32,
 }
 
 /// What a free-energy run adds: `fr.efep != No`.

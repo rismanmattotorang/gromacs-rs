@@ -6,6 +6,7 @@
 //! * [`dispersion`] — energy and pressure of the Lennard-Jones interactions left out.
 //! * [`tables`] — the Ewald correction tables of the kernels.
 //! * [`kernel_ref`] — the plain reference kernel, for 1x1 and 4x4 cluster pair lists.
+//! * [`perturbed`] — the kernel for pairs with a perturbed atom, with soft cores.
 //! * [`pairlist`] — the pair search: all atom pairs inside a radius, with exclusions.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -14,6 +15,7 @@ pub mod constants;
 pub mod dispersion;
 pub mod kernel_ref;
 pub mod pairlist;
+pub mod perturbed;
 pub mod tables;
 
 pub use constants::{InteractionConstants, NonbondedSettings};
