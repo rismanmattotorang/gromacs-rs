@@ -31,10 +31,26 @@ const CMAKE_OPTIONS: [&str; 18] = [
     "-DCMAKE_C_FLAGS=-ffp-contract=off",
 ];
 
-/// Other builds, which only the calibration of tolerances uses (SPECS §13.2): their name,
-/// and the options that differ.
-const VARIANTS: [(&str, &[&str]); 2] =
-    [("none", &["-DGMX_SIMD=None"]), ("double", &["-DGMX_DOUBLE=ON"])];
+/// Other builds: their name, and the options that differ. `none` and `double` serve the
+/// calibration of tolerances (SPECS §13.2). `production` is what benchmarks compare with
+/// (SPECS §13.4): the flags, threads and FFT library that GROMACS chooses by itself, which
+/// needs FFTW in single precision on the machine.
+const VARIANTS: [(&str, &[&str]); 3] = [
+    ("none", &["-DGMX_SIMD=None"]),
+    ("double", &["-DGMX_DOUBLE=ON"]),
+    (
+        "production",
+        &[
+            "-DGMX_OPENMP=ON",
+            "-DGMX_FFT_LIBRARY=fftw3",
+            "-DGMX_HWLOC=AUTO",
+            // The table of times names the parts of the forces.
+            "-DGMX_CYCLE_SUBCOUNTERS=ON",
+            "-DCMAKE_CXX_FLAGS=",
+            "-DCMAKE_C_FLAGS=",
+        ],
+    ),
+];
 
 fn source_commit(ctx: &Ctx) -> Option<String> {
     capture(&ctx.oracle_src(), "git", &["rev-parse", "HEAD"]).ok().map(|s| s.trim().to_owned())
@@ -49,7 +65,8 @@ pub(crate) fn build(ctx: &Ctx) -> Res {
 /// The same with the options of a variant, next to the oracle.
 pub(crate) fn build_variant(ctx: &Ctx, name: &str) -> Res {
     let Some((name, options)) = VARIANTS.iter().find(|v| v.0 == name) else {
-        return Err(format!("no variant {name} of the oracle; there are none and double"));
+        let names: Vec<&str> = VARIANTS.iter().map(|v| v.0).collect();
+        return Err(format!("no variant {name} of the oracle; there are {}", names.join(", ")));
     };
     build_in(ctx, &ctx.oracle_build().with_file_name(format!("build-{name}")), options)
 }

@@ -851,7 +851,7 @@ symbols = ["handleRestart", "chooseStartingBehavior", "checkOutputFile", "init_m
 tolerance = "T3"
 status = "verified"
 tests = ["crates/gmx-cli/src/mdrun.rs", "crates/gmx-cli/tests/mdrun.rs"]
-note = "one thread, legacy simulator. Files against those of gmx mdrun; restarts byte for byte. Not ported: timings and parameters in the log, .tng/.h5md, final structures other than .gro, several threads, ranks or simulations, GPUs, and what gmx-integrate::dynamics refuses. Not benchmarked"
+note = "one thread, legacy simulator. Files against those of gmx mdrun; restarts byte for byte. Not ported: parameters in the log, .tng/.h5md, final structures other than .gro, several threads, ranks or simulations, GPUs, and what gmx-integrate::dynamics refuses. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-integrate/src/forces.rs"
@@ -1453,3 +1453,12 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-cli/tests/pdb2gmx_reference.rs", "crates/gmx-cli/tests/against_original.rs"]
 note = "options and files; without -newrtp"
+
+[[item]]
+rust = "crates/gmx-core/src/timing.rs"
+upstream = ["src/gromacs/timing/wallcycle.cpp", "src/gromacs/timing/include/gromacs/timing/wallcycle.h", "src/gromacs/gmxlib/nrnb.cpp"]
+symbols = ["wallcycle_start", "wallcycle_stop", "wallcycle_sum", "wallcycle_print", "print_perf"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-core/src/timing.rs"]
+note = "format of the table for one rank and one thread; time from the system clock, not cycles; without counts of floating-point operations"

@@ -10,7 +10,8 @@
 //! (SPECS §13.2). Each ported file keeps the upstream licence header and is recorded in
 //! `PORTING.toml`.
 //!
-//! This crate has no dependencies, no `unsafe` code, no I/O and no global state.
+//! This crate has no dependencies, no `unsafe` code, no I/O and no global state. The clock of
+//! the system is read in [`timing`] only.
 #![forbid(unsafe_code)]
 
 pub mod eigen;
@@ -25,6 +26,7 @@ pub mod random;
 pub mod softcore;
 pub mod special;
 pub mod sum;
+pub mod timing;
 pub mod units;
 
 pub use error::{GmxError, GmxResult};

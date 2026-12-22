@@ -51,6 +51,8 @@
 //! `mdrun` uses another implementation of `md-vv` where it can (the modular simulator).
 //! This is the one that it uses with `GMX_DISABLE_MODULAR_SIMULATOR`.
 
+use std::sync::Arc;
+
 use gmx_bonded::BondedTables;
 use gmx_bonded::distance_restraints::DistanceRestraints;
 use gmx_bonded::orientation_restraints::OrientationRestraints;
@@ -60,6 +62,7 @@ use gmx_constraints::all::{
     Constraints, OtherConstraints,
 };
 use gmx_core::pbc::{Pbc, PbcType, correct_box};
+use gmx_core::timing::{Counter, WallCycles};
 use gmx_core::{GmxResult, Matrix3, RVec};
 use gmx_io::cpt::{Checkpoint, EnergyHistory};
 use gmx_io::edr::{EdrFrame, EnergyName};
@@ -600,6 +603,7 @@ impl Default for DynamicsOptions {
 /// A run of molecular dynamics.
 #[derive(Debug)]
 pub struct Dynamics<'a> {
+    cycles: Arc<WallCycles>,
     ir: &'a InputRec,
     mtop: &'a Mtop,
     options: DynamicsOptions,
@@ -869,6 +873,8 @@ impl<'a> Dynamics<'a> {
             mtop.groups.groups[com_kind as usize].len(),
             &(0..n).map(|i| u16::from(mtop.groups.group_of(com_kind, i))).collect::<Vec<_>>(),
         )?;
+        let cycles = Arc::default();
+        forces.count_in(&cycles);
         let output_options = EnergyOutputOptions {
             dhdl_file: writes_dhdl_file(ir),
             pull_has_potential: forces.pull().is_some_and(Pull::has_potential),
@@ -930,6 +936,7 @@ impl<'a> Dynamics<'a> {
             atoms,
             forces,
             constraints,
+            cycles,
         })
     }
 
@@ -1089,6 +1096,7 @@ impl<'a> Dynamics<'a> {
     /// Kinetic energy, temperature, pressure and motion of the centre of mass
     /// (`compute_globals`). `last_box` is the box of the forces.
     fn globals(&mut self, what: Globals, step: i64, last_box: &Matrix3) -> GmxResult<()> {
+        let _time = self.cycles.start(Counter::KineticEnergy);
         let ir = self.ir;
         // Else from velocities at half steps.
         let known = what.known;
@@ -1167,6 +1175,18 @@ impl<'a> Dynamics<'a> {
         let accelerated = self.com_mode == ComRemovalMode::LinearAccelerationCorrection;
         let x = (!(start && accelerated)).then_some(&mut state.x[..]);
         self.com.remove(&self.atoms.com, Some(&self.atoms.freeze()), x, &mut state.v)
+    }
+
+    /// The number of steps this run has done.
+    #[must_use]
+    pub fn steps_done(&self) -> i64 {
+        self.steps_done
+    }
+
+    /// The wall time of the activities so far.
+    #[must_use]
+    pub fn wall_cycles(&self) -> &WallCycles {
+        &self.cycles
     }
 
     /// The step that [`Self::step`] does next.
@@ -1271,6 +1291,7 @@ impl<'a> Dynamics<'a> {
         if ir.nsteps >= 0 && self.steps_done > ir.nsteps {
             return Ok(false);
         }
+        let _time = self.cycles.start(Counter::Run);
         let step = self.step;
         let first = self.steps_done == 0;
         let t = ir.init_t + step as f64 * ir.delta_t;
@@ -1517,6 +1538,7 @@ impl<'a> Dynamics<'a> {
         if sites.is_empty() {
             return Ok(());
         }
+        let _time = self.cycles.start(Counter::VsiteConstruct);
         let state = &mut self.state;
         let pbc = Pbc::new(pbc_type(self.ir)?, &state.barostat.box_)?;
         if velocities {
@@ -1539,6 +1561,7 @@ impl<'a> Dynamics<'a> {
         if !(x || v || f || compressed) {
             return Ok(());
         }
+        let _time = self.cycles.start(Counter::Trajectory);
         let state = &mut self.state;
         if v && !self.forces.virtual_sites().is_empty() {
             let pbc = Pbc::new(pbc_type(self.ir)?, &state.barostat.box_)?;
@@ -1638,6 +1661,7 @@ impl<'a> Dynamics<'a> {
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<()> {
         let Some(c) = &mut self.constraints else { return Ok(()) };
+        let _time = self.cycles.start(Counter::Constraints);
         let state = &mut self.state;
         let report = c.apply_to_derivative(
             self.mtop,
@@ -1663,6 +1687,7 @@ impl<'a> Dynamics<'a> {
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<()> {
         let Some(c) = &mut self.constraints else { return Ok(()) };
+        let _time = self.cycles.start(Counter::Constraints);
         let state = &mut self.state;
         let mut dhdl = 0.0;
         let mut pull = pull_constraints(self.ir, &mut self.forces, &self.atoms.mass, step)?;
@@ -1689,6 +1714,7 @@ impl<'a> Dynamics<'a> {
         plan: &Plan,
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<()> {
+        let time = self.cycles.start(Counter::Update);
         self.forces.update_restraint_history();
         let ir = self.ir;
         let sd = SdStep {
@@ -1758,23 +1784,28 @@ impl<'a> Dynamics<'a> {
                 update_md(&leapfrog, &state.x, xprime, &mut state.v, f)?;
             }
         }
+        drop(time);
         self.constrain_positions(step, plan, 1.0, plan.virial, out)?;
         if ir.e_i == integrator::SD && self.constraints.is_some() {
+            let time = self.cycles.go_on(Counter::Update);
             let atoms = self.atoms.for_update();
             let state = &mut self.state;
             let stage = SdStage::FrictionAndNoiseOnly;
             let f = &self.step_forces.f;
             update_sd(&sd, stage, &atoms, &state.x, &mut self.xprime, &mut state.v, f)?;
+            drop(time);
             // The displacement by friction and noise takes half a step. The velocities are
             // those of the constrained first half with friction and noise.
             self.constrain_positions(step, plan, 0.5, false, out)?;
         }
+        let _time = self.cycles.go_on(Counter::Update);
         let constrained = self.constraints.is_some();
         finish_update(&self.atoms.freeze(), constrained, &self.xprime, &mut self.state.x)
     }
 
     /// Velocities of velocity Verlet over half a step.
     fn verlet_velocities(&mut self) -> GmxResult<()> {
+        let _time = self.cycles.start(Counter::Update);
         self.forces.update_restraint_history();
         let extended = self.box_velocity();
         let dt = self.ir.delta_t as f32;
@@ -1885,6 +1916,7 @@ impl<'a> Dynamics<'a> {
         self.constrain_positions(step, plan, 1.0, plan.virial, out)?;
         // Half of the force of the constraints acts on the velocities before.
         self.add_constraint_dhdl(2.0);
+        let _time = self.cycles.go_on(Counter::Update);
         let constrained = self.constraints.is_some();
         finish_update(&self.atoms.freeze(), constrained, &self.xprime, &mut self.state.x)?;
         if let Some(x) = before {
@@ -1901,6 +1933,7 @@ impl<'a> Dynamics<'a> {
     }
 
     fn verlet_positions(&mut self) -> GmxResult<()> {
+        let _time = self.cycles.start(Counter::Update);
         let extended = self.box_velocity();
         let dt = self.ir.delta_t as f32;
         let atoms = self.atoms.for_update();

@@ -1,0 +1,69 @@
+# Phase 4 execution plan: performance on the CPU, and the start of Phase 5
+
+Status: plan of 2026-12-22. SPECS §15 defines the phase and its exit gate: at least 0.97×
+the speed of the production build of GROMACS on P1, bitwise reproducible forces across
+thread counts (C6), and a published value of p (R10). As in
+[phase3-plan.md](phase3-plan.md), this file orders the work and says how each unit is
+verified; `docs/parity.md` and `PORTING.toml` say what exists.
+
+## Where the time goes
+
+The log of `gmx mdrun` ends with the table of times of GROMACS (`gmx_core::timing`). First
+measurement, 2026-12-22: 21,087 atoms of water (TIP3P, PME, cut-offs 1.0 nm, grid spacing
+0.12 nm, 2 fs, `nstlist = 20`), one thread, Intel Xeon 2.1 GHz with AVX-512. The machine
+was busy with other work, so the numbers give the order of size and no more.
+
+| Activity | Port, ms per step | Strict C++, ms per step |
+|---|---:|---:|
+| Pair search | 166 | 1.3 |
+| Short-range forces | 107 | 8.4 |
+| PME mesh | 32 | 6.1 |
+| of it Fourier transforms | 22 | 4.5 |
+| Constraints, update, rest | 1.3 | 0.4 |
+| **Whole step** | **307** | **16.2** |
+
+Two causes explain the first two rows. The pair list of the port is one of single atoms.
+Its kernel is scalar, and without the clusters around the atoms the buffer of the list is
+too short for the lifetime that the Verlet buffer allows, so that the port searches every
+second step and not every twentieth. Pair clusters come first for that reason.
+
+## Units
+
+| # | Unit | Upstream | Crate | Verification |
+|---|---|---|---|---|
+| 4-0 | Table of times; production build of the oracle (`cargo xtask oracle build production`) | `timing/wallcycle.cpp`, `gmxlib/nrnb.cpp` (`print_perf`) | `gmx-core`, `xtask` | format of the table; **done** |
+| 4-1 | Grid of clusters and cluster pair list, 4×4 first, then 4×8 and 2×(4+4); exclusions; pruning | `nbnxm/grid.cpp`, `gridset.cpp`, `pairlist.cpp`, `atomdata.cpp`, `boundingbox*.h` | `gmx-nbnxm` | order of atoms and lists T0 against upstream; the pairs inside the cut-off equal those of the search by atoms |
+| 4-2 | Vector kernels 4×M and 2×MM for every electrostatics and Lennard-Jones form; energy groups; pruning kernel | `nbnxm/simd_*.h`, `kernels_simd_*` | `gmx-simd`, `gmx-nbnxm` | T1 against the reference kernel (T0, exists) and against the C++ kernel; mutation check |
+| 4-3 | Fourier transforms: `rustfft` behind `gmx-fft`, its own ADR | `fft/fft5d.cpp` (serial) | `gmx-fft`, `gmx-pme` | T1 against the transforms of Phase 3, which stay as reference |
+| 4-4 | Vector code for spreading, solving and gathering | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
+| 4-5 | Vector code for bonds, angles, dihedrals; LINCS, SETTLE | `listed_forces/bonded.cpp`, `mdlib/lincs.cpp`, `settle.cpp` | `gmx-simd`, `gmx-bonded`, `gmx-constraints` | T1 against Phase 3; residuals of constraints |
+| 4-6 | Threads: tasks of a step, balanced pair lists, force buffers, reductions; `-ntomp`; `--reproducible` | `nbnxm/pairlist.cpp` (balancing), `mdlib/threaded_force_reduction`, `mdlib/lincs.cpp` | `gmx-runtime` | C6: the same bits for 1 to N threads |
+| 4-7 | Benchmarks P0, P1–P3 as `cargo xtask bench`; value of p | — | `xtask` | an idle machine; the build is named |
+| 4-8 | Control plane v1 and terminal interface | — | `gmx-control`, `gmx-tui` | SPECS §10 |
+
+Order: 4-1 and 4-2 together (nine tenths of the time), then 4-3 and 4-4, then 4-6, then
+4-5. 4-7 runs after every unit; 4-8 does not depend on the others.
+
+## Rules that bind this phase
+
+- The reference engine of Phase 3 stays, as the scalar path and the oracle of every fast
+  one. A fast path is chosen in one place and can be switched off (`GMX_DISABLE_SIMD_KERNELS`
+  as upstream).
+- `unsafe` only in `gmx-simd`, with a `// SAFETY:` comment and the approval of a person. The
+  safe interface of `pulp` comes first.
+- A comparison of speed names the build of GROMACS, the processor, and the commit. Numbers
+  from a busy machine are marked as such.
+
+## How Phase 5 starts
+
+1. **Decide the kernel language again** (SPECS D1): the pair kernel for clusters of 8×8×8
+   in CubeCL against the same kernel in CUDA, on one NVIDIA and one AMD card. CubeCL stays
+   if it reaches 0.95× of the C++ kernel. This needs machines with such cards; neither the
+   development machine nor CI has one.
+2. **List for GPUs:** the super-cluster layout of `pairlist.cpp` on top of unit 4-1, T0.
+   This and the CPU reference of the GPU kernel (`kernel_gpu_ref`) need no card.
+3. **`gmx-accel`:** the `Device` trait with a device for the CPU, so that everything but the
+   speed can be tested without a card.
+4. **Short-range forces on the card**, then PME, then bonded forces, then update and
+   constraints: each step gives a usable program, as in the history of GROMACS.
+5. Studio v1 and Mol\* build on the control plane of unit 4-8.

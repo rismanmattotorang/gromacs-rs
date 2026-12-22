@@ -62,6 +62,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gmx_bonded::table_files::{TableKind, TableReport, read_bonded_tables};
+use gmx_core::timing::{Counter, performance};
 use gmx_core::{GmxError, GmxResult, RVec};
 use gmx_integrate::dynamics::{
     Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice,
@@ -1005,6 +1006,9 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     }
     let summary = run.log_summary()?;
     let last_step = run.next_step() - 1;
+    let spent = run.wall_cycles().seconds(Counter::Run);
+    let accounting = run.wall_cycles().table()
+        + &performance(spent, run.steps_done(), run_input.delta_t, mtop.natoms as usize);
     let complete = run_input.nsteps >= 0 && last_step == run_input.init_step + run_input.nsteps;
     drop(run);
     if complete && options.switch("confout") {
@@ -1012,7 +1016,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     }
     let seconds = files.limits.start.elapsed().as_secs_f64();
     files.log(&format!(
-        "{summary}\nFinished mdrun at step {last_step} after {seconds:.1} s, {}\n",
+        "{summary}{accounting}\nFinished mdrun at step {last_step} after {seconds:.1} s, {}\n",
         date(SystemTime::now())
     ))?;
     files.outputs().try_for_each(Output::flush)?;

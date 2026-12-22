@@ -62,6 +62,8 @@
 //! insertion, density-guided simulation, QM/MM, Colvars and neural network potentials.
 //! Essential dynamics and interactive MD are options of `mdrun`.
 
+use std::sync::Arc;
+
 use gmx_bonded::distance_restraints::{
     DistanceHistory, DistanceRestraintSettings, DistanceRestraints,
 };
@@ -75,6 +77,7 @@ use gmx_bonded::table_files::WallTable;
 use gmx_bonded::{BondedTables, Flavor};
 use gmx_constraints::vsite::{VirtualSites, VsiteVirial};
 use gmx_core::pbc::{Pbc, PbcType, calc_shifts, ivec_to_shift_index, put_atoms_in_box};
+use gmx_core::timing::{Counter, WallCycles};
 use gmx_core::units::{BOLTZ, ENM2DEBYE, FIELDFAC};
 use gmx_core::{GmxError, GmxResult, IVec, Matrix3, RVec};
 use gmx_io::kvt::{KvtObject, KvtValue};
@@ -220,6 +223,7 @@ impl SearchedPairs {
 /// (`t_forcerec`).
 #[derive(Debug, Clone)]
 pub struct ForceCalculator {
+    cycles: Arc<WallCycles>,
     pbc_type: PbcType,
     /// Velocities of the box vectors.
     deform: Matrix3,
@@ -599,6 +603,7 @@ impl ForceCalculator {
             ffparams: mtop.ffparams.clone(),
             charge,
             atom_type,
+            cycles: Arc::default(),
         })
     }
 
@@ -785,11 +790,14 @@ impl ForceCalculator {
         if let Some(pull) = self.pull.as_mut().filter(|p| p.has_constraint()) {
             pull.clear_forces();
         }
+        let time = self.cycles.start(Counter::PairSearch);
         if step.search {
             self.search(b, x, v)?;
         } else {
             self.renew_pairs(b, x)?;
         }
+        drop(time);
+        let time = self.cycles.start(Counter::Force);
         let x = &*x;
         out.virial = [[0.0; 3]; 3];
         let whole = self.graph.as_ref().map(|g| g.shifted(&self.whole_shifts, b, x));
@@ -856,8 +864,10 @@ impl ForceCalculator {
         {
             let f = if apart { &mut direct } else { &mut out.f };
             self.long_range_forces(step, b, x, &dipoles, f, &mut direct_virial, energies)?;
+            drop(time);
             self.apply_field(t, f);
             if let Some(pull) = self.pull.as_mut().filter(|p| p.has_potential()) {
+                let _time = self.cycles.start(Counter::Pull);
                 let (masses, lambda) = (&self.masses, self.lambda[RESTRAINT]);
                 let mut dvdl = 0.0;
                 let energy = pull.potential(masses, &pbc, t, lambda, x, &mut dvdl)?;
@@ -883,6 +893,7 @@ impl ForceCalculator {
         }
 
         if !self.vsites.is_empty() {
+            let _time = self.cycles.start(Counter::VsiteSpread);
             let virial =
                 if step.virial { VsiteVirial::Pbc(&mut fshift) } else { VsiteVirial::None };
             self.vsites.spread_forces(x, &mut out.f, virial, Some(&pbc))?;
@@ -928,6 +939,7 @@ impl ForceCalculator {
             has_charge: &self.has_charge,
             exclusions: &self.top.excls,
         };
+        let _time = self.cycles.start(Counter::SearchLocal);
         let mut list = atom_pair_list(&x, self.pbc_type, b, self.rlist, &atoms)?;
         let perturbed = match &self.perturbation {
             Some(p) => p.take_pairs(
@@ -944,6 +956,14 @@ impl ForceCalculator {
         };
         self.pairs = Some(SearchedPairs { list, perturbed, x, b: *b, shifts });
         Ok(())
+    }
+
+    /// Counts times in `cycles` from now on.
+    pub fn count_in(&mut self, cycles: &Arc<WallCycles>) {
+        self.cycles = Arc::clone(cycles);
+        if let Some(LongRange::Pme(pme)) = &mut self.long_range {
+            pme.count_in(Arc::clone(cycles));
+        }
     }
 
     /// The dipoles of both states (`calc_mu`).
@@ -989,6 +1009,7 @@ impl ForceCalculator {
             atom_type: &self.atom_type,
             energy_group: &self.energy_group,
         };
+        let time = self.cycles.start(Counter::NonbondedKernel);
         ReferenceKernel::new(&self.constants, &self.tables, &self.lj)?.run(
             &pairs.list,
             &atoms,
@@ -996,7 +1017,9 @@ impl ForceCalculator {
             step.energy || step.virial,
             &mut out,
         )?;
+        drop(time);
         if let Some(p) = &self.perturbation {
+            let _time = self.cycles.start(Counter::NonbondedFep);
             p.short_range(
                 &pairs.perturbed,
                 &self.constants,
@@ -1055,6 +1078,7 @@ impl ForceCalculator {
             orientation_restraints: self.orientation_restraints.as_ref(),
         };
         let lambda = &self.lambda;
+        let _time = self.cycles.start(Counter::Listed);
         setup.calculate(x, Some(pbc), Some(&frame), lambda, flavor, &mut self.listed)?;
         if let Some(p) = self.perturbation.as_ref().filter(|_| step.energy) {
             p.listed_at_points(&setup, x, pbc, &frame, lambda, energies)?;
@@ -1101,6 +1125,7 @@ impl ForceCalculator {
         let charges: &[&[f32]] = &[&self.charge, charge_b];
         let charges = &charges[..if state_b.is_some_and(|p| p.charges) { 2 } else { 1 }];
         if coulomb.type_ == CoulombType::Ewald {
+            let _time = self.cycles.start(Counter::EwaldCorrection);
             if let Some(settings) = &self.surface {
                 let (energy, slope, v) = if let [a, state_b] = charges {
                     let charge = [*a, *state_b];
@@ -1132,6 +1157,7 @@ impl ForceCalculator {
             dvdl[0] += slope;
             add_virial(diagonal([v; 3]));
         }
+        let _time = self.cycles.start(Counter::PmeMesh);
         match long_range {
             LongRange::Ewald(kmax) => {
                 let (b, beta, eps) = (&long_box, coulomb.ewald_coeff, self.epsilon_r);

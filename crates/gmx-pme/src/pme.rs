@@ -41,6 +41,9 @@
 //!   calls once per state with `scale` = 1-λ and λ and combines the energies.
 //! * The caller scales the box with walls.
 
+use std::sync::Arc;
+
+use gmx_core::timing::{Counter, WallCycles};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 
 use crate::fft::{Complex, Fft3d};
@@ -59,6 +62,7 @@ pub struct Pme {
     order: usize,
     moduli: [Vec<f32>; 3],
     fft: Fft3d,
+    cycles: Arc<WallCycles>,
 }
 
 /// Atoms on the grid, for one or several calls with the same positions.
@@ -76,7 +80,7 @@ impl Pme {
     /// in a dimension.
     pub fn new(n: [usize; 3], order: usize) -> GmxResult<Self> {
         let fft = Fft3d::new(n)?;
-        Ok(Self { n, order, moduli: grid::bspline_moduli(n, order)?, fft })
+        Ok(Self { n, order, moduli: grid::bspline_moduli(n, order)?, fft, cycles: Arc::default() })
     }
 
     /// Prepares P3M, which differs from PME by its influence function, with splines of an order
@@ -86,7 +90,12 @@ impl Pme {
     /// As [`Self::new`].
     pub fn p3m(n: [usize; 3], order: usize) -> GmxResult<Self> {
         let fft = Fft3d::new(n)?;
-        Ok(Self { n, order, moduli: grid::p3m_moduli(n, order)?, fft })
+        Ok(Self { n, order, moduli: grid::p3m_moduli(n, order)?, fft, cycles: Arc::default() })
+    }
+
+    /// Counts times in `cycles` from now on.
+    pub fn count_in(&mut self, cycles: Arc<WallCycles>) {
+        self.cycles = cycles;
     }
 
     /// Computes the splines of the atoms. They may be outside the box, by up to two cells.
@@ -94,12 +103,16 @@ impl Pme {
     /// # Errors
     /// `InvalidInput` for a box PME cannot use, `Range` for atoms too far away.
     pub fn place(&self, x: &[RVec], b: &Matrix3) -> GmxResult<PlacedAtoms> {
+        let _time = self.cycles.go_on(Counter::PmeSpread);
         let cell = UnitCell::new(b)?;
         Ok(PlacedAtoms { splines: Splines::new(x, &cell, self.n, self.order)?, cell })
     }
 
     fn to_reciprocal(&self, atoms: &PlacedAtoms, coefficient: &[f32]) -> GmxResult<Vec<Complex>> {
+        let time = self.cycles.start(Counter::PmeSpread);
         let real = grid::spread(&atoms.splines, coefficient, self.n)?;
+        drop(time);
+        let _time = self.cycles.start(Counter::PmeFft);
         let mut out = vec![Complex::default(); self.fft.complex_len()];
         self.fft.forward(&real, &mut out)?;
         Ok(out)
@@ -113,8 +126,11 @@ impl Pme {
         scale: f32,
         f: &mut [RVec],
     ) -> GmxResult<()> {
+        let time = self.cycles.start(Counter::PmeFft);
         let mut real = vec![0.0; self.fft.real_len()];
         self.fft.backward(potential, &mut real)?;
+        drop(time);
+        let _time = self.cycles.start(Counter::PmeGather);
         grid::gather(&atoms.splines, coefficient, &real, self.n, &atoms.cell, scale, f)
     }
 
@@ -137,6 +153,7 @@ impl Pme {
         f: &mut [RVec],
     ) -> GmxResult<Option<MeshOutput>> {
         let mut g = self.to_reciprocal(atoms, charge)?;
+        let time = self.cycles.start(Counter::PmeSolve);
         let out = solve_coulomb(
             &mut g,
             self.n,
@@ -146,6 +163,7 @@ impl Pme {
             epsilon_r,
             energy,
         )?;
+        drop(time);
         self.add_forces(atoms, charge, &g, scale, f)?;
         Ok(out)
     }
@@ -166,7 +184,9 @@ impl Pme {
     ) -> GmxResult<Option<MeshOutput>> {
         let mut g = [self.to_reciprocal(atoms, c6)?];
         let (n, cell) = (self.n, &atoms.cell);
+        let time = self.cycles.start(Counter::PmeSolveLj);
         let out = solve_lennard_jones(&mut g, n, &self.moduli, cell, ewald_coefficient, energy)?;
+        drop(time);
         self.add_forces(atoms, c6, &g[0], scale, f)?;
         Ok(out)
     }
@@ -209,8 +229,10 @@ impl Pme {
             grids.push(self.to_reciprocal(atoms, &coefficient)?);
         }
         let (n, cell) = (self.n, &atoms.cell);
+        let time = self.cycles.start(Counter::PmeSolveLj);
         let out =
             solve_lennard_jones(&mut grids, n, &self.moduli, cell, ewald_coefficient, energy)?;
+        drop(time);
         // Each grid acts on the coefficients of its mirror image.
         coefficient = first;
         for (g, factor) in grids.iter().zip(LB_SCALE).rev() {

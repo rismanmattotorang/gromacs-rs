@@ -57,7 +57,7 @@ energy output, pulling and the step loop with checkpoints and free-energy pertur
 thread (`gmx-cli`). Of 2d `gmx grompp` exists (`gmx-prep`, byte-identical
 run input files; without AWH and enforced rotation), `gmx editconf`,
 `gmx solvate`, `gmx insert-molecules`, `gmx genion` and `gmx pdb2gmx`. `docs/parity.md` says what exists; `docs/phase3-plan.md` is the
-plan for the reference engine.
+plan for the reference engine, `docs/phase4-plan.md` the plan for speed.
 
 ## Commands
 
@@ -68,7 +68,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo xtask vendors fetch [--all | NAME…]    # pinned sources into vendors/ (default: gromacs)
 cargo xtask oracle build                     # strict C++ GROMACS (-ffp-contract=off), ~25 min once
-cargo xtask oracle build <none|double>       # further builds for the calibration of tolerances
+cargo xtask oracle build <none|double|production>  # further builds: calibration of tolerances, benchmarks
 cargo xtask oracle status
 cargo xtask calibrate                        # C++ against C++ and the port, ~11 min (docs/tolerance-calibration.md)
 cargo xtask check all                        # layering, unsafe policy, PORTING.toml

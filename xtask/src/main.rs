@@ -5,7 +5,7 @@
 //! cargo xtask vendors fetch [--all | NAME ...]   fetch pinned reference sources
 //! cargo xtask vendors status                     compare checkouts with vendors.toml
 //! cargo xtask oracle build                       build the pinned C++ GROMACS (strict FP)
-//! cargo xtask oracle build <none|double>         the same without SIMD, or in double precision
+//! cargo xtask oracle build <none|double|production>  the same without SIMD, in double precision, or as upstream builds it
 //! cargo xtask oracle status                      say whether the oracle is usable
 //! cargo xtask check layers                       layering and unsafe policy (SPECS §5)
 //! cargo xtask check porting                      PORTING.toml against sources
