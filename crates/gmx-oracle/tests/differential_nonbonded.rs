@@ -31,9 +31,10 @@ fn error_functions_are_close_to_the_c_library() {
     x.extend((0..200_000).map(|_| g.f64(-7.0, 27.0)));
     x.extend((0..1000).map(|_| 10.0_f64.powf(g.f64(-300.0, 0.0))));
     x.extend([0.0, 0.25, 0.843_75, 1.25, 1.0 / 0.35, 6.0, -0.25, -0.843_75, -1.25]);
-    // On [0, 8] this erfc is up to 2.6 ulp from the exact value and that of glibc 2.39 up to
-    // 3.6 ulp (F-33). The two never differ by more than 4 ulp; the exact values are tested
-    // in gmx-core.
+    // The exact values are tested in gmx-core, on every platform. The bounds here are those
+    // measured against glibc 2.39. Other C libraries are further from the exact value
+    // (Apple's up to 4 ulp for erf and 6 for erfc, F-33): the difference is only printed.
+    let glibc = cfg!(all(target_os = "linux", target_env = "gnu"));
     for (name, bound, ours, theirs) in [
         ("erf", 1, erf as fn(f64) -> f64, nonbonded::erf(false, &x).unwrap()),
         ("erfc", 4, erfc, nonbonded::erf(true, &x).unwrap()),
@@ -51,7 +52,7 @@ fn error_functions_are_close_to_the_c_library() {
             worst.0,
             worst.1
         );
-        assert!(worst.0 <= bound, "{name}({}) is {} ulp off", worst.1, worst.0);
+        assert!(!glibc || worst.0 <= bound, "{name}({}) is {} ulp off", worst.1, worst.0);
     }
 }
 
