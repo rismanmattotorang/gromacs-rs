@@ -67,7 +67,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo xtask vendors fetch [--all | NAME…]    # pinned sources into vendors/ (default: gromacs)
 cargo xtask oracle build                     # strict C++ GROMACS (-ffp-contract=off), ~25 min once
+cargo xtask oracle build <none|double>       # further builds for the calibration of tolerances
 cargo xtask oracle status
+cargo xtask calibrate                        # C++ against C++ and the port, ~11 min (docs/tolerance-calibration.md)
 cargo xtask check all                        # layering, unsafe policy, PORTING.toml
 cargo xtask validate F0 [--no-oracle]        # the foundation gate: fmt, checks, clippy, tests, docs
 cargo xtask validate <pipeline>              # C1..C8, M1..M4, A1..A4 (SPECS §14): says which phase

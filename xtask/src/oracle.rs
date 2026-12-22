@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Build of the pinned C++ GROMACS used as the differential-test oracle (ADR 0004).
 
+use std::path::Path;
+
 use crate::util::{Ctx, Res, capture, run};
 use crate::vendors;
 
@@ -29,12 +31,30 @@ const CMAKE_OPTIONS: [&str; 18] = [
     "-DCMAKE_C_FLAGS=-ffp-contract=off",
 ];
 
+/// Other builds, which only the calibration of tolerances uses (SPECS §13.2): their name,
+/// and the options that differ.
+const VARIANTS: [(&str, &[&str]); 2] =
+    [("none", &["-DGMX_SIMD=None"]), ("double", &["-DGMX_DOUBLE=ON"])];
+
 fn source_commit(ctx: &Ctx) -> Option<String> {
     capture(&ctx.oracle_src(), "git", &["rev-parse", "HEAD"]).ok().map(|s| s.trim().to_owned())
 }
 
 /// Configure and build `libgromacs` and the `gmx` binary from the pinned source.
 pub(crate) fn build(ctx: &Ctx) -> Res {
+    build_in(ctx, &ctx.oracle_build(), &[])?;
+    status(ctx).map(|_| ())
+}
+
+/// The same with the options of a variant, next to the oracle.
+pub(crate) fn build_variant(ctx: &Ctx, name: &str) -> Res {
+    let Some((name, options)) = VARIANTS.iter().find(|v| v.0 == name) else {
+        return Err(format!("no variant {name} of the oracle; there are none and double"));
+    };
+    build_in(ctx, &ctx.oracle_build().with_file_name(format!("build-{name}")), options)
+}
+
+fn build_in(ctx: &Ctx, build: &Path, options: &[&str]) -> Res {
     let src = ctx.oracle_src();
     if !src.join("CMakeLists.txt").exists() {
         return Err(format!("{} not found: run `cargo xtask vendors fetch` first", src.display()));
@@ -47,14 +67,13 @@ pub(crate) fn build(ctx: &Ctx) -> Res {
         }
         None => println!("warning: cannot read the commit of {}; assuming {pinned}", src.display()),
     }
-    let build = ctx.oracle_build();
-    std::fs::create_dir_all(&build).map_err(|e| format!("{}: {e}", build.display()))?;
+    std::fs::create_dir_all(build).map_err(|e| format!("{}: {e}", build.display()))?;
     let src_arg = src.to_string_lossy();
     let mut args: Vec<&str> = vec!["-S", &src_arg, "-B", "."];
     args.extend(CMAKE_OPTIONS);
-    run(&build, "cmake", &args, &[])?;
-    run(&build, "ninja", &["libgromacs", "gmx"], &[])?;
-    status(ctx).map(|_| ())
+    args.extend(options);
+    run(build, "cmake", &args, &[])?;
+    run(build, "ninja", &["libgromacs", "gmx"], &[])
 }
 
 /// Print the oracle state; `Ok(true)` if the library is built from the pinned commit.

@@ -442,16 +442,16 @@ Long form: `docs/porting.md`. Agent skill: `.claude/skills/port-unit`.
 
 ### 13.2 Tolerance classes
 
-Starting values; each is recalibrated in Phase 3 against C++-vs-C++ variation and never set tighter than the oracle's own variability.
+Calibrated in Phase 3 against C++-vs-C++ variation (`docs/tolerance-calibration.md`, `cargo xtask calibrate`) and never set tighter than the oracle's own variability.
 
 | Class | Quantity | Criterion |
 |---|---|---|
 | T0 | File payload bytes, integer topology, RNG streams, grid dimensions, box/shift indices | bitwise |
-| T1 | Single-step per-atom forces (mixed) | relative RMS ≤ 1e-5 vs C++ mixed; not worse than C++ mixed vs C++ double |
-| T2 | Single-step energy terms, virial, pressure | relative ≤ 1e-6 (f64-accumulated); ≤ 1e-4 for PME reciprocal |
-| T3 | Short deterministic trajectory | within the calibrated divergence envelope `[P 11]`; initial horizon 20 steps |
+| T1 | Single-step per-atom forces (mixed) | relative RMS ≤ 5e-6 vs C++ mixed (measured C++ spread 1.7e-6); not worse than C++ mixed vs C++ double. Net forces that nearly cancel are compared relative to the non-bonded ones (F-41) |
+| T2 | Single-step energy terms, virial, pressure | one function: relative ≤ 1e-6 (f64-accumulated). Whole system: ≤ 1e-5 of the largest term vs the plain C kernels (C++ spread up to 1.1e-4); ≤ 1e-4 for the PME mesh energy (F-48) |
+| T3 | Short deterministic trajectory | RMS of positions ≤ 1e-6 nm up to 20 steps (5e-6 with SHAKE) and ≤ 1e-5 nm at 100 steps; builds of GROMACS diverge by a factor e in about 33 steps `[P 11]`, so no comparison beyond about 200 |
 | T4 | Statistical observables | §13.3 |
-| T5 | NVE drift | ≤ C++ drift + 10 % |
+| T5 | NVE drift | ≤ drift of the C++ plain kernels + 2 combined standard errors, from ≥ 200 ps in 5 parts |
 
 ### 13.3 Statistical acceptance (T4)
 
@@ -599,7 +599,7 @@ Control-plane and UI work starts in Phase 4 so that every later phase is observa
 ## 18. Open items requiring measurement or owner input
 
 1. P0: cycle accounting on P1–P3 → value of p (R10). Phase 4.
-2. Calibration of T1–T5 and Λ from C++-vs-C++ runs. Phase 3.
+2. Calibration of T1–T5 and Λ from C++-vs-C++ runs: **closed** (Phase 3), `docs/tolerance-calibration.md`. T4 keeps its own method (§13.3), whose margins come from the seeds of each comparison.
 3. (closed) D2 resolved: `release-2027`.
 4. Viewer frame rate at 100 k atoms (G5).
 5. ONNX exportability of each target MLIP; availability of class-I providers on target hardware.

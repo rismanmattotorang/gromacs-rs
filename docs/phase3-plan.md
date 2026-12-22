@@ -25,11 +25,11 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-10 | done, T0, for one thread: SETTLE, SHAKE, LINCS, virtual sites, and the constraints of a whole system together (`constr.cpp`) |
 | 3-11 | done, T0, for one thread: leap-frog, velocity Verlet, SD, BD, all of temperature and pressure coupling, kinetic energy, COM removal, box deformation, virial |
 | 3-7 | pair search done (exact pair set); size of the Verlet buffer done, T0 (used by `grompp`, not yet by `mdrun`); lists for perturbed atoms open |
-| 3-8 | done, T0, for unperturbed atoms. Gate G3b holds for water and argon. A peptide in vacuum exceeds the 1e-5 of T1 by the rounding explained in F-41; 3-14 has to calibrate it |
+| 3-8 | done, T0, perturbed atoms with soft cores included. Gate G3b holds for water and argon. A protein in vacuum at an energy minimum exceeds T1 by the rounding explained in F-41, as builds of GROMACS among themselves do (3-14) |
 | 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. P3M and walls are not ported |
 | 3-12 | done, T0: energy files, checkpoints, energy bookkeeping and output |
 | 3-13 | the forces of a step (`do_force`) done, T1 against `mdrun`; the loop done for `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`: 42 short runs agree with `mdrun` to rounding. Checkpoints done, 13 runs. The command (`gmx-cli`) done for one thread: files, restarts and `-append` work both ways with `gmx mdrun`. Free energy, pulling and AWH are open |
-| 3-14 | open |
+| 3-14 | done: [tolerance-calibration.md](tolerance-calibration.md), 14 systems with four builds or kernels of GROMACS and this port |
 
 ## Two oracles
 
@@ -43,8 +43,8 @@ the work into port units and says how each one is verified. It is a plan, not a 
    oracle build uses SIMD kernels and FFTPACK, so its summation order differs from a
    scalar reference: these comparisons are T1 (forces) and T2 (energies), with tolerances
    taken from the calibration (C++ scalar-vs-SIMD, C++ run-to-run), never chosen by hand.
-   A second oracle build with `-DGMX_SIMD=None` is needed for that calibration (about
-   25 minutes once; `cargo xtask oracle build --variant reference`, to be added).
+   Two more builds serve that calibration: `cargo xtask oracle build none` (no SIMD) and
+   `cargo xtask oracle build double`, about 25 minutes each, once.
 
 A unit is done only with a function-level differential test where one exists.
 
@@ -97,8 +97,8 @@ any dynamics exist.
 
 ## Known risks
 
-- The run-level oracle is a SIMD build; without the reference variant no T1 tolerance is
-  calibrated, and a run-level comparison must be reported as *provisional*.
+- The calibration was made on one machine (Linux x86-64). Other processors and C libraries
+  may need another look.
 - Pair search is not a function-by-function port in a first pass: what must equal is the
   set of interacting pairs and the buffer, not the cluster layout. The cluster layout
   matters for Phase 4 (SIMD kernels) and is ported then.

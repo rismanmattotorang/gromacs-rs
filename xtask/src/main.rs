@@ -5,6 +5,7 @@
 //! cargo xtask vendors fetch [--all | NAME ...]   fetch pinned reference sources
 //! cargo xtask vendors status                     compare checkouts with vendors.toml
 //! cargo xtask oracle build                       build the pinned C++ GROMACS (strict FP)
+//! cargo xtask oracle build <none|double>         the same without SIMD, or in double precision
 //! cargo xtask oracle status                      say whether the oracle is usable
 //! cargo xtask check layers                       layering and unsafe policy (SPECS §5)
 //! cargo xtask check porting                      PORTING.toml against sources
@@ -12,6 +13,7 @@
 //! cargo xtask validate F0 [--no-oracle]          the Phase 0/1 foundation gate
 //! cargo xtask validate <C1..C8|M1..M4|A1..A4>    scheduled pipelines (SPECS §14)
 //! cargo xtask bench F0                           Rust vs oracle, substrate kernels
+//! cargo xtask calibrate                          spread of C++ builds, and our distance from them
 //! cargo xtask fuzz <TARGET|all> <SECONDS>        libFuzzer on the file readers (ADR 0008)
 //! ```
 
@@ -28,7 +30,7 @@ use std::process::ExitCode;
 use util::{Ctx, Res, run};
 
 const USAGE: &str = "usage: cargo xtask <vendors fetch|vendors status|oracle build|oracle status|\
-check layers|check porting|check all|validate <pipeline>|bench <set>|fuzz <target> <seconds>> [options]";
+check layers|check porting|check all|validate <pipeline>|bench <set>|calibrate|fuzz <target> <seconds>> [options]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -48,12 +50,14 @@ fn dispatch(args: &[&str]) -> Res {
         ["vendors", "fetch", rest @ ..] => vendors::fetch(&ctx, rest),
         ["vendors", "status"] => vendors::status(&ctx),
         ["oracle", "build"] => oracle::build(&ctx),
+        ["oracle", "build", variant] => oracle::build_variant(&ctx, variant),
         ["oracle", "status"] => oracle::status(&ctx).map(|_| ()),
         ["check", "layers"] => check::layers(&ctx),
         ["check", "porting"] => check::porting(&ctx),
         ["check", "all"] => check::layers(&ctx).and_then(|()| check::porting(&ctx)),
         ["validate", pipeline, rest @ ..] => validate(&ctx, pipeline, rest),
         ["bench", set] => bench(&ctx, set),
+        ["calibrate"] => calibrate(&ctx),
         ["fuzz", target, seconds] => fuzz::fuzz(&ctx, target, seconds),
         _ => Err(USAGE.to_owned()),
     }
@@ -152,4 +156,23 @@ fn bench(ctx: &Ctx, set: &str) -> Res {
         ],
         &[("RUSTFLAGS", "-C target-cpu=native"), ("GMX_ORACLE_REQUIRED", "1")],
     )
+}
+
+/// Measures what the tolerance classes rest on, and writes `target/calibration.md`.
+fn calibrate(ctx: &Ctx) -> Res {
+    if !oracle::status(ctx)? {
+        return Err("oracle not built: run `cargo xtask oracle build`".to_owned());
+    }
+    println!("hardware: {}", util::hardware());
+    run(&ctx.root, "cargo", &["build", "--release", "-p", "gmx-cli"], &[])?;
+    let builds = ctx.oracle_build();
+    let builds = builds.parent().ok_or("the oracle build has no parent directory")?;
+    let port = ctx.root.join("target/release/gmx");
+    let report = ctx.root.join("target/calibration.md");
+    let [builds, port, report] = [builds, &port, &report].map(|p| p.to_string_lossy());
+    let program = ["run", "--quiet", "--release", "-p", "gmx-oracle", "--example", "calibrate"];
+    let args: Vec<&str> = program.into_iter().chain(["--", &builds, &port, &report]).collect();
+    run(&ctx.root, "cargo", &args, &[])?;
+    println!("written: {report}");
+    Ok(())
 }

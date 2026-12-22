@@ -167,7 +167,7 @@ fn without_virial(
         assert_eq!(same, x);
         assert_eq!((out.virial, out.dipole), ([[0.0; 3]; 3], all.dipole));
         let difference = norm_of_difference(&out.f, &all.f) / norm;
-        assert!(difference < 1e-5, "{difference}");
+        assert!(difference < 5e-6, "{difference}");
         let potential = F::PotentialEnergy.index();
         assert_eq!(e.term[potential], if step.energy { energies.term[potential] } else { 0.0 });
     }
@@ -232,9 +232,9 @@ fn forces_and_energies_match_mdrun() {
         // GROMACS shifts the other atom of some pairs. Close to the box edge that changes
         // distances by one unit in the last place, which steep repulsion amplifies. The
         // same change made here is therefore the measure; where it is small, the T1 bound
-        // of SPECS §13 (1e-5) holds. It does not for villin in vacuum (F-41).
+        // of SPECS §13 (5e-6) holds. It does not for villin in vacuum (F-41).
         assert!(worst < 1.5 * worst_swap, "{name}: {worst}");
-        assert!(rms <= 1e-5_f64.max(1.5 * rms_swap), "{name}: {rms}");
+        assert!(rms <= 5e-6_f64.max(1.5 * rms_swap), "{name}: {rms}");
         assert!(rms_swap < 2.5e-5, "{name}: {rms_swap}");
 
         let mut want = energies(name);
