@@ -83,7 +83,7 @@ use gmx_pme::ewald::{
 };
 use gmx_pme::pme::{Pme, lj_coefficients};
 use gmx_topology::mtop::AtomGroupType;
-use gmx_topology::whole::{MoleculeGraph, shifted};
+use gmx_topology::whole::MoleculeGraph;
 use gmx_topology::{
     FfParams, IParams, InteractionFunction as F, LocalTopology, Mtop, ParticleType,
 };
@@ -641,7 +641,7 @@ impl ForceCalculator {
         }
         let x = &*x;
         out.virial = [[0.0; 3]; 3];
-        let whole = self.graph.as_ref().map(|_| shifted(&self.whole_shifts, b, x));
+        let whole = self.graph.as_ref().map(|g| g.shifted(&self.whole_shifts, b, x));
         let whole = whole.as_deref().unwrap_or(x);
         out.dipole = self.dipole(whole);
         // The forces whose virial comes from the shift forces, and the others.

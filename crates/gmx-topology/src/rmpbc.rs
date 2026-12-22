@@ -40,9 +40,8 @@
 use gmx_core::pbc::{PbcType, guess_pbc_type};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 
-use crate::ifunc::ALL_INTERACTION_FUNCTIONS;
-use crate::whole::{MoleculeGraph, shifted};
-use crate::{InteractionList, InteractionLists};
+use crate::InteractionLists;
+use crate::whole::MoleculeGraph;
 
 /// Makes molecules whole, frame by frame (`gmx_rmpbc`).
 #[derive(Debug)]
@@ -74,7 +73,7 @@ impl<'a> PbcRemover<'a> {
                     self.num_atoms
                 )));
             }
-            let graph = MoleculeGraph::new(&first_atoms(self.lists, num_atoms)?, num_atoms)?;
+            let graph = MoleculeGraph::of_first_atoms(self.lists, num_atoms)?;
             self.graphs.push((num_atoms, graph));
             self.graphs.len() - 1
         };
@@ -85,8 +84,8 @@ impl<'a> PbcRemover<'a> {
     /// of bonds that do not fit, as in a molecule that is bonded to its own periodic image.
     ///
     /// # Errors
-    /// `InconsistentInput` for more atoms than the system has, or when some interactions have
-    /// only a part of their atoms in the frame; and the errors of [`MoleculeGraph::shifts`].
+    /// `InconsistentInput` for more atoms than the system has, and the errors of
+    /// [`MoleculeGraph::of_first_atoms`] and [`MoleculeGraph::shifts`].
     pub fn whole(&mut self, b: &Matrix3, x: &[RVec]) -> GmxResult<(Vec<RVec>, usize)> {
         let pbc_type = match self.pbc_type {
             PbcType::Unset => guess_pbc_type(b),
@@ -95,32 +94,8 @@ impl<'a> PbcRemover<'a> {
         if pbc_type == PbcType::No {
             return Ok((x.to_vec(), 0));
         }
-        let (shifts, errors) = self.graph(x.len())?.shifts(pbc_type, b, x)?;
-        Ok((shifted(&shifts, b, x), errors))
+        let graph = self.graph(x.len())?;
+        let (shifts, errors) = graph.shifts(pbc_type, b, x)?;
+        Ok((graph.shifted(&shifts, b, x), errors))
     }
-}
-
-/// The interactions of the first `n` atoms.
-fn first_atoms(lists: &InteractionLists, n: usize) -> GmxResult<InteractionLists> {
-    let is_in = |a: i32| usize::try_from(a).map_or(true, |a| a < n);
-    let mut first = InteractionLists::default();
-    for &kind in ALL_INTERACTION_FUNCTIONS.iter().filter(|k| k.num_atoms() > 1) {
-        let mut iatoms = Vec::new();
-        for entry in lists[kind].iatoms.chunks(kind.num_atoms() + 1) {
-            if !entry.get(1).is_some_and(|&a| is_in(a)) {
-                continue;
-            }
-            if entry.last().is_some_and(|&a| !is_in(a)) {
-                return Err(GmxError::InconsistentInput(format!(
-                    "Molecule in topology has atom numbers below and above natoms ({n}).\nYou are \
-                     probably trying to use a trajectory which does not match the first {n} atoms \
-                     of the run input file.\nYou can make a matching run input file with gmx \
-                     convert-tpr."
-                )));
-            }
-            iatoms.extend(entry);
-        }
-        first[kind] = InteractionList { iatoms };
-    }
-    Ok(first)
 }

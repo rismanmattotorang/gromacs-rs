@@ -17,7 +17,7 @@ files is `PORTING.toml`; this page is the human summary. Last updated 2026-12-22
 | `pbcutil/pbc.cpp`, `pbc.h`, `ishift.h` | `gmx-core::pbc` | verified | T0 | findings F-1, F-2, F-4–F-6; also with domain-decomposition cells, and boxes at ±1 ulp of the skew limits and at scales from 1e-12 to 1e12 |
 | `pbcutil/pbc_simd.h`, `pbc_aiuc.h` | — | Phase 3 | | with `gmx-simd` |
 | `pbcutil/mshift.cpp`, `do_pbc_mtop` | `gmx-topology::whole` | verified | T0 | positions and velocities bit for bit in 157 cases on four systems (rectangular and triclinic boxes, xyz and xy, atoms moved by box vectors, small boxes with connections that do not fit, deforming boxes). Not benchmarked |
-| `pbcutil/rmpbc.cpp` | `gmx-topology::rmpbc` | verified | T0 | 437 frames bit for bit, 123 of them with fewer atoms than the topology |
+| `pbcutil/rmpbc.cpp` | `gmx-topology::rmpbc` | verified | T0 | 1,037 frames of ten systems bit for bit, 388 of them with fewer atoms than the topology; 563 refused with the same message; screw boundaries are refused (upstream takes them in `gmx_rmpbc_copy`); finding F-127 |
 | `pbcutil/boxutilities.cpp` | — | Phase 5 | | with pressure coupling |
 | `utility/vec.h`, `vectypes.h` | `gmx-core::math` | partial | T0 | only what `pbc` needs |
 | `fileio/libxdrf.cpp` (`xdr3dfcoord`) | `gmx-io::xdr3d` | verified | T0 | both directions; 2,095 generated frames (575,000 atoms) and 45 frames of 7 upstream `.xtc` files byte-identical; deviations F-10–F-14 |

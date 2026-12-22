@@ -7,7 +7,7 @@ Status: accepted (Phase 2) · Date: 2026-12-22 · Rules: CLAUDE.md 2 and 8, SPEC
 | `libfuzzer-sys` | 0.4 | (MIT OR Apache-2.0) AND NCSA | `gmx-fuzz`, only with its feature `libfuzzer` | libFuzzer: changes inputs, led by the code they reach |
 
 ## Context
-SPECS §9 asks for `cargo-fuzz` targets. `cargo-fuzz` needs a nightly compiler, which D5
+SPECS §12 asks for `cargo-fuzz` targets. `cargo-fuzz` needs a nightly compiler, which D5
 excludes, for the address sanitizer. The coverage instrumentation itself is a pass of LLVM
 that the stable compiler runs too, with `-Cpasses=sancov-module`.
 

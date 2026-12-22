@@ -11,7 +11,7 @@ use gmx_core::RVec;
 use gmx_core::pbc::{NUM_SHIFT_VECTORS, Pbc, PbcType};
 use gmx_io::tpr::{self, Tpr};
 use gmx_testkit::{Gen, refdata};
-use gmx_topology::whole::{MoleculeGraph, shifted};
+use gmx_topology::whole::MoleculeGraph;
 use gmx_topology::{IParams, InteractionFunction as F, LocalTopology};
 
 /// Two atoms of the first molecule that are less than half a box apart, so that the molecule
@@ -113,7 +113,7 @@ fn ours(tpr: &Tpr, steps: &[Vec<RVec>], mol_pbc: bool, virial: bool) -> Vec<f32>
         let mut fshift = vec![[0.0; 3]; NUM_SHIFT_VECTORS];
         if let Some(o) = &mut orientations {
             let shifts = graph.shifts(PbcType::Xyz, &tpr.state.box_, x).unwrap().0;
-            let whole = shifted(&shifts, &tpr.state.box_, x);
+            let whole = graph.shifted(&shifts, &tpr.state.box_, x);
             out.push(o.prepare(&top, iparams, &whole, x, pbc).unwrap());
         }
         if let Some(d) = &mut distances {
@@ -152,7 +152,11 @@ fn restraints_match_upstream() {
             let (mtop, x) = (tpr.mtop.as_ref().unwrap(), tpr.state.x.as_ref().unwrap());
             let top = LocalTopology::generate(mtop, false).unwrap();
             let graph = MoleculeGraph::new(&top.il, x.len()).unwrap();
-            shifted(&graph.shifts(PbcType::Xyz, &tpr.state.box_, x).unwrap().0, &tpr.state.box_, x)
+            graph.shifted(
+                &graph.shifts(PbcType::Xyz, &tpr.state.box_, x).unwrap().0,
+                &tpr.state.box_,
+                x,
+            )
         };
         let copies = tpr.mtop.as_ref().unwrap().molblock[0].nmol > 1;
         tpr.ir.as_mut().unwrap().e_disre = if copies { 2 } else { g.int(1, 2) as i32 };

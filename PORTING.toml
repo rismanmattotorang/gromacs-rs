@@ -463,7 +463,7 @@ symbols = ["gmx_rmpbc_init", "gmx_rmpbc_copy", "gmx_rmpbc_apply", "gmx_rmpbc_trx
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-topology/tests/rmpbc.rs", "crates/gmx-oracle/tests/differential_whole.rs"]
-note = "rm_gropbc is in gmx-prep::edit. Not benchmarked"
+note = "rm_gropbc is in gmx-prep::edit. Screw boundaries are refused. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-topology/src/localtop.rs"

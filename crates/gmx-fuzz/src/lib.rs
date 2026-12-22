@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Fuzz targets for the file readers (SPECS §9, goal G8). Test-only.
+//! Fuzz targets for the file readers (SPECS §12, goal G8). Test-only.
 //!
 //! A reader takes any bytes and gives a result or an error: no panic, no endless loop, no
 //! memory out of proportion to the file. What it accepts must also be written without a
@@ -158,7 +158,7 @@ fn mdp(data: &[u8]) {
 
 fn top(data: &[u8]) {
     // Another file than those of the test must not be opened: it may be a device.
-    if data.windows(8).any(|w| w == b"#include") && data.contains(&b'/') {
+    if data.windows(7).any(|w| w == b"include") && data.contains(&b'/') {
         return;
     }
     let path = std::env::temp_dir().join(format!("gmx-fuzz-{}.top", std::process::id()));

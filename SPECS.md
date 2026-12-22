@@ -417,7 +417,7 @@ Each workflow lists required force fields; packs ship only parameters whose lice
 ## 12. Security and reliability
 
 - **Memory safety:** `#![forbid(unsafe_code)]` everywhere except `gmx-simd`, `gmx-accel`, `gmx-kernel`, `gmx-ffi`, `gmx-comm` (and test-only `gmx-oracle`). Every `unsafe` block has a `// SAFETY:` comment; Miri on CPU crates; sanitizers on FFI crates.
-- **Parsers:** fuzz targets (`gmx-fuzz`, `cargo xtask fuzz`, ADR 0008) for TPR, TRR, XTC, TNG, CPT, EDR, GRO, PDB, mmCIF, TOP/ITP, MDP; all length fields bounded; decompression limits.
+- **Parsers:** fuzz targets (`gmx-fuzz`, `cargo xtask fuzz`, ADR 0008) for TPR, TRR, XTC, CPT, EDR, GRO, G96, PDB, NDX, XVG, TOP/ITP, MDP, and for TNG and mmCIF once there are readers; all length fields bounded; decompression limits.
 - **Supply chain:** `Cargo.lock` committed; `cargo deny` (licences, advisories); `cargo vet`; SBOM (CycloneDX) per release; new dependencies need an ADR.
 - **Licence:** LGPL-2.1-or-later for ported code; upstream headers preserved; `PORTING.toml` maps each Rust item to `upstream_file:symbol@commit`.
 - **Agent isolation:** filesystem access through capability handles rooted at the job directory; model bundles and plug-ins load only by registered hash.

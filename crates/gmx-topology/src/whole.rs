@@ -41,6 +41,8 @@
 //! Not ported: screw boundaries, which upstream does not support here either, and the graph
 //! for SHAKE blocks (`bShakeOnly`), which nothing uses.
 
+use std::ops::Range;
+
 use gmx_core::pbc::{Pbc, PbcType, box_deformation_rate, correct_velocity_for_displacement};
 use gmx_core::{GmxError, GmxResult, IVec, Matrix3, RVec};
 
@@ -68,6 +70,8 @@ pub struct MoleculeGraph {
     /// Neighbours of each atom.
     edges: Vec<Vec<usize>>,
     parts: BondedParts,
+    /// From the first to the last atom with a neighbour (`edgeAtomBegin`, `edgeAtomEnd`).
+    connected: Range<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -78,7 +82,8 @@ enum Colour {
 }
 
 /// Adds the interactions of one kind (`mk_igraph`), with `part` only those that connect
-/// different parts. Returns whether there were any.
+/// different parts. Interactions of atoms behind the last one are left out. Returns whether
+/// there were any.
 fn add_edges(
     edges: &mut [Vec<usize>],
     kind: InteractionFunction,
@@ -89,6 +94,7 @@ fn add_edges(
     if num_atoms < 2 {
         return Ok(false);
     }
+    let n = edges.len();
     let mut added = false;
     let mut add = |a: usize, b: usize| {
         if !edges[a].contains(&b) {
@@ -97,14 +103,23 @@ fn add_edges(
         }
         added = true;
     };
-    let n = part.map_or(usize::MAX, <[usize]>::len);
     for entry in iatoms.chunks(num_atoms + 1) {
         let atoms = entry[1..]
             .iter()
-            .map(|&a| usize::try_from(a).ok().filter(|&a| a < n))
+            .map(|&a| usize::try_from(a).ok())
             .collect::<Option<Vec<usize>>>()
             .filter(|a| a.len() == num_atoms)
             .ok_or_else(|| bad("an interaction of a molecule with atoms it does not have"))?;
+        if atoms[0] >= n {
+            continue;
+        }
+        if atoms.iter().any(|&a| a >= n) {
+            return Err(GmxError::InconsistentInput(format!(
+                "Molecule in topology has atom numbers below and above natoms ({n}).\nYou are \
+                 probably trying to use a trajectory which does not match the first {n} atoms of \
+                 the run input file.\nYou can make a matching run input file with gmx convert-tpr."
+            )));
+        }
         if kind == InteractionFunction::Settle {
             add(atoms[0], atoms[1]);
             add(atoms[0], atoms[2]);
@@ -152,6 +167,18 @@ impl MoleculeGraph {
                 return Err(bad("an interaction of a molecule with atoms it does not have"));
             }
         }
+        Self::of_first_atoms(lists, num_atoms)
+    }
+
+    /// The graph of the first `num_atoms` atoms of a system (`mk_graph`). Interactions that
+    /// start at a later atom are left out.
+    ///
+    /// # Errors
+    /// `InconsistentInput` when an interaction that is needed has only a part of its atoms
+    /// there: a bond, or, if bonds do not connect all atoms, any other. GROMACS looks at the
+    /// first and the last atom of an interaction and has no defined result where only one in
+    /// the middle is missing.
+    pub fn of_first_atoms(lists: &InteractionLists, num_atoms: usize) -> GmxResult<Self> {
         let mut edges = vec![Vec::new(); num_atoms];
         let is_bond = |k: &InteractionFunction| k.is(category::CHEMICAL_BOND);
         for &kind in ALL_INTERACTION_FUNCTIONS.iter().filter(|k| is_bond(k)) {
@@ -167,7 +194,10 @@ impl MoleculeGraph {
                 }
             }
         }
-        Ok(Self { edges, parts })
+        let has_edge = |e: &Vec<usize>| !e.is_empty();
+        let begin = edges.iter().position(has_edge).unwrap_or(num_atoms);
+        let end = edges.iter().rposition(has_edge).map_or(num_atoms, |last| last + 1);
+        Ok(Self { edges, parts, connected: begin..end })
     }
 
     /// Whether bonds connect all atoms.
@@ -239,6 +269,32 @@ impl MoleculeGraph {
         Ok((shift, errors))
     }
 
+    /// Adds shifts to positions (`shift_self`). Atoms before the first and after the last that
+    /// is connected are left alone; for the others even a shift of 0 makes +0 of -0.
+    fn shift_positions(&self, shifts: &[IVec], b: &Matrix3, x: &mut [RVec]) {
+        let triclinic = b[1][0] != 0.0 || b[2][0] != 0.0 || b[2][1] != 0.0;
+        for (x, s) in x.iter_mut().zip(shifts).take(self.connected.end).skip(self.connected.start) {
+            let [tx, ty, tz] = s.map(|s| s as f32);
+            if triclinic {
+                x[0] = x[0] + tx * b[0][0] + ty * b[1][0] + tz * b[2][0];
+                x[1] = x[1] + ty * b[1][1] + tz * b[2][1];
+            } else {
+                x[0] += tx * b[0][0];
+                x[1] += ty * b[1][1];
+            }
+            x[2] += tz * b[2][2];
+        }
+    }
+
+    /// Positions with the shifts of [`Self::shifts`], which put bonded atoms next to each
+    /// other (`shift_x`).
+    #[must_use]
+    pub fn shifted(&self, shifts: &[IVec], b: &Matrix3, x: &[RVec]) -> Vec<RVec> {
+        let mut x = x.to_vec();
+        self.shift_positions(shifts, b, &mut x);
+        x
+    }
+
     fn check_lengths(
         &self,
         pbc_type: PbcType,
@@ -249,7 +305,8 @@ impl MoleculeGraph {
         let pbc = Pbc::new(pbc_type, b)?;
         let norm2 = |v: &RVec| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
         let mut longest = 0.0_f32;
-        for (i, neighbours) in self.edges.iter().enumerate() {
+        // GROMACS takes the wrong atom where the first ones have no neighbours: finding F-127.
+        for (i, neighbours) in self.edges[self.connected.clone()].iter().enumerate() {
             for &j in neighbours {
                 longest = longest.max(norm2(&pbc.dx(x[i], x[j])));
             }
@@ -297,31 +354,6 @@ fn neighbour_shift(dims: usize, b: &Matrix3, xi: &RVec, xj: &RVec, si: &IVec) ->
     shift
 }
 
-/// Adds shifts to positions (`shift_self`).
-fn shift_positions(shifts: &[IVec], b: &Matrix3, x: &mut [RVec]) {
-    let triclinic = b[1][0] != 0.0 || b[2][0] != 0.0 || b[2][1] != 0.0;
-    for (x, s) in x.iter_mut().zip(shifts) {
-        let [tx, ty, tz] = s.map(|s| s as f32);
-        if triclinic {
-            x[0] = x[0] + tx * b[0][0] + ty * b[1][0] + tz * b[2][0];
-            x[1] = x[1] + ty * b[1][1] + tz * b[2][1];
-        } else {
-            x[0] += tx * b[0][0];
-            x[1] += ty * b[1][1];
-        }
-        x[2] += tz * b[2][2];
-    }
-}
-
-/// Positions with shifts of [`MoleculeGraph::shifts`], which put bonded atoms next to each
-/// other (`shift_x`).
-#[must_use]
-pub fn shifted(shifts: &[IVec], b: &Matrix3, x: &[RVec]) -> Vec<RVec> {
-    let mut x = x.to_vec();
-    shift_positions(shifts, b, &mut x);
-    x
-}
-
 /// Makes all molecules whole (`do_pbc_mtop`). `deformation` has the velocities of the box
 /// and of the atoms in a box that deforms, which are corrected for the displacement.
 ///
@@ -361,7 +393,7 @@ pub fn make_molecules_whole(
             let (shifts, wrong) = graph.shifts(pbc_type, b, x)?;
             errors += wrong;
             let before = v.is_some().then(|| x.to_vec());
-            shift_positions(&shifts, b, x);
+            graph.shift_positions(&shifts, b, x);
             if let (Some(v), Some(before)) = (&mut v, before) {
                 for ((v, x), old) in v[range].iter_mut().zip(x.iter()).zip(&before) {
                     let moved = std::array::from_fn(|d| x[d] - old[d]);
