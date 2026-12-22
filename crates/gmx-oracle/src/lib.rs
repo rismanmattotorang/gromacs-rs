@@ -121,6 +121,8 @@ pub mod pme;
 #[cfg(gmx_oracle)]
 pub mod prep;
 #[cfg(gmx_oracle)]
+pub mod pull;
+#[cfg(gmx_oracle)]
 pub mod random;
 #[cfg(gmx_oracle)]
 pub mod table;

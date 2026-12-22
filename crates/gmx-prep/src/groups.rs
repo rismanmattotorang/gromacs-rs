@@ -41,9 +41,10 @@
 //!   group that is annealed without points reads in front of a list; both are an error here.
 //! * Group numbers are stored in a byte with 255 for "none". With more groups of one kind
 //!   GROMACS mixes them up; here that is an error.
-//! * The groups for pulling and enforced rotation are not ported, like their parameters.
+//! * The groups for enforced rotation are not ported, like their parameters.
 
 use gmx_core::{GmxError, GmxResult};
+use gmx_integrate::pull::PullType;
 use gmx_io::index::IndexGroup;
 use gmx_io::tpr::InputRec;
 use gmx_topology::{
@@ -55,6 +56,7 @@ use crate::parameter_checks::{
     COUPLING_INTERVAL, barostat, com_mode, coulomb, has_reference_temperature, integrator,
     is_andersen, is_full_electrostatics, is_velocity_verlet, nice_interval, pbc, thermostat, vdw,
 };
+use crate::pulling;
 use crate::run_parameters::{GroupNames, INTEGRATORS, THERMOSTATS};
 use crate::types::SymbolTable;
 use crate::warnings::Warnings;
@@ -298,6 +300,10 @@ pub fn assign_groups(
 
     let all_coupled = temperature_coupling(names, &mut a, ir, log, w)?;
     annealing(names, ir, w)?;
+    if let Some(pull) = &mut ir.pull_params {
+        let find = |name: &str| find(name, index, w);
+        pulling::assign_atoms(pull, &names.pull, index, num_atoms, find, log, w)?;
+    }
     if ir.e_swap_coords != 0 {
         swap_groups(ir, index, w)?;
     }
@@ -919,6 +925,33 @@ pub fn count_degrees_of_freedom(mtop: &Mtop, ir: &mut InputRec) -> GmxResult<f64
                 }
             }
             start += kind.atoms.len();
+        }
+    }
+
+    // Each group that a constraint keeps in place takes a half, by its first atom, and a fixed
+    // point leaves its half to the other.
+    let coordinates = ir.pull_params.iter().flat_map(|p| p.coord.iter().map(move |c| (p, c)));
+    for (pull, c) in coordinates.filter(|(_, c)| c.e_type == PullType::Constraint as i32) {
+        let mut taken = 0.5;
+        for group in c.group.iter().take(2) {
+            let group = usize::try_from(*group).ok().and_then(|g| pull.group.get(g));
+            let first = group.and_then(|g| g.ind.first()).copied();
+            let Some(atom) = first.and_then(|a| usize::try_from(a).ok()) else {
+                taken += 0.5;
+                continue;
+            };
+            of_coupling[coupling(atom)] -= taken;
+            of_center[center(atom)] -= taken;
+            if of_coupling[coupling(atom)] < 0.0 {
+                let kind = &groups.groups[AtomGroupType::TemperatureCoupling as usize];
+                let name = kind.get(coupling(atom)).and_then(|n| usize::try_from(*n).ok());
+                let name = name.and_then(|n| groups.group_names.get(n));
+                return Err(error(&format!(
+                    "Center of mass pulling constraints caused the number of degrees of freedom \
+                     for temperature coupling group {} to be negative",
+                    name.map_or("", String::as_str)
+                )));
+            }
         }
     }
 

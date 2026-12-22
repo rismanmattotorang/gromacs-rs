@@ -101,6 +101,10 @@ pub(crate) mod integrator {
     pub(crate) fn is_velocity_verlet(i: i32) -> bool {
         matches!(i, VV | VV_AVEK)
     }
+    /// `EI_ENERGY_MINIMIZATION`.
+    pub(crate) fn is_energy_minimization(i: i32) -> bool {
+        matches!(i, 1 | 2 | 6)
+    }
     /// `EI_MD`.
     pub(crate) fn is_md(i: i32) -> bool {
         i == MD || is_velocity_verlet(i) || i == MIMIC

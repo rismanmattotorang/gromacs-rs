@@ -140,6 +140,10 @@ fn compare(dir: &Path, text: &str, files: &Files, settings: &Settings) -> Outcom
     match &ours {
         Err(GmxError::NotImplemented(_)) => return Outcome::Skipped,
         Err(e) if undefined(e.message()) => return Outcome::Skipped,
+        // GROMACS then uses a dimension of -1.
+        Err(e) if e.message().contains("cosine weighting without a periodic dimension") => {
+            return Outcome::Skipped;
+        }
         // The number of degrees of freedom is 0, and so is what it is divided by.
         Err(e) if e.message() == "The Verlet buffer needs a temperature" => {
             return Outcome::Skipped;
@@ -230,11 +234,11 @@ fn systems() -> Vec<(PathBuf, PathBuf, Option<PathBuf>)> {
 
 /// Parameters by name.
 #[derive(Debug, Default)]
-struct Mdp(BTreeMap<&'static str, String>);
+struct Mdp(BTreeMap<String, String>);
 
 impl Mdp {
-    fn set(&mut self, name: &'static str, value: impl Into<String>) {
-        self.0.insert(name, value.into());
+    fn set(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        self.0.insert(name.into(), value.into());
     }
     fn get(&self, name: &str) -> &str {
         self.0.get(name).map_or("", String::as_str)
@@ -607,6 +611,238 @@ fn random_parameters_give_the_same_input_a() {
 #[test]
 fn random_parameters_give_the_same_input_b() {
     random_cases("grompp-b", 77, 200, 55);
+}
+
+/// An index file with the whole system and `count` groups `p1`, `p2`, …; returns their sizes.
+fn pull_index(g: &mut Gen, file: &Path, num_atoms: usize, count: usize) -> Vec<usize> {
+    let mut text = "[ System ]\n".to_owned();
+    (1..=num_atoms).for_each(|a| text += &format!("{a}\n"));
+    let mut sizes = Vec::new();
+    for i in 1..=count {
+        let most = g.pick(&[1, 3, 6, 6, 20, num_atoms]).min(num_atoms);
+        let size = 1 + g.below(most as u64) as usize;
+        let first = 1 + g.below((num_atoms - size + 1) as u64) as usize;
+        text += &format!("[ p{i} ]\n");
+        (first..first + size).for_each(|a| text += &format!("{a}\n"));
+        sizes.push(size);
+    }
+    if g.chance(0.02) {
+        text += "[ p1 ]\n1\n[ none ]\n[ beyond ]\n1 1000000\n";
+    }
+    std::fs::write(file, text).unwrap();
+    sizes
+}
+
+/// Parameters of pulling on groups `p1`, `p2`, … of these sizes.
+fn pulling(g: &mut Gen, m: &mut Mdp, sizes: &[usize]) {
+    const GEOMETRIES: [&str; 8] = [
+        "distance",
+        "direction",
+        "cylinder",
+        "direction-periodic",
+        "direction-relative",
+        "angle",
+        "dihedral",
+        "angle-axis",
+    ];
+    const TYPES: [&str; 5] =
+        ["umbrella", "constraint", "constant-force", "flat-bottom", "flat-bottom-high"];
+    // Whether some of the values are wrong.
+    let odd = g.chance(0.3);
+    m.set("pull", "yes");
+    let options: [(&str, &[&str]); 10] = [
+        ("cylinder-r", &["0.5", "1.2", "x"]),
+        ("constr-tol", &["1e-5", "0.001"]),
+        ("print-com", &["yes", "no"]),
+        ("print-ref-value", &["yes", "no"]),
+        ("print-components", &["yes", "maybe"]),
+        ("nstxout", &["10", "0", "1.5"]),
+        ("nstfout", &["10", "0"]),
+        ("pbc-ref-prev-step-com", &["yes", "yes", "no"]),
+        ("xout-average", &["yes", "no"]),
+        ("fout-average", &["yes", "no"]),
+    ];
+    for (name, values) in options {
+        if g.chance(0.15) {
+            // The last value of some is wrong.
+            let value = if !odd || g.chance(0.9) { values[0] } else { g.pick(values) };
+            m.set(format!("pull-{name}"), value);
+        }
+    }
+    let count = sizes.len();
+    m.set("pull-ngroups", if odd && g.chance(0.05) { "0".into() } else { count.to_string() });
+    for (i, size) in sizes.iter().enumerate() {
+        let i = i + 1;
+        let names = ["none", "beyond", "missing", "P1", ""];
+        let name = if odd && g.chance(0.03) { g.pick(&names).to_owned() } else { format!("p{i}") };
+        m.set(format!("pull-group{i}-name"), name);
+        if g.chance(0.4) || *size > 100 {
+            let atom = g.below(sizes[i - 1] as u64 + 1) as i64;
+            let atom = if g.chance(0.04) { -1 } else { atom };
+            m.set(format!("pull-group{i}-pbcatom"), atom.to_string());
+        }
+        if *size <= 100 && g.chance(0.1) {
+            let n = if odd && g.chance(0.2) { size + 1 } else { *size };
+            let weights: Vec<String> = (0..n).map(|_| g.int(1, 30).to_string()).collect();
+            m.set(format!("pull-group{i}-weights"), weights.join(" "));
+        }
+    }
+    let coordinates = g.int(1, 3);
+    m.set("pull-ncoords", coordinates.to_string());
+    let mut cylinders = true;
+    for i in 1..=coordinates {
+        let mut set = |name: &str, value: String| m.set(format!("pull-coord{i}-{name}"), value);
+        let mut geometry = g.pick(&GEOMETRIES);
+        // GROMACS mixes up the cylinders after a coordinate without one (F-149).
+        if geometry == "cylinder" && !cylinders {
+            geometry = "direction";
+        }
+        cylinders &= geometry == "cylinder";
+        let periodic = ["distance", "direction", "direction-periodic"].contains(&geometry);
+        set("geometry", geometry.into());
+        let mut kind = g.pick(&TYPES);
+        if kind == "constraint" && !periodic && !(odd && g.chance(0.2)) {
+            kind = "umbrella";
+        }
+        set("type", kind.into());
+        let needed = match geometry {
+            "dihedral" => 6,
+            "angle" | "direction-relative" => 4,
+            _ => 2,
+        };
+        let mut groups: Vec<usize> =
+            (0..needed).map(|_| 1 + g.below(count as u64) as usize).collect();
+        for n in 1..needed {
+            if groups[n] == groups[n - 1] && !(odd && g.chance(0.2)) {
+                groups[n] = groups[n] % count + 1;
+            }
+        }
+        if geometry != "cylinder" && g.chance(0.15) {
+            groups[0] = 0;
+        }
+        if odd && g.chance(0.03) {
+            groups.push(1);
+        }
+        if odd && g.chance(0.03) {
+            groups[1] = g.pick(&[0, count + 1]);
+        }
+        let groups: Vec<String> = groups.iter().map(ToString::to_string).collect();
+        set("groups", groups.join(" "));
+        let mut dim = "Y Y Y";
+        if geometry != "dihedral" && g.chance(0.3) || odd && g.chance(0.1) {
+            let all = ["Y Y N", "yes no yes", "N N Y", "n y n", "N N N", "Y Y", "Y ? Y"];
+            let sound = if geometry.starts_with("angle") { 2 } else { 4 };
+            dim = g.pick(&all[..if odd { 7 } else { sound }]);
+            set("dim", dim.into());
+        }
+        let has_vector =
+            ["direction", "cylinder", "direction-periodic", "angle-axis"].contains(&geometry);
+        if has_vector && !(odd && g.chance(0.05)) || g.chance(0.05) {
+            let along = match dim {
+                "N N Y" => "0 0 -2",
+                "Y Y N" => "1 0.3 0",
+                "yes no yes" => "0.1 0 1",
+                "n y n" => "0 1 0",
+                _ if odd => g.pick(&["0 0 1", "1 2 3", "0 1 0", "1 0 0 0", "1 1"]),
+                _ => g.pick(&["0 0 1", "1 2 3", "0 -1 0"]),
+            };
+            set("vec", if odd && g.chance(0.1) { "0 0 1" } else { along }.into());
+        }
+        if groups[0] == "0" && g.chance(0.7) || odd && g.chance(0.03) {
+            let all = ["1 1 1", "0.5 1.5 2", "3 2 1", "0 0"];
+            set("origin", g.pick(&all[..if odd { 4 } else { 3 }]).into());
+        }
+        if g.chance(0.7) {
+            set("start", "yes".into());
+        }
+        if g.chance(0.5) {
+            let all = ["0.5", "0.1", "0", "1.2", "30", "-0.2", "-10", "200"];
+            set("init", g.pick(&all[..if odd { 8 } else { 5 }]).into());
+        }
+        for (name, values) in
+            [("rate", ["0.6", "-0.01", "0"]), ("k", ["1000", "50", "0"]), ("kB", ["5", "0", "z"])]
+        {
+            if g.chance(0.4) {
+                set(name, values[if !odd || g.chance(0.9) { 0 } else { 2 }].into());
+            }
+        }
+    }
+}
+
+#[test]
+fn random_pulling_gives_the_same_input() {
+    const COUNT: usize = 1000;
+    let dir = Scratch::new("grompp-pull");
+    let systems = systems();
+    let vector_units = vector_units();
+    let mut g = Gen::new(151);
+    let (mut prepared, mut refused) = (0, 0);
+    for _ in 0..COUNT {
+        let (topology, structure, _) = &systems[g.below(systems.len() as u64) as usize];
+        let text = std::fs::read(structure).unwrap();
+        let text = String::from_utf8_lossy(&text);
+        let num_atoms = text.lines().nth(1).and_then(|l| l.trim().parse().ok());
+        let Some(num_atoms) = num_atoms.filter(|n| *n > 5) else { continue };
+        let index = dir.0.join("pull.ndx");
+        let count = g.int(2, 7) as usize;
+        let sizes = pull_index(&mut g, &index, num_atoms, count);
+        let known = ["System".to_owned(), "p1".to_owned(), "p2".to_owned()];
+        let mut mdp = if g.chance(0.25) {
+            parameters(&mut g, &known, topology)
+        } else {
+            let mut m = Mdp::default();
+            for (name, value) in [("rlist", "0.6"), ("rcoulomb", "0.6"), ("rvdw", "0.6")] {
+                m.set(name, value);
+            }
+            m.set("integrator", g.pick(&["md", "md", "sd", "bd", "md-vv", "steep"]));
+            m.set("ld-seed", "17");
+            m.set("gen-seed", "17");
+            m.set("tc-grps", "System");
+            m.set("tcoupl", g.pick(&["v-rescale", "no"]));
+            m.set("tau-t", "0.5");
+            m.set("ref-t", "300");
+            m.set("compressibility", "4.5e-5");
+            if g.chance(0.15) {
+                // So much output that there is a note of its size.
+                m.set("nsteps", "500000000");
+                m.set("nstlog", "10");
+            }
+            m.set("tinit", g.pick(&["0", "10"]));
+            m.set("init-step", g.pick(&["0", "1000"]));
+            if g.chance(0.4) {
+                m.set("free-energy", "yes");
+                if g.chance(0.3) {
+                    m.set("init-lambda", "0.3");
+                } else {
+                    m.set("init-lambda-state", "1");
+                    m.set("fep-lambdas", "0 0.2 1");
+                    m.set("mass-lambdas", "0 0.9 1");
+                }
+            }
+            m
+        };
+        pulling(&mut g, &mut mdp, &sizes);
+        let files = Files {
+            structure: structure.clone(),
+            topology: topology.clone(),
+            restraints: structure.clone(),
+            index: Some(index),
+            ..Files::default()
+        };
+        let settings = Settings {
+            verbose: g.chance(0.3),
+            max_warnings: g.pick(&[99, 99, 99, 0]),
+            vector_units,
+            ..Settings::default()
+        };
+        match compare(&dir.0, &mdp.text(), &files, &settings) {
+            Outcome::Prepared => prepared += 1,
+            Outcome::Refused => refused += 1,
+            Outcome::Skipped => {}
+        }
+    }
+    println!("{prepared} of {COUNT} prepared, {refused} refused by both");
+    assert!(prepared >= 100 && refused >= 100, "{prepared} prepared, {refused} refused");
 }
 
 /// Topologies with all kinds of interactions and virtual sites, and atoms in random places.

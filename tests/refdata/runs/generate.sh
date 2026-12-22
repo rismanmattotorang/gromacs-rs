@@ -57,6 +57,8 @@ make() {
     cp "$name.run$part.edr" "$OUT/$name.edr"
     cp "$name.run$part.trr" "$OUT/$name.trr"
     for ext in ${MORE:-}; do cp "$name.run$part.$ext" "$OUT/$name.$ext"; done
+    # The comments tell of the time and the directory.
+    for file in ${PULL:-}; do sed '/^#/d' "$name.run${part}_$file.xvg" > "$OUT/$name.$file.xvg"; done
     cp "$name.run$part.log" "${KEEP_LOGS:-$WORK}/$name.log" 2>/dev/null || true
     echo "ok    $name"
 }
@@ -158,6 +160,91 @@ make cpt-vv-mttk      spc216 "integrator=md-vv;$FLEXIBLE;tcoupl=nose-hoover;pcou
 make cpt-avek         spc216 "integrator=md-vv-avek;tcoupl=nose-hoover;nsttcouple=1;nstpcouple=1;nh-chain-length=4"
 make cpt-avek-mttk    spc216 "integrator=md-vv-avek;$FLEXIBLE;tcoupl=nose-hoover;pcoupl=mttk;nsttcouple=1;nstpcouple=1;nh-chain-length=4"
 HALF=""
+
+# Pulling. Water molecules near each other are the groups in the first system, and a peptide with
+# virtual sites in the second.
+mkdir pull
+cp "$DB/spc216.gro" pull/spc216.gro
+cp "$DB/spc216.top" pull/spc216.top
+cp "$DB/alanine_vsite_solvated.gro" pull/alanine.gro
+cp "$DB/alanine_vsite_solvated.top" pull/alanine.top
+cp "$DB"/*.itp pull
+awk 'FNR == 1 { file++ }
+    file == 1 && FNR > 2 && NF > 4 {
+        for (g = 1; g <= 6; g++) {
+            split(centres, c, " ")
+            d = 0
+            for (k = 0; k < 3; k++) { x = substr($0, 21 + 8 * k, 8) - c[3 * g - 2 + k]; d += x * x }
+            if (d < 0.09) group[g] = group[g] " " FNR - 2
+        }
+        all = all " " FNR - 2
+    }
+    END {
+        print "[ System ]"; n = split(all, a, " "); for (i = 1; i <= n; i++) print a[i]
+        for (g = 1; g <= 6; g++) { print "[ " substr("ABCDEF", g, 1) " ]"; n = split(group[g], a, " "); for (i = 1; i <= n; i++) print a[i] }
+    }' centres="0.5 0.5 0.5 1.1 0.6 0.5 1.2 1.3 0.6 0.5 1.3 1.0 1.4 0.5 1.3 0.4 0.6 1.4" \
+    pull/spc216.gro > pull/spc216.ndx
+printf 'r 60\nq\n' | "$GMX" -quiet make_ndx -f pull/alanine.gro -o pull/alanine.ndx > pull.log 2>&1
+DB="$WORK/pull"
+# number type geometry groups "more, with commas"
+coord() {
+    printf ';pull-coord%s-type=%s;pull-coord%s-geometry=%s;pull-coord%s-groups=%s' \
+        "$1" "$2" "$1" "$3" "$1" "$4"
+    for item in $5; do printf ';pull-coord%s-%s' "$1" "$(echo "$item" | tr , ' ')"; done
+}
+# number of coordinates, "settings"
+pull() {
+    printf 'pull=yes;pull-ngroups=7;pull-group1-name=A;pull-group2-name=B;pull-group3-name=C;pull-group4-name=D;pull-group5-name=E;pull-group6-name=F;pull-group7-name=System;pull-ncoords=%s;%s' "$1" "$2"
+}
+PRINT="pull-print-com=yes;pull-print-ref-value=yes;pull-print-components=yes;pull-nstxout=2;pull-nstfout=5"
+PULL="pullx pullf"
+make pull-distances   spc216 "integrator=md;$PME;tcoupl=v-rescale;pcoupl=c-rescale;$(pull 4 "$PRINT")\
+$(coord 1 umbrella distance '1 2' 'start=yes k=1000 rate=2')\
+$(coord 2 flat-bottom distance '3 4' 'init=0.1 k=500 dim=Y,Y,N')\
+$(coord 3 constant-force distance '2 3' 'k=-300')\
+$(coord 4 flat-bottom-high direction '5 6' 'init=2 k=400 vec=1,1,0.5')"
+make pull-angles      spc216 "integrator=md;nstcalcenergy=5;nstenergy=5;$(pull 3 "$PRINT")\
+$(coord 1 umbrella angle '2 1 2 3' 'init=80 k=300')\
+$(coord 2 umbrella dihedral '1 2 2 3 3 4' 'init=170 rate=50 k=200')\
+$(coord 3 umbrella angle-axis '5 6' 'init=20 k=250 vec=1,0,1')"
+make pull-cylinder    spc216 "integrator=md;$PME;$(pull 2 "$PRINT;pull-cylinder-r=0.6")\
+$(coord 1 umbrella cylinder '7 1' 'start=yes k=1000 rate=1 vec=0,0,1')\
+$(coord 2 umbrella direction-periodic '2 3' 'init=1.5 k=300 vec=0,1,0')"
+make pull-cosine      spc216 "integrator=md;$PME;$(pull 1 "$PRINT;pull-group7-pbcatom=-1")\
+$(coord 1 umbrella distance '7 1' 'init=0.3 k=1000 dim=N,N,Y')"
+make pull-absolute    spc216 "integrator=md;$(pull 1 "$PRINT;pull-group1-weights=$(seq -s ' ' 1 9)")\
+$(coord 1 umbrella distance '0 2' 'origin=1,1,1 init=0.2 k=1000')"
+make pull-constraint  spc216 "integrator=md;$PME;tcoupl=v-rescale;pcoupl=c-rescale;$(pull 3 "$PRINT")\
+$(coord 1 constraint distance '1 2' 'start=yes rate=2')\
+$(coord 2 constraint direction '3 4' 'start=yes vec=0,1,1')\
+$(coord 3 umbrella distance '5 6' 'start=yes k=1000')"
+# No other constraints in the system.
+make pull-only-constraint spc216 "integrator=sd;tau-t=1;$FLEXIBLE;$(pull 1 "$PRINT")\
+$(coord 1 constraint distance '1 2' 'start=yes rate=2')"
+make pull-sd          spc216 "integrator=sd;tau-t=1;pcoupl=parrinello-rahman;nstpcouple=10;$(pull 1 "$PRINT")\
+$(coord 1 constraint distance '1 2' 'start=yes')"
+make pull-vv          spc216 "integrator=md-vv;tcoupl=v-rescale;$(pull 2 "$PRINT;pull-pbc-ref-prev-step-com=yes;pull-group7-pbcatom=324")\
+$(coord 1 constraint distance '1 2' 'start=yes')\
+$(coord 2 umbrella distance '3 7' 'start=yes k=1000')"
+make pull-mttk        spc216 "integrator=md-vv;$FLEXIBLE;tcoupl=nose-hoover;pcoupl=mttk;nsttcouple=1;nstpcouple=1;$(pull 1 "$PRINT")\
+$(coord 1 constraint distance '1 2' 'start=yes rate=1')"
+make pull-bd          spc216 "integrator=bd;tau-t=0.02;define=-DFLEXIBLE;dt=0.00005;bd-fric=0;$(pull 1 "$PRINT")\
+$(coord 1 umbrella distance '1 2' 'start=yes k=1000')"
+make pull-peptide     alanine "integrator=md;$SOLUTE;$PME;tcoupl=v-rescale;define=-DPOSRES_WATER;pull=yes;pull-ngroups=2;pull-group1-name=Protein;pull-group2-name=r_60;pull-ncoords=1;$PRINT\
+$(coord 1 umbrella distance '1 2' 'start=yes k=2000 rate=5')"
+make pull-fep         spc216 "integrator=md;$PME;free-energy=yes;init-lambda-state=1;fep-lambdas=0 0.4 1;restraint-lambdas=0 0.5 1;nstdhdl=5;separate-dhdl-file=no;$(pull 2 "$PRINT")\
+$(coord 1 umbrella distance '1 2' 'init=0.5 k=1000 kb=2000')\
+$(coord 2 constant-force direction '3 4' 'k=100 kb=0 vec=1,0,0')"
+HALF=10
+make cpt-pull         spc216 "integrator=md;tcoupl=v-rescale;$(pull 2 "$PRINT;pull-nstxout=4;pull-nstfout=3;pull-xout-average=yes;pull-fout-average=yes;pull-pbc-ref-prev-step-com=yes;pull-group7-pbcatom=324")\
+$(coord 1 constraint distance '1 2' 'start=yes')\
+$(coord 2 umbrella distance '3 7' 'start=yes k=1000 rate=1')"
+make cpt-vv-pull      spc216 "integrator=md-vv;tcoupl=v-rescale;$(pull 2 "$PRINT;pull-pbc-ref-prev-step-com=yes;pull-group7-pbcatom=324")\
+$(coord 1 constraint distance '1 2' 'start=yes rate=1')\
+$(coord 2 umbrella distance '3 7' 'start=yes k=1000 rate=1')"
+HALF=""
+PULL=""
+DB="$ROOT/vendors/gromacs/src/testutils/simulationdatabase"
 
 # Distance and orientation restraints: a protein in vacuum, with some distances to restrain.
 mkdir nmr

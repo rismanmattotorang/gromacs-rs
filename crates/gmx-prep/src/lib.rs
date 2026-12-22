@@ -42,6 +42,7 @@ mod morse;
 pub mod parameter_checks;
 pub mod pdb2gmx;
 pub mod principal_axes;
+pub mod pulling;
 mod reference_positions;
 pub mod run_parameters;
 mod scan;

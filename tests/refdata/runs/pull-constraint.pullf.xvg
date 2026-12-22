@@ -1,0 +1,18 @@
+@    title "Pull force"
+@    xaxis  label "Time (ps)"
+@    yaxis  label "Force (kJ/mol/nm)"
+@TYPE xy
+@ view 0.15, 0.15, 0.75, 0.85
+@ legend on
+@ legend box on
+@ legend loctype view
+@ legend 0.78, 0.8
+@ legend length 2
+@ s0 legend "1"
+@ s1 legend "2"
+@ s2 legend "3"
+0.0000	1248.27	395.52	0.0241263
+0.0100	236.858	191.853	-1.16784
+0.0200	464.153	28.6545	-0.948847
+0.0300	616.103	36.9556	-0.910133
+0.0400	655.919	546.937	-0.469823

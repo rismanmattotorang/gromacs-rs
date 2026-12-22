@@ -160,11 +160,46 @@ fn free_energy_goes_to_a_file() {
     assert!(!dir.path("dhdl.xvg").exists());
 }
 
+/// The files of pulling have the names and headers of upstream; `runs.rs` compares the numbers.
+#[test]
+fn pulling_goes_to_files() {
+    const NAME: &str = "pull-distances";
+    let dir = Scratch::new("pull");
+    dir.mdrun(NAME, "").unwrap();
+    for file in ["pullx.xvg", "pullf.xvg"] {
+        let ours = dir.log(file);
+        let theirs = std::fs::read_to_string(input(&format!("{NAME}.{file}"))).unwrap();
+        let columns = |s: &str| -> Vec<(String, usize)> {
+            let lines = s.lines().filter(|l| !l.starts_with('#'));
+            lines
+                .map(|l| match l.split_once('\t') {
+                    Some((time, rest)) => (time.to_owned(), rest.split('\t').count()),
+                    None => (l.to_owned(), 0),
+                })
+                .collect()
+        };
+        assert_eq!(columns(&ours), columns(&theirs));
+    }
+    let end = Checkpoint::read(&dir.path("state.cpt")).unwrap();
+    let names: Vec<&str> = end.output_files.iter().map(|f| f.name.as_str()).collect();
+    assert!(names.ends_with(&["pullx.xvg", "pullf.xvg"]), "{names:?}");
+    // With one name for all files, these two get another end.
+    let dir = Scratch::new("pull-deffnm");
+    dir.mdrun(NAME, "-nsteps 1 -deffnm a.b -noappend").unwrap();
+    assert!(dir.path("a.b.part0001_pullx.xvg").exists(), "{:?}", dir.names());
+    assert!(dir.path("a.b.part0001_pullf.xvg").exists());
+    let dir = Scratch::new("pull-names");
+    dir.mdrun(NAME, "-nsteps 1 -deffnm a -px b").unwrap();
+    assert!(dir.path("b.xvg").exists() && dir.path("a.xvg").exists());
+    let error = dir.mdrun(NAME, "-nsteps 1 -px c -pf c").unwrap_err().to_string();
+    assert!(error.contains("Identical pull_x and pull_f output filenames c.xvg"), "{error}");
+}
+
 /// A run that ended after a checkpoint goes on from there, and its files are those of the
 /// run without interruption, whatever had been written after the checkpoint.
 #[test]
 fn an_appended_run_gives_the_same_files() {
-    for name in ["mdrun-files", "md-nosehoover", "vv-nosehoover", "sd", "cpt-fep"] {
+    for name in ["mdrun-files", "md-nosehoover", "vv-nosehoover", "sd", "cpt-fep", "cpt-pull"] {
         let dir = Scratch::new(&format!("append-{name}"));
         dir.mdrun(name, "-deffnm run -cpt 0 -cpnum").unwrap();
         let files: Vec<String> = dir.names().into_iter().filter(|n| !n.ends_with("cpt")).collect();

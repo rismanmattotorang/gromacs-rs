@@ -41,6 +41,7 @@ fn settings(algorithm: ConstraintAlgorithm) -> ConstraintSettings {
         delta_lambda: 0.0,
         freeze: Vec::new(),
         max_warn: 0,
+        with_others: false,
     }
 }
 
@@ -117,8 +118,9 @@ fn a_step_restores_lengths_and_keeps_momentum() {
             let (mut prime, mut v) = (free.clone(), vec![[0.0; 3]; 6]);
             let mut virial = [[1.0; 3]; 3];
             let (v_out, w) = (Some(&mut v[..]), Some(&mut virial));
-            let r =
-                c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut prime, v_out, None, w).unwrap();
+            let r = c
+                .apply_to_positions(&mtop, STEP, &BOX, &x, &mut prime, v_out, None, w, None)
+                .unwrap();
             assert!(r.ok, "{r:?}");
             for (i, j, length) in PAIRS {
                 let d = difference(prime[i], prime[j]);
@@ -179,7 +181,7 @@ fn frozen_dimensions_have_no_velocity() {
     let expected = [false, false, true, false, true, false];
     let mut v = vec![[1.0, 2.0, 3.0]; 6];
     let (mut prime, v_out) = (x.clone(), Some(&mut v[..]));
-    c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut prime, v_out, None, None).unwrap();
+    c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut prime, v_out, None, None, None).unwrap();
     assert_eq!(zero(&v), expected);
     let mut v = vec![[1.0, 2.0, 3.0]; 6];
     let mut derivative = v.clone();
@@ -208,7 +210,7 @@ fn a_run_starts_with_constrained_positions_and_velocities() {
         let mut c = ready(&mtop, set, &[]);
         let mut x = moved(&mut g, &start(), 0.002);
         let mut v = moved(&mut g, &[[0.0; 3]; 6], 0.5);
-        let reports = c.constrain_start(&mtop, &BOX, &mut x, &mut v, 0.0).unwrap();
+        let reports = c.constrain_start(&mtop, &BOX, &mut x, &mut v, 0.0, None).unwrap();
         assert_eq!(reports.len(), if average_kinetic { 3 } else { 2 });
         assert!(reports.iter().all(|r| r.ok));
         for (i, j, length) in PAIRS {
@@ -228,7 +230,7 @@ fn a_run_starts_with_constrained_positions_and_velocities() {
     let set = ConstraintSettings { state_velocity: false, ..settings(ConstraintAlgorithm::Lincs) };
     let mut v = [[1.0, 2.0, 3.0]; 6];
     let mut c = ready(&mtop, set, &[]);
-    assert_eq!(c.constrain_start(&mtop, &BOX, &mut start(), &mut v, 0.0).unwrap().len(), 1);
+    assert_eq!(c.constrain_start(&mtop, &BOX, &mut start(), &mut v, 0.0, None).unwrap().len(), 1);
     assert_eq!(v, [[1.0, 2.0, 3.0]; 6]);
 }
 
@@ -243,7 +245,8 @@ fn a_bad_start_is_reported() {
     for _ in 0..200 {
         let mut x = moved(&mut g, &start(), 0.15);
         x[3..].copy_from_slice(&start()[3..]);
-        let reports = c.constrain_start(&mtop, &BOX, &mut x, &mut [[0.0; 3]; 6], 0.0).unwrap();
+        let reports =
+            c.constrain_start(&mtop, &BOX, &mut x, &mut [[0.0; 3]; 6], 0.0, None).unwrap();
         let first = reports[0].lincs.as_ref().unwrap();
         assert!(first.warnings.is_empty());
         warned += usize::from(first.warn && !reports[0].ok);
@@ -285,7 +288,7 @@ fn wrong_input_is_refused() {
 
     let mut c = Constraints::new(&mtop, settings(Lincs)).unwrap().unwrap();
     let mut out = x.clone();
-    assert!(c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None).is_err());
+    assert!(c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None, None).is_err());
     assert!(c.set_atoms(&mtop, &top, &MASSES[1..], &inverse, 0.0, &[]).is_err());
     assert!(c.set_atoms(&mtop, &top, &MASSES, &inverse, 0.0, &[0; 5]).is_err());
     assert!(c.set_atoms(&mtop, &top, &MASSES, &inverse, 0.0, &[0; 6]).is_err());
@@ -297,7 +300,7 @@ fn wrong_input_is_refused() {
         let mut positions = |step, x: &[RVec], out: &mut [RVec], v, virial: bool| {
             let mut w = [[0.0; 3]; 3];
             let w = virial.then_some(&mut w);
-            c.apply_to_positions(&mtop, step, &BOX, x, out, v, None, w).is_ok()
+            c.apply_to_positions(&mtop, step, &BOX, x, out, v, None, w, None).is_ok()
         };
         assert!(positions(STEP, &x, &mut out, None, true));
         assert!(!positions(half, &x, &mut out, None, true));
@@ -333,7 +336,7 @@ fn failures_are_reported() {
         let mut c = ready(&mtop, set, &[]);
         for call in 0..=calls {
             let mut out = far.clone();
-            let r = c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None);
+            let r = c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None, None);
             if call < calls {
                 let r = r.unwrap();
                 assert!(!r.ok && r.settle_failed && !r.shake_failed);
@@ -345,7 +348,7 @@ fn failures_are_reported() {
     let mut c = ready(&mtop, settings(ConstraintAlgorithm::Shake), &[]);
     let mut out = x.clone();
     out[1] = [2.95, 0.5, 1.7];
-    let r = c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None).unwrap();
+    let r = c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None, None).unwrap();
     assert!(!r.ok && r.shake_failed && !r.settle_failed);
 
     // SHAKE cannot get velocities like these below the tolerance, and gives up (F-75).
@@ -363,6 +366,6 @@ fn failures_are_reported() {
     // Upstream does not come back from distances like this one.
     let mut out = x.clone();
     out[1] = [1e30, 0.0, 0.0];
-    let r = c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None).unwrap();
+    let r = c.apply_to_positions(&mtop, STEP, &BOX, &x, &mut out, None, None, None, None).unwrap();
     assert!(!r.ok && r.shake_failed);
 }

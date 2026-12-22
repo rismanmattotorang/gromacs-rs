@@ -69,6 +69,7 @@ use gmx_integrate::dynamics::{
 };
 use gmx_integrate::energy::dhdl::dhdl_header;
 use gmx_integrate::list_tuning::{PLAIN_CLUSTERS, pbc_type, tune_pair_list};
+use gmx_integrate::pull::output::{PullFile, header as pull_header, writes_file};
 use gmx_integrate::walls::read_wall_tables;
 use gmx_io::cpt::{Checkpoint, OutputFile};
 use gmx_io::ctext::format_general;
@@ -87,7 +88,7 @@ use gmx_topology::whole::make_molecules_whole;
 
 use crate::options::{Kind, Opt, Options, help, say};
 
-const OPTIONS: [Opt; 31] = [
+const OPTIONS: [Opt; 33] = [
     Opt { name: "s", kind: Kind::Value(Some("topol.tpr")), help: "run input" },
     Opt { name: "cpi", kind: Kind::OptionalValue("state.cpt"), help: "checkpoint to go on from" },
     Opt { name: "o", kind: Kind::Value(Some("traj.trr")), help: "trajectory" },
@@ -96,6 +97,8 @@ const OPTIONS: [Opt; 31] = [
     Opt { name: "c", kind: Kind::Value(Some("confout.gro")), help: "final structure" },
     Opt { name: "e", kind: Kind::Value(Some("ener.edr")), help: "energies" },
     Opt { name: "dhdl", kind: Kind::Value(Some("dhdl.xvg")), help: "dH/dlambda and energies" },
+    Opt { name: "px", kind: Kind::Value(Some("pullx.xvg")), help: "pull coordinates" },
+    Opt { name: "pf", kind: Kind::Value(Some("pullf.xvg")), help: "forces of pulling" },
     Opt { name: "g", kind: Kind::Value(Some("md.log")), help: "log" },
     Opt {
         name: "table",
@@ -148,6 +151,8 @@ pub(crate) fn failed(what: &str, path: &Path) -> impl FnOnce(std::io::Error) -> 
     move |e| GmxError::FileIo(format!("cannot {what} {path}: {e}"))
 }
 
+const PULL_FILES: [PullFile; 2] = [PullFile::Coordinates, PullFile::Forces];
+
 /// The names of the files of a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Names {
@@ -160,6 +165,10 @@ struct Names {
     structure: PathBuf,
     energies: PathBuf,
     free_energy: PathBuf,
+    /// Coordinates and forces of pulling, before [`Self::pull_files`].
+    pull: [PathBuf; 2],
+    /// One of these was given.
+    pull_is_set: bool,
     log: PathBuf,
     /// The tables of walls have this name with those of the groups added.
     wall_tables: PathBuf,
@@ -200,6 +209,8 @@ impl Names {
             structure: name("c", "gro")?,
             energies: name("e", "edr")?,
             free_energy: name("dhdl", "xvg")?,
+            pull: [name("px", "xvg")?, name("pf", "xvg")?],
+            pull_is_set: options.is_set("px") || options.is_set("pf"),
             log: name("g", "log")?,
             wall_tables: name("table", "xvg")?,
         })
@@ -207,7 +218,10 @@ impl Names {
 
     /// The output files, but for checkpoints, get the number of the part in their name.
     fn number(&mut self, part: i32) {
+        let [pull_x, pull_f] = &mut self.pull;
         for path in [
+            pull_x,
+            pull_f,
             &mut self.trajectory,
             &mut self.compressed,
             &mut self.structure,
@@ -220,6 +234,32 @@ impl Names {
             end.push(extension);
             path.set_extension(end);
         }
+    }
+
+    /// The files for the coordinates and the forces of pulling, as far as the run has them
+    /// (`init_pull_output_files`).
+    fn pull_files(&self, ir: &InputRec) -> GmxResult<[Option<PathBuf>; 2]> {
+        let Some(params) = ir.pull_params.as_ref().filter(|_| ir.pull) else {
+            return Ok([None, None]);
+        };
+        let [x, f] = &self.pull;
+        let wanted = PULL_FILES.map(|file| writes_file(params, file));
+        if wanted == [true; 2] && x == f {
+            if self.pull_is_set {
+                let name = x.display();
+                return Err(invalid(format!(
+                    "Identical pull_x and pull_f output filenames {name}"
+                )));
+            }
+            // The name is that of `-deffnm`.
+            let with = |suffix: &str| {
+                let mut name = x.file_stem().unwrap_or_default().to_owned();
+                name.push(suffix);
+                Some(x.with_file_name(name))
+            };
+            return Ok([with("_pullx.xvg"), with("_pullf.xvg")]);
+        }
+        Ok([wanted[0].then(|| x.clone()), wanted[1].then(|| f.clone())])
     }
 }
 
@@ -404,6 +444,7 @@ struct Files<'a> {
     compressed: Option<Output>,
     energies: Output,
     free_energy: Option<Output>,
+    pull: [Option<Output>; 2],
     precision: f32,
     /// Atoms in the compressed trajectory, if not all.
     compressed_atoms: Option<Vec<usize>>,
@@ -416,6 +457,7 @@ impl Files<'_> {
         [Some(&mut self.log), self.trajectory.as_mut(), self.compressed.as_mut()]
             .into_iter()
             .chain([Some(&mut self.energies), self.free_energy.as_mut()])
+            .chain(self.pull.iter_mut().map(Option::as_mut))
             .flatten()
     }
 }
@@ -476,6 +518,12 @@ impl DynamicsOutput for Files<'_> {
 
     fn free_energy(&mut self, line: &str) -> GmxResult<()> {
         self.free_energy.as_mut().map_or(Ok(()), |out| out.write(line.as_bytes()))
+    }
+
+    fn pull(&mut self, file: PullFile, line: &str) -> GmxResult<()> {
+        let files = PULL_FILES.iter().zip(&mut self.pull);
+        let out = files.filter(|(f, _)| **f == file).find_map(|(_, out)| out.as_mut());
+        out.map_or(Ok(()), |out| out.write(line.as_bytes()))
     }
 
     fn log(&mut self, text: &str) -> GmxResult<()> {
@@ -550,7 +598,11 @@ fn check_hardware(options: &Options) -> GmxResult<()> {
 }
 
 /// The checkpoint to go on from, and whether in the same files (`chooseStartingBehavior`).
-fn starting_point(options: &Options, names: &Names) -> GmxResult<Option<(Checkpoint, bool)>> {
+fn starting_point(
+    options: &Options,
+    names: &Names,
+    ir: &InputRec,
+) -> GmxResult<Option<(Checkpoint, bool)>> {
     let must_append = options.is_set("append") && options.switch("append");
     let Some(path) = &names.from else { return Ok(None) };
     if !path.exists() {
@@ -568,8 +620,10 @@ fn starting_point(options: &Options, names: &Names) -> GmxResult<Option<(Checkpo
         return Ok(Some((checkpoint, false)));
     }
     let files = &checkpoint.output_files;
-    let own =
-        [&names.log, &names.trajectory, &names.compressed, &names.energies, &names.free_energy];
+    let pull = names.pull_files(ir)?;
+    let own = [&names.log, &names.trajectory, &names.compressed, &names.energies];
+    let own: Vec<&PathBuf> =
+        own.into_iter().chain([&names.free_energy]).chain(pull.iter().flatten()).collect();
     let missing: Vec<&str> = files
         .iter()
         .map(|f| f.name.as_str())
@@ -727,7 +781,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     let (Some(mut ir), Some(mtop)) = (input.ir, input.mtop) else {
         return Err(mismatch(format!("{} has no parameters or topology", names.input.display())));
     };
-    let start = starting_point(&options, &names)?;
+    let start = starting_point(&options, &names, &ir)?;
     if steps_wanted > -2 && start.is_some() {
         // The number counts from the checkpoint.
         ir.nsteps = -1;
@@ -788,14 +842,15 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
 
     // Everything is tried without output first, so that no file changes for a run that
     // cannot start.
-    match &continuation {
+    let trial = match &continuation {
         Some(c) => Dynamics::resume(c, &mtop, &input.state, dynamics_options.clone(), &mut ())?,
         None => Dynamics::new(&ir, &mtop, &input.state, dynamics_options.clone(), &mut ())?,
     };
+    let pull_names = names.pull_files(run_input)?;
 
     let with_dhdl = writes_dhdl_file(run_input);
     let (log, trajectory, compressed, energies);
-    let mut free_energy;
+    let (mut free_energy, mut pull);
     if append {
         let known = start.iter().flat_map(|(c, _)| &c.output_files);
         let mut open: Vec<Output> = known.map(Output::open).collect::<GmxResult<_>>()?;
@@ -819,6 +874,10 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         trajectory = trajectory_file(&names.trajectory, with_trajectory)?;
         compressed = trajectory_file(&names.compressed, with_compressed)?;
         free_energy = trajectory_file(&names.free_energy, with_dhdl)?;
+        pull = [None, None];
+        for (out, name) in pull.iter_mut().zip(&pull_names) {
+            *out = name.as_ref().map(|n| trajectory_file(n, true)).transpose()?.flatten();
+        }
     } else {
         let mut create = |path: &Path| Output::create(path, messages);
         log = create(&names.log)?;
@@ -827,11 +886,23 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         compressed = with_compressed.then(|| create(&names.compressed)).transpose()?;
         energies = create(&names.energies)?;
         free_energy = with_dhdl.then(|| create(&names.free_energy)).transpose()?;
+        pull = [None, None];
+        for (out, name) in pull.iter_mut().zip(&pull_names) {
+            *out = name.as_ref().map(|n| create(n)).transpose()?;
+        }
     }
+    let comment = format!("Created by {VERSION}\n");
     if let Some(out) = free_energy.as_mut().filter(|_| !append) {
-        let comment = format!("Created by {VERSION}\n");
         out.write(dhdl_header(run_input, false, &comment, XvgFormat::Xmgrace)?.as_bytes())?;
     }
+    if let Some(pulling) = trial.pull().filter(|_| !append) {
+        for (out, file) in pull.iter_mut().zip(PULL_FILES) {
+            if let Some(out) = out {
+                out.write(pull_header(pulling, file, &comment, XvgFormat::Xmgrace)?.as_bytes())?;
+            }
+        }
+    }
+    drop(trial);
     let compressed_group = AtomGroupType::CompressedPositionOutput;
     let in_group: Vec<usize> = (0..input.state.x.as_ref().map_or(0, Vec::len))
         .filter(|&i| mtop.groups.group_of(compressed_group, i) == 0)
@@ -850,6 +921,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         compressed,
         energies,
         free_energy,
+        pull,
         precision,
         compressed_atoms: (!all).then_some(in_group),
         limits,

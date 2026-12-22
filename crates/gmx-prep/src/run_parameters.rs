@@ -39,8 +39,7 @@
 //! `mdtypes/multipletimestepping.cpp`.
 //!
 //! # Differences from GROMACS
-//! * Pulling, AWH and enforced rotation are not implemented: turning one of them on is an
-//!   error.
+//! * AWH and enforced rotation are not implemented: turning one of them on is an error.
 //! * After a λ value that is not a number (an error), GROMACS reads beyond the end of the
 //!   list; here the values that are missing are 0.
 //! * A negative number of types of ions to swap ends GROMACS with an allocation that fails, or
@@ -51,6 +50,7 @@
 use std::path::Path;
 
 use gmx_core::{GmxError, GmxResult};
+use gmx_integrate::pull::PullType;
 use gmx_io::kvt::KvtValue;
 use gmx_io::tpr::modules::{SwapGroup, SwapParams};
 use gmx_io::tpr::{ExpandedVals, FepVals, InputRec, MtsLevel, NUM_FEP_COMPONENTS, SimTempVals};
@@ -59,6 +59,7 @@ use crate::bonds_to_constraints::BondConstraints;
 use crate::mdp::{FromWord, Mdp, general, words};
 use crate::mdp_modules::{modules_text, read_modules};
 use crate::molecule::{Coupled, Coupling};
+use crate::pulling::{self, PullNames};
 use crate::scan::Scan;
 use crate::warnings::Warnings;
 
@@ -243,6 +244,7 @@ pub struct GroupNames {
     pub user2_grps: String,
     pub energy_grps: String,
     pub compressed_x_grps: String,
+    pub pull: PullNames,
 }
 
 /// What a parameter file says.
@@ -661,7 +663,16 @@ impl Reader<'_> {
         self.mdp.section("COM PULLING");
         self.ir.pull = self.yes("pull");
         if self.ir.pull {
-            return missing("COM pulling");
+            let (params, names) = pulling::read(&mut self.mdp, self.w)?;
+            let constraint = PullType::Constraint as i32;
+            if self.ir.use_mts && params.coord.iter().any(|c| c.e_type == constraint) {
+                self.w.error(
+                    "Constraint COM pulling is not supported in combination with multiple time \
+                     stepping",
+                );
+            }
+            self.ir.pull_params = Some(params);
+            self.groups.pull = names;
         }
         self.mdp.section("AWH biasing");
         self.ir.do_awh = self.yes("awh");

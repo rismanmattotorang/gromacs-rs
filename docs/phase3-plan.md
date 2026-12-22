@@ -9,11 +9,11 @@ the work into port units and says how each one is verified. It is a plan, not a 
 
 | Need | State |
 |---|---|
-| Run input (topology, coordinates, parameters) | `gmx-io::tpr` reads GROMACS-written files, T0. Since 2026-12-22 `gmx grompp` prepares inputs, too, byte for byte as the pinned GROMACS does; pulling, AWH and enforced rotation are open |
+| Run input (topology, coordinates, parameters) | `gmx-io::tpr` reads GROMACS-written files, T0. Since 2026-12-22 `gmx grompp` prepares inputs, too, byte for byte as the pinned GROMACS does; AWH and enforced rotation are open |
 | Trajectory output and comparison | XTC, TRR, GRO read and write, T0 |
 | Energy file, checkpoint | files read and written; energy bookkeeping open (unit 3-12) |
 | PBC, RNG, units | `gmx-core`, T0 |
-| Pull, AWH, rotation, swap parameters | not read; such runs are out of scope until their readers exist |
+| Pull, AWH, rotation, swap parameters | read; runs with pulling are done, the others are refused |
 
 ## Progress (2026-12-22)
 
@@ -28,7 +28,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-8 | done, T0, perturbed atoms with soft cores included. Gate G3b holds for water and argon. A protein in vacuum at an energy minimum exceeds T1 by the rounding explained in F-41, as builds of GROMACS among themselves do (3-14) |
 | 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. Between two walls the cell is longer, as upstream. P3M done, its influence function T0 |
 | 3-12 | done, T0: energy files, checkpoints, energy bookkeeping and output |
-| 3-13 | the forces of a step (`do_force`) done, T1 against `mdrun`; the loop done for `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`: 86 short runs agree with `mdrun` to rounding, 37 of them with free-energy perturbation. Systems between two walls (`pbc = xy`, `nwall = 2`) done; `grompp` accepts no other box without full periodicity. Checkpoints done, 15 runs. The command (`gmx-cli`) done for one thread: files, restarts and `-append` work both ways with `gmx mdrun`. Expanded ensembles and simulated tempering done. Pulling and AWH are open |
+| 3-13 | the forces of a step (`do_force`) done, T1 against `mdrun`; the loop done for `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`: 99 short runs agree with `mdrun` to rounding, 38 of them with free-energy perturbation and 13 with pulling. Systems between two walls (`pbc = xy`, `nwall = 2`) done; `grompp` accepts no other box without full periodicity. Checkpoints done, 17 runs. The command (`gmx-cli`) done for one thread: files, restarts and `-append` work both ways with `gmx mdrun`. Expanded ensembles and simulated tempering done. Pulling done, without transformation coordinates. AWH is open |
 | 3-14 | done: [tolerance-calibration.md](tolerance-calibration.md), 14 systems with four builds or kernels of GROMACS and this port |
 
 ## Two oracles
@@ -105,5 +105,5 @@ any dynamics exist.
 - The reference inputs still come from the pinned GROMACS. `grompp`, `editconf`,
   `solvate`, `genion` and `pdb2gmx` are ported. The Phase 2 gate stays open for 24 hours of
   fuzzing (`cargo xtask fuzz all 86400`; short runs of all 13 targets found nothing), for
-  what `grompp` refuses (pulling, AWH, enforced rotation, MiMiC and the modules with special
+  what `grompp` refuses (AWH, enforced rotation, MiMiC and the modules with special
   forces), and for a replay with the agent tooling, which does not exist yet.

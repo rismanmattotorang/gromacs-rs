@@ -147,6 +147,7 @@ fn ours(tpr: &Tpr, s: &ConstrSettings, system: &ConstrSystem, calls: &mut [Const
             delta_lambda: s.delta_lambda,
             freeze: system.freeze.clone(),
             max_warn: if s.no_warnings != 0 { i32::MAX } else { 999 },
+            with_others: false,
         },
     );
     let Some(mut constraints) = constraints.unwrap() else { return false };
@@ -164,7 +165,7 @@ fn ours(tpr: &Tpr, s: &ConstrSettings, system: &ConstrSystem, calls: &mut [Const
         let virial = c.compute_virial.then_some(&mut c.virial);
         let report = match c.what {
             -1 => {
-                constraints.constrain_start(&mtop, b, &mut c.x, &mut c.v, c.lambda).unwrap();
+                constraints.constrain_start(&mtop, b, &mut c.x, &mut c.v, c.lambda, None).unwrap();
                 None
             }
             0 => {
@@ -179,6 +180,7 @@ fn ours(tpr: &Tpr, s: &ConstrSettings, system: &ConstrSystem, calls: &mut [Const
                     v,
                     dhdl,
                     virial,
+                    None,
                 );
                 Some(r.unwrap())
             }

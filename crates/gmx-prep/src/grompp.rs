@@ -36,7 +36,7 @@
 //! `gmx grompp` does.
 //!
 //! # Differences from GROMACS
-//! * Pulling, AWH, enforced rotation, the integrator `mimic`, and the modules for density
+//! * AWH, enforced rotation, the integrator `mimic`, and the modules for density
 //!   fitting, QM/MM, collective variables, neural network potentials and fast multipoles are
 //!   not implemented: with one of them turned on, there is an error.
 //! * How much of the work long-range interactions are depends on the processor that GROMACS
@@ -51,6 +51,8 @@ use gmx_core::units::BOLTZ;
 use gmx_core::{GmxError, GmxResult, RVec};
 use gmx_integrate::coupling::pressure::{box_shape, preserve_box_shape};
 use gmx_integrate::dynamics::{global_communication_period, pressure_options};
+use gmx_integrate::energy::data::LambdaComponent;
+use gmx_integrate::lambda::initial_lambdas;
 use gmx_integrate::verlet_buffer::{ClusterSizes, effective_atom_density, pair_list_cutoff};
 use gmx_io::ctext::{fmt_f, format_exp};
 use gmx_io::gro::{self, GroAtom};
@@ -71,6 +73,7 @@ use crate::parameter_checks::{
     is_full_electrostatics, is_insertion, is_molecular_dynamics, is_pme, is_stochastic, pbc,
     thermostat, vdw,
 };
+use crate::pulling;
 use crate::reference_positions;
 use crate::run_parameters::{self, BAROSTATS, INTEGRATORS, RunParameters, is_dynamics};
 use crate::structure::{self, Structure};
@@ -196,8 +199,8 @@ fn check_modules(ir: &InputRec) -> GmxResult<()> {
     if ir.e_i == integrator::MIMIC {
         return Err(GmxError::NotImplemented("The integrator 'mimic'".into()));
     }
-    if ir.pull || ir.do_awh || ir.rot {
-        return Err(GmxError::NotImplemented("Pulling, AWH and enforced rotation".into()));
+    if ir.do_awh || ir.rot {
+        return Err(GmxError::NotImplemented("AWH and enforced rotation".into()));
     }
     Ok(())
 }
@@ -285,6 +288,8 @@ pub fn prepare(
     p.group(&run, &mut topology, generate)?;
     p.buffer(&run, generate)?;
     p.finish_state(&run, &topology, generate)?;
+    p.choose_mesh()?;
+    p.set_pulling(&run)?;
     p.estimate()?;
     p.finish()
 }
@@ -884,9 +889,8 @@ impl Preparation<'_> {
         Ok(())
     }
 
-    /// Chooses the Fourier grid, and tells what the run will cost.
-    fn estimate(&mut self) -> GmxResult<()> {
-        const OUTPUT_LIMIT: f64 = 20000.0;
+    /// Chooses the Fourier grid.
+    fn choose_mesh(&mut self) -> GmxResult<()> {
         let ir = &mut self.ir;
         if has_mesh(ir) {
             let grid = [ir.nkx, ir.nky, ir.nkz];
@@ -910,6 +914,25 @@ impl Preparation<'_> {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// The reference values for pulling at the λ of the start.
+    fn set_pulling(&mut self, run: &RunParameters) -> GmxResult<()> {
+        let free_energy = self.ir.efep != NO_FREE_ENERGY;
+        let lambdas = free_energy.then(|| initial_lambdas(&self.ir.fepvals)).transpose()?;
+        let of_masses = lambdas.unwrap_or_default()[LambdaComponent::Mass as usize];
+        let x = self.state.x.as_deref().unwrap_or_default();
+        let start = (x, &self.state.box_);
+        let atoms = &run.groups.pull.reference_atoms;
+        let (ir, mtop) = (&mut self.ir, &self.mtop);
+        pulling::set_references(ir, atoms, mtop, start, of_masses, self.log, self.w)
+    }
+
+    /// Estimates the work of the mesh and the size of the output.
+    fn estimate(&mut self) -> GmxResult<()> {
+        const OUTPUT_LIMIT: f64 = 20000.0;
+        let ir = &mut self.ir;
         if is_pme(ir.coulombtype) {
             let units = self.settings.vector_units;
             let load = grid_load(&self.mtop, ir, &self.output, &self.state.box_, units);

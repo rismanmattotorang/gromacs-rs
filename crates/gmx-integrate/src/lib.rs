@@ -29,6 +29,7 @@ pub mod kinetic;
 pub mod lambda;
 pub mod leapfrog;
 pub mod list_tuning;
+pub mod pull;
 pub mod update;
 pub mod verlet_buffer;
 pub mod virial;

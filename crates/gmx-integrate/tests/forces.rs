@@ -8,6 +8,7 @@ use gmx_core::{GmxError, Matrix3, RVec};
 use gmx_integrate::energy::data::EnergyData;
 use gmx_integrate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy};
 use gmx_io::kvt::{KvtObject, KvtValue};
+use gmx_io::tpr::modules::{PullCoord, PullGroup, PullParams};
 use gmx_io::tpr::{self, InputRec};
 use gmx_testkit::{Gen, refdata};
 use gmx_topology::{IParams, InteractionFunction as F, InteractionLists, Mtop, ParticleType};
@@ -222,13 +223,25 @@ fn what_is_not_ported_is_refused() {
         let module = KvtObject { properties: vec![(module.into(), KvtValue::Object(active))] };
         ir.params.properties = vec![("applied-forces".into(), KvtValue::Object(module))];
     }
-    let changes: [fn(&mut InputRec); 17] = [
+    fn external_potential() -> PullParams {
+        const EXTERNAL: i32 = 5;
+        let coordinate = PullCoord { e_type: EXTERNAL, group: vec![0, 1], ..Default::default() };
+        let atom = PullGroup { ind: vec![0], ..Default::default() };
+        PullParams {
+            group: vec![PullGroup::default(), atom],
+            coord: vec![coordinate],
+            ..Default::default()
+        }
+    }
+    let changes: [fn(&mut InputRec); 16] = [
         |ir| ir.use_mts = true,
         |ir| ir.nwall = 1,
-        |ir| ir.pull = true,
+        |ir| {
+            ir.pull = true;
+            ir.pull_params = Some(external_potential());
+        },
         |ir| ir.do_awh = true,
         |ir| ir.rot = true,
-        |ir| ir.coulombtype = 5,
         |ir| ir.epsilon_surface = 80.0,
         |ir| ir.opts.egp_flags = vec![1],
         |ir| ir.implicit_solvent = true,
@@ -246,7 +259,7 @@ fn what_is_not_ported_is_refused() {
         assert!(ForceCalculator::new(&s.ir, &s.mtop, &s.x).is_ok());
         change(&mut s.ir);
         let r = ForceCalculator::new(&s.ir, &s.mtop, &s.x);
-        assert!(matches!(r, Err(GmxError::NotImplemented(_))), "change {i}: {r:?}");
+        assert!(matches!(r, Err(GmxError::NotImplemented(_))), "change {i}: {:?}", r.err());
     }
 }
 

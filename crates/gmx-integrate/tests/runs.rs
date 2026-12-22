@@ -3,18 +3,22 @@
 //! and the box, positions, velocities and forces at the start and the end.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::path::Path;
+
 use gmx_bonded::BondedTables;
 use gmx_bonded::table_files::read_bonded_tables;
-use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
+use gmx_core::{DVec, GmxError, GmxResult, Matrix3, RVec};
 use gmx_integrate::SimdUpdate;
 use gmx_integrate::dynamics::{
     Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice, TrajectoryFrame,
 };
+use gmx_integrate::pull::output::{PullFile, header};
 use gmx_integrate::walls::read_wall_tables;
-use gmx_io::cpt::Checkpoint;
+use gmx_io::cpt::{Checkpoint, PullHistory};
 use gmx_io::edr::{Block, EdrFrame, SubBlock, block_id};
 use gmx_io::kvt::KvtValue;
 use gmx_io::tpr::{InputRec, TprState};
+use gmx_io::xvg::XvgFormat;
 use gmx_io::{edr, tpr, trr, xvg};
 use gmx_testkit::refdata;
 use gmx_topology::Mtop;
@@ -29,6 +33,8 @@ struct Record {
     log: String,
     /// The lines of `dhdl.xvg`.
     free_energy: String,
+    /// The lines of `pullx.xvg` and `pullf.xvg`.
+    pull: [String; 2],
     notices: Vec<(i64, Notice)>,
     /// Steps in which a checkpoint is wanted, and what came.
     at: Vec<i64>,
@@ -53,6 +59,10 @@ impl DynamicsOutput for Record {
     }
     fn free_energy(&mut self, line: &str) -> GmxResult<()> {
         self.free_energy += line;
+        Ok(())
+    }
+    fn pull(&mut self, file: PullFile, line: &str) -> GmxResult<()> {
+        self.pull[usize::from(file == PullFile::Forces)] += line;
         Ok(())
     }
     fn wants_checkpoint(&mut self, step: i64, _: bool) -> bool {
@@ -141,6 +151,39 @@ fn compare_blocks(ours: &[Block], theirs: &[Block], energy: f64, what: &str) {
     }
 }
 
+/// Coordinates have six digits, of which the last can differ by one; forces of constraints follow from the rounding of positions.
+fn compare_pull(ours: &str, theirs: &str, forces: bool, file: &Path) {
+    let head = |text: &str| {
+        text.lines().filter(|l| l.starts_with('@')).map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(head(ours), head(theirs), "{file:?}");
+    let rows = |text: &str| -> Vec<Vec<f64>> {
+        let lines = text.lines().filter(|l| !l.starts_with('@'));
+        lines.map(|l| l.split('\t').map(|v| v.parse().unwrap()).collect()).collect()
+    };
+    let (ours, theirs) = (rows(ours), rows(theirs));
+    assert_eq!(ours.len(), theirs.len(), "{file:?}");
+    let largest = theirs.iter().flat_map(|r| &r[1..]).fold(0.0_f64, |m, v| m.max(v.abs()));
+    let mut worst = 0.0_f64;
+    for (a, b) in ours.iter().zip(&theirs) {
+        assert_eq!((a.len(), a[0]), (b.len(), b[0]), "{file:?}");
+        for (a, b) in a[1..].iter().zip(&b[1..]) {
+            worst = worst.max((a - b).abs() / if forces { largest } else { b.abs().max(1.0) });
+        }
+    }
+    println!("{}: {worst:.1e} of {largest}", file.display());
+    // Between two builds of GROMACS it is up to 3e-3.
+    let constraint = ["constraint", "mttk", "sd", "vv", "cpt"]
+        .iter()
+        .any(|n| file.file_name().is_some_and(|f| f.to_string_lossy().contains(n)));
+    let bound = match (forces, constraint) {
+        (false, _) => 1.1e-5,
+        (true, false) => 1e-5,
+        (true, true) => 5e-3,
+    };
+    assert!(worst <= bound, "{file:?}: {worst}");
+}
+
 fn compare_run(
     mut dynamics: Dynamics<'_>,
     mut out: Record,
@@ -185,6 +228,13 @@ fn compare_run(
             "fep-a-to-b" | "fep-sd" | "fep-vv" | "fep-expanded-minvar" | "fep-tempering-chains" => {
                 15.0
             }
+            // The virial of a constrained group has the rounding of its positions times its mass
+            // over the square of the time step, 0.3 kJ/mol for 1.2e-7 nm; the next step makes up
+            // for it. Two builds of GROMACS differ by up to 0.3 kJ/mol from each other in these
+            // runs, and by 1.8 with the short step of the last.
+            "pull-constraint" | "pull-mttk" | "pull-sd" | "pull-vv" | "cpt-pull"
+            | "cpt-vv-pull" => 5.0,
+            "pull-only-constraint" => 25.0,
             _ if name.contains("fep-lengths") => 15.0,
             _ if name.contains("fep") => 5.0,
             _ => 1.0,
@@ -247,6 +297,14 @@ fn compare_run(
         }
     } else {
         assert!(out.free_energy.is_empty(), "{name}");
+    }
+    let start = dynamics.pull().map_or([String::new(), String::new()], |pull| {
+        [PullFile::Coordinates, PullFile::Forces]
+            .map(|file| header(pull, file, "", XvgFormat::Xmgrace).unwrap())
+    });
+    for (i, name) in ["pullx.xvg", "pullf.xvg"].into_iter().enumerate() {
+        let text = std::fs::read_to_string(path(name)).unwrap_or_default();
+        compare_pull(&(start[i].clone() + &out.pull[i]), &text, i == 1, &path(name));
     }
     let theirs = trr::read_file(&path("trr")).unwrap();
     assert_eq!((out.x.len(), out.v.len()), (theirs.len(), theirs.len()));
@@ -343,6 +401,19 @@ runs! {
     md_nosehoover: "md-nosehoover",
     md_nve: "md-nve",
     md_p3m: "md-p3m",
+    pull_absolute: "pull-absolute",
+    pull_angles: "pull-angles",
+    pull_bd: "pull-bd",
+    pull_constraint: "pull-constraint",
+    pull_cosine: "pull-cosine",
+    pull_cylinder: "pull-cylinder",
+    pull_distances: "pull-distances",
+    pull_fep: "pull-fep",
+    pull_mttk: "pull-mttk",
+    pull_only_constraint: "pull-only-constraint",
+    pull_peptide: "pull-peptide",
+    pull_sd: "pull-sd",
+    pull_vv: "pull-vv",
     md_p3m_ljpme: "md-p3m-ljpme",
     md_pr_each_step: "md-pr-each-step",
     md_short: "md-short",
@@ -436,6 +507,21 @@ fn go_on(name: &str, bound: f64) {
     let many = |v: &Option<Vec<f32>>| v.as_ref().map(|v| v.iter().map(|&v| v.into()).collect());
     list(&many(&a.disre_rm3tav), &many(&b.disre_rm3tav), "averaged distances");
     list(&many(&a.orire_dtav), &many(&b.orire_dtav), "averaged orientations");
+    let centres = |v: &Option<Vec<DVec>>| v.as_ref().map(|v| v.as_flattened().to_vec());
+    list(&centres(&a.pull_com_prev_step), &centres(&b.pull_com_prev_step), "pull groups");
+    match (&ours.pull_history, &theirs.pull_history) {
+        (Some(a), Some(b)) => {
+            let counts = |h: &PullHistory| [h.num_values_in_x_sum, h.num_values_in_f_sum];
+            assert_eq!(counts(a), counts(b), "{name}");
+            let sums = |h: &PullHistory| {
+                let c = h.coordinates.iter();
+                let c = c.flat_map(|c| [&[c.value, c.value_ref], c.dr.as_flattened()].concat());
+                Some(c.chain(h.groups.as_flattened().iter().copied()).collect())
+            };
+            list(&sums(a), &sums(b), "sums of pull coordinates");
+        }
+        (a, b) => assert_eq!(a.is_some(), b.is_some(), "{name}"),
+    }
     assert!(rms(a.x.as_ref().unwrap(), b.x.as_ref().unwrap()) < 5e-7, "{name}");
     assert!(rms(a.v.as_ref().unwrap(), b.v.as_ref().unwrap()) < 1e-4, "{name}");
     let (a, b) = (ours.ekin.as_ref().unwrap(), theirs.ekin.as_ref().unwrap());
@@ -483,6 +569,9 @@ fn go_on(name: &str, bound: f64) {
         return;
     }
     assert!(out.frames.iter().eq(rest.iter().copied()), "{name}");
+    for (whole, rest) in whole.pull.iter().zip(&out.pull) {
+        assert!(whole.ends_with(rest.as_str()), "{name}: {whole} {rest}");
+    }
     let summary = |log: &str| log[log.find("A V E R A G E S").unwrap()..].to_owned();
     assert_eq!(summary(&out.log), summary(&whole.log), "{name}");
 }
@@ -511,6 +600,8 @@ continued! {
     cpt_fep_vv: "cpt-fep-vv", 0.0;
     cpt_md: "cpt-md", 0.0;
     cpt_nmr: "cpt-nmr", 1e-3;
+    cpt_pull: "cpt-pull", 0.0;
+    cpt_vv_pull: "cpt-vv-pull", 0.0;
     cpt_sd: "cpt-sd", 0.0;
     cpt_solute: "cpt-solute", 0.0;
     cpt_vv: "cpt-vv", 0.0;

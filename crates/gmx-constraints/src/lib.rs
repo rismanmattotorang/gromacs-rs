@@ -17,7 +17,7 @@ pub mod vsite;
 
 pub use all::{
     ConstraintAlgorithm, ConstraintReport, ConstraintSettings, ConstraintStep, ConstraintVariable,
-    Constraints,
+    Constraints, OtherConstraints,
 };
 pub use lincs::{
     Lincs, LincsDeviations, LincsOptions, LincsReport, LincsVariable, LincsWarning,

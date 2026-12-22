@@ -133,18 +133,16 @@ fn files_of_structures_must_have_the_right_names() {
     }
 
     // Files with B-factors.
-    for (text, is_good) in [
-        ("2\n1 5\n2 nan\n", true),
-        ("\r2\n1 5\n2 3\n", true),
-        ("", false),
-        ("\n1\n1 5\n", false),
-        ("; none\n1\n1 5\n", false),
-    ] {
+    let args = format!("editconf -f {other} -bf b.dat -o o.pdb");
+    for text in ["2\n1 5\n2 nan\n", "\r2\n1 5\n2 3\n"] {
         pair.write("b.dat", text);
-        assert_eq!(pair.run(&format!("editconf -f {other} -bf b.dat -o o.pdb"), ""), is_good);
-        if is_good {
-            pair.same("o.pdb");
-        }
+        assert!(pair.run(&args, ""));
+        pair.same("o.pdb");
+    }
+    // The original closes these files twice, which ends it on some systems only (F-110).
+    for text in ["", "\n1\n1 5\n", "; none\n1\n1 5\n"] {
+        pair.write("b.dat", text);
+        assert!(!Pair::start(&pair.programs[0], &pair.dirs[0], &args, "").0);
     }
 }
 

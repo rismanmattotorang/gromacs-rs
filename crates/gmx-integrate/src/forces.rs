@@ -56,7 +56,7 @@
 //! computed in a box that `wall_ewald_zfac` makes longer. `grompp` refuses other boxes that are
 //! not periodic in all dimensions.
 //!
-//! Not ported, and refused by [`ForceCalculator::new`]: multiple time steps, pulling, AWH,
+//! Not ported, and refused by [`ForceCalculator::new`]: multiple time steps, AWH,
 //! enforced rotation, a finite permittivity at the surface (it needs whole molecules),
 //! boxes that are not periodic in all dimensions without two walls, shells, test-particle
 //! insertion, density-guided simulation, QM/MM, Colvars and neural network potentials.
@@ -103,6 +103,7 @@ use crate::energy::data::{EnergyData, LambdaComponent, PairEnergy};
 use crate::energy::integrator;
 use crate::lambda::{Lambdas, initial_lambdas};
 use crate::leapfrog::bad;
+use crate::pull::Pull;
 use crate::virial::calc_vir;
 
 /// `coulombtype` of P3M.
@@ -266,6 +267,9 @@ pub struct ForceCalculator {
     num_tempering_states: usize,
     /// Zeros without a perturbation.
     lambda: Lambdas,
+    pull: Option<Pull>,
+    /// The masses of the integrator, for pulling.
+    masses: Vec<f32>,
 }
 
 pub(crate) fn unsupported(what: &str) -> GmxError {
@@ -274,6 +278,12 @@ pub(crate) fn unsupported(what: &str) -> GmxError {
 
 fn is_active(params: &KvtObject, module: &str) -> bool {
     matches!(params.get_path(&["applied-forces", module, "active"]), Some(KvtValue::Bool(true)))
+}
+
+/// The masses at the start; with energy minimization the displacements do not depend on them.
+fn masses(ir: &InputRec, mtop: &Mtop) -> Vec<f32> {
+    let minimizes = integrator::is_energy_minimization(ir.e_i);
+    mtop.atoms().map(|a| if minimizes { 1.0 } else { a.atom.m }).collect()
 }
 
 fn check_list_radius(rlist: f32, constants: &InteractionConstants) -> GmxResult<()> {
@@ -297,7 +307,6 @@ fn check_supported(ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
     let params = &ir.params;
     for (used, what) in [
         (ir.use_mts, "a multiple time step"),
-        (ir.pull, "pulling"),
         (ir.do_awh, "AWH"),
         (ir.rot, "enforced rotation"),
         (ir.opts.egp_flags.iter().any(|&f| f != 0), "an energy-group exclusion"),
@@ -552,7 +561,8 @@ impl ForceCalculator {
             separate_virial: long_range.is_some()
                 || restraints > 0
                 || field.is_some()
-                || walls.is_some(),
+                || walls.is_some()
+                || ir.pull,
             long_range,
             lj_grid,
             lj_rule,
@@ -583,6 +593,8 @@ impl ForceCalculator {
             } else {
                 Lambdas::default()
             },
+            pull: Pull::new(ir, mtop, ir.fepvals.init_lambda_without_states as f32)?,
+            masses: masses(ir, mtop),
             top,
             ffparams: mtop.ffparams.clone(),
             charge,
@@ -594,6 +606,23 @@ impl ForceCalculator {
     #[must_use]
     pub fn topology(&self) -> &LocalTopology {
         &self.top
+    }
+
+    /// Pulling, if there is any.
+    #[must_use]
+    pub fn pull(&self) -> Option<&Pull> {
+        self.pull.as_ref()
+    }
+
+    /// The same, for its constraints and its state from one step to the next.
+    pub(crate) fn pull_mut(&mut self) -> Option<&mut Pull> {
+        self.pull.as_mut()
+    }
+
+    /// Sets the masses that pulling weights the atoms with: those of the integrator.
+    pub(crate) fn set_masses(&mut self, masses: &[f32]) {
+        self.masses.clear();
+        self.masses.extend_from_slice(masses);
     }
 
     /// The virtual sites of the system.
@@ -753,6 +782,9 @@ impl ForceCalculator {
             return Err(bad("forces: another number of foreign lambda"));
         }
         energies.reset();
+        if let Some(pull) = self.pull.as_mut().filter(|p| p.has_constraint()) {
+            pull.clear_forces();
+        }
         if step.search {
             self.search(b, x, v)?;
         } else {
@@ -825,6 +857,14 @@ impl ForceCalculator {
             let f = if apart { &mut direct } else { &mut out.f };
             self.long_range_forces(step, b, x, &dipoles, f, &mut direct_virial, energies)?;
             self.apply_field(t, f);
+            if let Some(pull) = self.pull.as_mut().filter(|p| p.has_potential()) {
+                let (masses, lambda) = (&self.masses, self.lambda[RESTRAINT]);
+                let mut dvdl = 0.0;
+                let energy = pull.potential(masses, &pbc, t, lambda, x, &mut dvdl)?;
+                energies.term[F::CenterOfMassPullingEnergy.index()] += energy;
+                energies.dvdl_linear[RESTRAINT] += f64::from(dvdl);
+                add(&mut direct_virial, &pull.apply_forces(masses, f)?);
+            }
         }
         if let Some(dispersion) = self.dispersion.as_ref().filter(|_| step.energy || step.virial) {
             let correction = dispersion.calculate(b, self.lambda[VDW])?;

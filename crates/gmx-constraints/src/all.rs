@@ -41,7 +41,7 @@
 //! The order is that of upstream: distance constraints, then SETTLE, then the velocities of
 //! frozen dimensions are set to zero. One thread, no domain decomposition.
 //!
-//! Not ported: constraint pulling, essential dynamics, `ForceDispl` (energy minimisation)
+//! Not ported: essential dynamics, `ForceDispl` (energy minimisation)
 //! and the PDB files of a step that failed. What upstream prints as a warning is returned.
 
 use std::cmp::{max, min};
@@ -104,6 +104,28 @@ pub struct ConstraintSettings {
     pub freeze: Vec<[bool; 3]>,
     /// Number of warnings after which a run stops; 999 upstream.
     pub max_warn: i32,
+    /// There are other constraints ([`OtherConstraints`]), also in a system without any here.
+    pub with_others: bool,
+}
+
+/// Constraints on positions that are applied after those of the topology, in the same calls:
+/// those of pulling.
+pub trait OtherConstraints: std::fmt::Debug {
+    /// Moves the atoms from `xprime`, where they are after an update from `x`, and changes
+    /// the velocities `v` to match. The step is `delta_step` after the present one. Adds to
+    /// `virial`.
+    ///
+    /// # Errors
+    /// They cannot be met.
+    fn apply(
+        &mut self,
+        delta_step: i32,
+        b: &Matrix3,
+        x: &[RVec],
+        xprime: &mut [RVec],
+        v: Option<&mut [RVec]>,
+        virial: Option<&mut Matrix3>,
+    ) -> GmxResult<()>;
 }
 
 /// What `Constraints::apply` corrects (`ConstraintVariable`).
@@ -227,10 +249,10 @@ impl Constraints {
         let num_distances =
             mtop.ftype_count(F::Constraints) + mtop.ftype_count(F::ConstraintsNoCoupling);
         let num_settles = mtop.ftype_count(F::Settle);
-        if num_distances + num_settles == 0 {
+        if num_distances + num_settles == 0 && !settings.with_others {
             return Ok(None);
         }
-        if settings.mttk {
+        if settings.mttk && num_distances + num_settles > 0 {
             return Err(bad("Constraints are not implemented with MTTK pressure control."));
         }
         let mut num_flexible = 0;
@@ -377,8 +399,10 @@ impl Constraints {
         v: Option<&mut [RVec]>,
         dhdl: Option<&mut f32>,
         virial: Option<&mut Matrix3>,
+        others: Option<&mut (dyn OtherConstraints + '_)>,
     ) -> GmxResult<ConstraintReport> {
-        self.positions(mtop, step, b, x, xprime, v, dhdl, virial, self.settings.max_warn)
+        let max_warn = self.settings.max_warn;
+        self.positions(mtop, step, b, x, xprime, v, dhdl, virial, others, max_warn)
     }
 
     /// [`Self::apply_to_positions`] with a limit of its own on the warnings of LINCS.
@@ -393,6 +417,7 @@ impl Constraints {
         mut v: Option<&mut [RVec]>,
         dhdl: Option<&mut f32>,
         mut virial: Option<&mut Matrix3>,
+        others: Option<&mut (dyn OtherConstraints + '_)>,
         max_lincs_warn: i32,
     ) -> GmxResult<ConstraintReport> {
         let v_len = v.as_ref().map_or(usize::MAX, |v| v.len());
@@ -466,9 +491,12 @@ impl Constraints {
                 report.ok = false;
             }
         }
-        if let Some(virial) = virial {
+        if let Some(virial) = virial.as_deref_mut() {
             let dt = self.settings.delta_t;
             self.scale_virial((0.5 / (dt * dt)) as f32, virial);
+        }
+        if let Some(others) = others {
+            others.apply(step.delta_step, b, x, xprime, v.as_deref_mut(), virial)?;
         }
         if let Some(v) = v {
             self.stop_frozen(v);
@@ -600,6 +628,7 @@ impl Constraints {
         x: &mut [RVec],
         v: &mut [RVec],
         lambda: f32,
+        mut others: Option<&mut (dyn OtherConstraints + '_)>,
     ) -> GmxResult<Vec<ConstraintReport>> {
         let step = |delta_step| ConstraintStep {
             compute_rmsd: true,
@@ -609,8 +638,10 @@ impl Constraints {
         };
         self.check(&[x.len(), v.len()])?;
         let start = x.to_vec();
-        let mut reports =
-            vec![self.positions(mtop, step(0), b, &start, x, None, None, None, i32::MAX)?];
+        let first = others.as_mut().map(|o| &mut **o as &mut dyn OtherConstraints);
+        let first =
+            self.positions(mtop, step(0), b, &start, x, None, None, None, first, i32::MAX)?;
+        let mut reports = vec![first];
         if self.settings.velocity_verlet {
             let variable = ConstraintVariable::Velocities;
             reports.push(self.apply_to_derivative(mtop, variable, step(0), b, x, v, None, None)?);
@@ -626,8 +657,17 @@ impl Constraints {
             *v = v.map(|v| -v);
             before.push(std::array::from_fn(|d| x[d] + dt * v[d]));
         }
-        let report =
-            self.apply_to_positions(mtop, step(-1), b, x, &mut before, Some(v), None, None)?;
+        let report = self.apply_to_positions(
+            mtop,
+            step(-1),
+            b,
+            x,
+            &mut before,
+            Some(v),
+            None,
+            None,
+            others,
+        )?;
         reports.push(report);
         v.iter_mut().for_each(|v| *v = v.map(|v| -v));
         Ok(reports)

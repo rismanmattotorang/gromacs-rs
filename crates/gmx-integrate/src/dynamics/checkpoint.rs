@@ -54,6 +54,7 @@ use crate::expanded::ExpandedEnsemble;
 use crate::forces::unsupported;
 use crate::leapfrog::{PressureCoupling, TemperatureCoupling};
 use crate::list_tuning::tune_pair_list;
+use crate::pull::Pull;
 use crate::verlet_buffer::ClusterSizes;
 
 fn mismatch(m: impl Into<String>) -> GmxError {
@@ -264,6 +265,13 @@ impl<'a> Dynamics<'a> {
             orientations.map(|(init_factor, tensors)| OrientationHistory { init_factor, tensors }),
         )?;
 
+        if let (Some(pull), Some(centres)) = (self.forces.pull_mut(), &state.pull_com_prev_step) {
+            pull.restore_previous_centres(centres)?;
+        }
+        if let Some(history) = &continuation.checkpoint.pull_history {
+            self.pull_output.restore(history)?;
+        }
+
         match (&mut self.expanded, &continuation.checkpoint.free_energy_history) {
             (Some(expanded), Some(history)) => expanded.restore(history)?,
             (None, None) => {}
@@ -335,7 +343,11 @@ impl<'a> Dynamics<'a> {
             orire_dtav: orientations.map(|h| h.tensors.clone()),
             lambda: perturbed.then_some(s.lambda),
             fep_state: perturbed.then_some(s.fep_state),
-            ..State::default()
+            pull_com_prev_step: self
+                .forces
+                .pull()
+                .filter(|p| p.params().set_pbc_ref_to_prev_step_com)
+                .map(Pull::previous_centres),
         }
     }
 
@@ -379,6 +391,7 @@ impl<'a> Dynamics<'a> {
                 ..EkinState::default()
             }),
             energy_history: Some(self.history.clone()),
+            pull_history: self.pull_output.history().cloned(),
             free_energy_history: self.expanded.as_ref().map(ExpandedEnsemble::stored_history),
             ..Checkpoint::default()
         })

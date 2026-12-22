@@ -386,6 +386,11 @@ pub fn output_size(mtop: &Mtop, ir: &InputRec, output: &OutputControl) -> f64 {
             size += times(steps, output.nstenergy) * 4.0 * f64::from(f.dh_hist_size) * states;
         }
     }
+    if let Some(pull) = &ir.pull_params {
+        // About 20 characters for each line.
+        size += times(steps, pull.nstxout) * 20.0;
+        size += times(steps, pull.nstfout) * 20.0;
+    }
     size / (1024.0 * 1024.0)
 }
 

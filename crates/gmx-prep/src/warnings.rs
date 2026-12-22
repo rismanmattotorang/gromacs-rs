@@ -86,6 +86,11 @@ impl Warnings {
         self.line = line;
     }
 
+    /// No line for the messages from here on (`setFileAndLineNumber` without a file).
+    pub(crate) fn clear_line(&mut self) {
+        self.line = None;
+    }
+
     fn add(&mut self, severity: Severity, text: String) {
         self.messages.push(Message { severity, file: self.file.clone(), line: self.line, text });
     }

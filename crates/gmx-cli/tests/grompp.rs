@@ -146,7 +146,8 @@ fn mistakes_are_reported() {
         ("", "-t missing.trr", "missing.trr"),
         ("", "-x", "unknown option"),
         ("", "-maxwarn many", "not a number"),
-        ("pull = yes", "", "NotImplemented"),
+        ("pull = yes", "", "should contain 2 pull group indices"),
+        ("awh = yes", "", "NotImplemented"),
         ("colvars-active = yes", "", "NotImplemented"),
     ] {
         let out = dir.grompp("spc2", parameters, more);

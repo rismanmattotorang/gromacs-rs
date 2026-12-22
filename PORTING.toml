@@ -364,7 +364,7 @@ symbols = ["Constraints::apply", "Constraints::Impl::setConstraints", "makeConst
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-constraints/tests/all.rs", "crates/gmx-oracle/tests/differential_constraints.rs"]
-note = "one thread, no domain decomposition. T0 against constr.cpp compiled without SIMD. Not ported: constraint pulling, essential dynamics, ConstraintVariable::ForceDispl, the PDB files of a failed step. Not benchmarked"
+note = "one thread, no domain decomposition. T0 against constr.cpp compiled without SIMD. Constraints of pulling are in gmx-integrate. Not ported: essential dynamics, ConstraintVariable::ForceDispl, the PDB files of a failed step. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-constraints/src/vsite.rs"
@@ -842,7 +842,7 @@ symbols = ["LegacySimulator::do_md", "integrateVVFirstStep", "integrateVVSecondS
 tolerance = "T3"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/runs.rs"]
-note = "one rank, legacy simulator. Runs of 20 steps against gmx mdrun of the oracle. Not ported: multiple time steps, replica exchange, pull, AWH, IMD, ion swapping, shells, PME tuning, essential dynamics, signals. Not benchmarked"
+note = "one rank, legacy simulator. Runs of 20 steps against gmx mdrun of the oracle. Not ported: multiple time steps, replica exchange, AWH, IMD, ion swapping, shells, PME tuning, essential dynamics, signals. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-cli/src/mdrun.rs"
@@ -860,7 +860,7 @@ symbols = ["do_force", "doPairSearch", "calc_virial", "postProcessForceWithShift
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/forces.rs", "crates/gmx-integrate/tests/free_energy.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Free-energy perturbation is in forces/free_energy.rs. Not ported and refused: multiple time steps, pull, AWH, rotation, epsilon-surface other than 0, shells, test-particle insertion, boxes not periodic in all dimensions without two walls, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
+note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Free-energy perturbation is in forces/free_energy.rs. Not ported and refused: multiple time steps, AWH, rotation, epsilon-surface other than 0, shells, test-particle insertion, boxes not periodic in all dimensions without two walls, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-prep/src/cpp.rs"
@@ -972,7 +972,7 @@ symbols = ["get_ir", "do_fep_params", "do_simtemp_params", "do_wall_params", "re
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-prep/tests/parameter_files.rs", "crates/gmx-oracle/tests/differential_mdp.rs"]
-note = "without pulling, AWH and enforced rotation; finding F-97"
+note = "without AWH and enforced rotation; finding F-97"
 
 [[item]]
 rust = "crates/gmx-prep/src/parameter_checks.rs"
@@ -990,7 +990,7 @@ symbols = ["do_index", "countDegreesOfFreedomAfterMdModules", "processConstantAc
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
-note = "without the groups for pulling and enforced rotation; finding F-102"
+note = "without the groups for enforced rotation; finding F-102"
 
 [[item]]
 rust = "crates/gmx-prep/src/interaction_types.rs"
@@ -1083,7 +1083,7 @@ symbols = ["gmx_grompp", "new_status", "set_verlet_buffer", "get_max_reference_t
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_grompp.rs", "crates/gmx-cli/tests/grompp.rs"]
-note = "without pulling, AWH, enforced rotation, MiMiC and the modules for special forces; finding F-100"
+note = "without AWH, enforced rotation, MiMiC and the modules for special forces; finding F-100"
 
 [[item]]
 rust = "crates/gmx-bonded/src/table_files.rs"
@@ -1111,6 +1111,33 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_expanded.rs", "crates/gmx-integrate/tests/properties.rs", "crates/gmx-integrate/tests/runs.rs"]
 note = "findings F-136 to F-140. The scaling of velocities in simulated tempering is in dynamics.rs. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/pull.rs"
+upstream = ["src/gromacs/pulling/pull.cpp", "src/gromacs/pulling/pullutil.cpp"]
+symbols = ["init_pull", "pull_calc_coms", "pull_potential", "pull_constraint", "pull_apply_forces", "get_pull_coord_value", "initPullComFromPrevStep", "updatePrevStepPullCom", "pullCheckPbcWithinGroup"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_pull.rs", "crates/gmx-integrate/tests/pulling.rs", "crates/gmx-integrate/tests/runs.rs"]
+note = "one thread and one rank; findings F-148 to F-152, F-154 and F-155. Not ported: transformation coordinates, external potentials. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/pull/output.rs"
+upstream = ["src/gromacs/pulling/output.cpp"]
+symbols = ["init_pull_output_files", "pull_print_output", "PullCoordinateHistory"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/runs.rs", "crates/gmx-cli/tests/mdrun.rs"]
+note = "the text of the files; mdrun writes them"
+
+[[item]]
+rust = "crates/gmx-prep/src/pulling.rs"
+upstream = ["src/gromacs/gmxpreprocess/readpull.cpp"]
+symbols = ["read_pullparams", "process_pull_groups", "checkPullCoords", "set_pull_init"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
+note = "without transformation coordinates; findings F-153 and F-156"
 
 [[item]]
 rust = "crates/gmx-integrate/src/list_tuning.rs"

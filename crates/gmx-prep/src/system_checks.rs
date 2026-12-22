@@ -50,6 +50,7 @@ use gmx_core::math::norm2;
 use gmx_core::pbc::{Pbc, PbcType, check_box, max_cutoff2};
 use gmx_core::units::BOLTZ;
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
+use gmx_integrate::pull::PullGeometry;
 use gmx_io::ctext::{fmt_f, format_exp};
 use gmx_io::tpr::InputRec;
 use gmx_topology::ifunc::{ALL_INTERACTION_FUNCTIONS, category};
@@ -64,6 +65,7 @@ use crate::parameter_checks::{
     OutputControl, barostat, com_mode, coulomb, deforms_box, integrator, is_andersen,
     is_full_electrostatics, is_molecular_dynamics, is_stochastic, pbc, thermostat, vdw,
 };
+use crate::pulling::geometry_name;
 use crate::run_parameters::{
     BAROSTATS, COULOMB_TYPES, INTEGRATORS, LAMBDAS, THERMOSTATS, is_dynamics,
 };
@@ -798,6 +800,36 @@ fn check_combination_rules(ir: &InputRec, mtop: &Mtop, w: &mut Warnings) -> GmxR
     Ok(())
 }
 
+/// A fixed point needs a system that stays in place, and pulling over more than half the box
+/// needs a box of constant size.
+fn check_pulling(ir: &InputRec, restrained: [bool; 3], w: &mut Warnings) -> GmxResult<()> {
+    let Some(pull) = &ir.pull_params else { return Ok(()) };
+    let fixed = absolute_reference(ir);
+    let moves = |d: usize| !(fixed[d] || restrained[d]);
+    let from_fixed_point = pull.coord.iter().filter(|c| c.group.iter().take(2).any(|g| *g == 0));
+    if from_fixed_point.into_iter().any(|c| (0..3).any(|d| c.dim[d] != 0 && moves(d))) {
+        w.warning(
+            "You are using an absolute reference for pulling, but the rest of the system does not \
+             have an absolute reference. This will lead to artifacts.",
+        );
+    }
+    for i in 0..3 {
+        for (m, axis) in ['x', 'y', 'z'].into_iter().enumerate().take(i + 1) {
+            let scales = ir.epc != barostat::NO && ir.compress[i][m] != 0.0;
+            let periodic = PullGeometry::DirectionPeriodic;
+            if (scales || ir.deform[i][m] != 0.0)
+                && pull.coord.iter().any(|c| c.e_geom == periodic as i32 && c.vec[m] != 0.0)
+            {
+                return Err(w.end(format!(
+                    "Can not have dynamic box while using pull geometry '{}' (dim {axis})",
+                    geometry_name(periodic)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// λ above 1 is allowed only without soft-core interactions, and rarely meant
 /// (`checksForFepLambaLargerOne`).
 fn check_large_lambda(ir: &InputRec, mtop: &Mtop, w: &mut Warnings) {
@@ -1067,6 +1099,7 @@ pub fn check_groups(
         }
         check_large_lambda(ir, mtop, w);
     }
+    check_pulling(ir, restrained, w)?;
     if deforms_box(ir) {
         if is_dynamics(ir.e_i)
             && ir.e_i != integrator::MD

@@ -31,6 +31,7 @@ fn main() -> ExitCode {
     println!("cargo::rerun-if-changed=shim/gmxo_expanded.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_pdb.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_prep.cpp");
+    println!("cargo::rerun-if-changed=shim/gmxo_pull.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_search.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_pme.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_lincs.cpp");
@@ -91,6 +92,7 @@ fn main() -> ExitCode {
         .file("shim/gmxo_expanded.cpp")
         .file("shim/gmxo_pdb.cpp")
         .file("shim/gmxo_prep.cpp")
+        .file("shim/gmxo_pull.cpp")
         .file("shim/gmxo_search.cpp")
         .file("shim/gmxo_pme.cpp")
         .file("shim/gmxo_lincs.cpp")
@@ -142,6 +144,7 @@ fn include_dirs(src: &Path, build: &Path) -> Vec<PathBuf> {
         build.join("api/legacy/include"),
         src.join("src/external"),
         src.join("src/external/thread_mpi/include"),
+        src.join("src/external/muparser/include"),
     ];
     if let Ok(entries) = std::fs::read_dir(src.join("src/gromacs")) {
         let mut modules: Vec<PathBuf> =

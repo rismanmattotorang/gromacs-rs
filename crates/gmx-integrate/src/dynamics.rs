@@ -57,9 +57,9 @@ use gmx_bonded::orientation_restraints::OrientationRestraints;
 use gmx_bonded::table_files::WallTable;
 use gmx_constraints::all::{
     ConstraintAlgorithm, ConstraintReport, ConstraintSettings, ConstraintStep, ConstraintVariable,
-    Constraints,
+    Constraints, OtherConstraints,
 };
-use gmx_core::pbc::{Pbc, correct_box};
+use gmx_core::pbc::{Pbc, PbcType, correct_box};
 use gmx_core::{GmxResult, Matrix3, RVec};
 use gmx_io::cpt::{Checkpoint, EnergyHistory};
 use gmx_io::edr::{EdrFrame, EnergyName};
@@ -98,6 +98,8 @@ use crate::kinetic::{
 use crate::lambda::{Lambdas, current_lambdas, initial_lambdas};
 use crate::leapfrog::bad;
 use crate::list_tuning::pbc_type;
+use crate::pull::Pull;
+use crate::pull::output::{PullFile, PullOutput};
 use crate::update::{
     BdStep, BoxVelocity, SdStage, SdStep, UpdateAtoms, finish_update, have_partially_frozen_groups,
     sd_constants, update_bd, update_sd, update_vv_positions, update_vv_velocities,
@@ -177,6 +179,14 @@ pub trait DynamicsOutput {
     fn free_energy(&mut self, line: &str) -> GmxResult<()> {
         Ok(())
     }
+    /// A line for the file of the coordinates or the forces of pulling
+    /// ([`crate::pull::output::writes_file`]).
+    ///
+    /// # Errors
+    /// Ends the run.
+    fn pull(&mut self, file: PullFile, line: &str) -> GmxResult<()> {
+        Ok(())
+    }
     /// Text for the log file.
     ///
     /// # Errors
@@ -211,6 +221,45 @@ pub trait DynamicsOutput {
 
 /// Discards everything.
 impl DynamicsOutput for () {}
+
+/// The constraints of pulling in a step.
+#[derive(Debug)]
+struct PullConstraints<'a> {
+    pull: &'a mut Pull,
+    masses: &'a [f32],
+    pbc_type: PbcType,
+    dt: f64,
+    init_t: f64,
+    step: i64,
+}
+
+impl OtherConstraints for PullConstraints<'_> {
+    fn apply(
+        &mut self,
+        delta_step: i32,
+        b: &Matrix3,
+        x: &[RVec],
+        xprime: &mut [RVec],
+        v: Option<&mut [RVec]>,
+        virial: Option<&mut Matrix3>,
+    ) -> GmxResult<()> {
+        let pbc = Pbc::new(self.pbc_type, b)?;
+        let t = self.init_t + (self.step + i64::from(delta_step)) as f64 * self.dt;
+        self.pull.constrain(self.masses, &pbc, self.dt, t, x, xprime, v, virial)
+    }
+}
+
+/// The constraints of pulling, if it has any.
+fn pull_constraints<'a>(
+    ir: &InputRec,
+    forces: &'a mut ForceCalculator,
+    masses: &'a [f32],
+    step: i64,
+) -> GmxResult<Option<PullConstraints<'a>>> {
+    let Some(pull) = forces.pull_mut().filter(|p| p.has_constraint()) else { return Ok(None) };
+    let (dt, init_t) = (ir.delta_t, ir.init_t);
+    Ok(Some(PullConstraints { pull, masses, pbc_type: pbc_type(ir)?, dt, init_t, step }))
+}
 
 /// What changes in a run and is needed to continue it, but for the kinetic energies
 /// (`t_state`).
@@ -452,6 +501,20 @@ impl Intervals {
     }
 }
 
+/// The masses that atoms have for the integrator at a λ of the masses (`MDAtoms`): their own,
+/// one for energy minimization, or with Brownian dynamics what depends on the friction.
+///
+/// # Errors
+/// `InvalidInput` for an atom in a group without parameters.
+pub fn masses(ir: &InputRec, mtop: &Mtop, lambda: f32) -> GmxResult<Vec<f32>> {
+    if integrator::is_energy_minimization(ir.e_i) {
+        return Ok(mtop.atoms().map(|_| 1.0).collect());
+    }
+    let mut atoms = Atoms::new(ir, mtop)?;
+    atoms.set_mass_lambda(lambda);
+    Ok(atoms.mass)
+}
+
 /// How often energies are summed over all atoms, when they are calculated every `calc_energy`
 /// steps (`computeGlobalCommunicationPeriod`).
 ///
@@ -581,6 +644,7 @@ pub struct Dynamics<'a> {
     history: EnergyHistory,
     /// The walk over λ states.
     expanded: Option<ExpandedEnsemble>,
+    pull_output: PullOutput,
     /// dH/dλ of the constraints in this step.
     dhdl_constraint: f32,
 }
@@ -620,7 +684,11 @@ pub fn pressure_options(ir: &InputRec) -> GmxResult<PressureOptions> {
     })
 }
 
-fn constraint_settings(ir: &InputRec, options: &DynamicsOptions) -> GmxResult<ConstraintSettings> {
+fn constraint_settings(
+    ir: &InputRec,
+    options: &DynamicsOptions,
+    with_others: bool,
+) -> GmxResult<ConstraintSettings> {
     let size = |n: i32| usize::try_from(n).map_err(|_| bad("a negative setting of LINCS"));
     Ok(ConstraintSettings {
         algorithm: match ir.e_constr_alg {
@@ -645,6 +713,7 @@ fn constraint_settings(ir: &InputRec, options: &DynamicsOptions) -> GmxResult<Co
         delta_lambda: ir.fepvals.delta_lambda,
         freeze: ir.opts.n_freeze.iter().map(|f| f.map(|d| d != 0)).collect(),
         max_warn: options.max_constraint_warnings,
+        with_others,
     })
 }
 
@@ -710,7 +779,7 @@ impl<'a> Dynamics<'a> {
         let Some(x) = start.x.clone() else { return Err(bad("a run needs positions")) };
         let bonded_tables = std::mem::take(&mut options.bonded_tables);
         let wall_tables = std::mem::take(&mut options.wall_tables);
-        let forces = ForceCalculator::with_tables(ir, mtop, &x, bonded_tables, wall_tables)?;
+        let mut forces = ForceCalculator::with_tables(ir, mtop, &x, bonded_tables, wall_tables)?;
         let mut atoms = Atoms::new(ir, mtop)?;
         let has_lambda = has_lambda(ir);
         let lambda = if has_lambda { initial_lambdas(&ir.fepvals)? } else { Lambdas::default() };
@@ -719,6 +788,7 @@ impl<'a> Dynamics<'a> {
             _ => lambda,
         };
         atoms.set_mass_lambda(mass_lambda[MASS]);
+        forces.set_masses(&atoms.mass);
         let n = atoms.mass.len();
         let v = start.v.clone().unwrap_or_else(|| vec![[0.0; 3]; n]);
         if x.len() != n || v.len() != n {
@@ -780,7 +850,8 @@ impl<'a> Dynamics<'a> {
             lambda,
             fep_state: if has_lambda { ir.fepvals.init_fep_state } else { 0 },
         };
-        let mut constraints = Constraints::new(mtop, constraint_settings(ir, &options)?)?;
+        let pulls = forces.pull().is_some_and(Pull::has_constraint);
+        let mut constraints = Constraints::new(mtop, constraint_settings(ir, &options, pulls)?)?;
         if let Some(c) = &mut constraints {
             let (top, freeze) = (forces.topology(), &atoms.freeze);
             c.set_atoms(mtop, top, &atoms.mass, &atoms.inv_mass, lambda[BONDED], freeze)?;
@@ -798,8 +869,11 @@ impl<'a> Dynamics<'a> {
             mtop.groups.groups[com_kind as usize].len(),
             &(0..n).map(|i| u16::from(mtop.groups.group_of(com_kind, i))).collect::<Vec<_>>(),
         )?;
-        let output_options =
-            EnergyOutputOptions { dhdl_file: writes_dhdl_file(ir), ..Default::default() };
+        let output_options = EnergyOutputOptions {
+            dhdl_file: writes_dhdl_file(ir),
+            pull_has_potential: forces.pull().is_some_and(Pull::has_potential),
+            ..Default::default()
+        };
         let intervals = Intervals::new(ir)?;
         // Without energies there is nothing to choose a state by; upstream divides by zero (F-146).
         if expanded.is_some() && intervals.calc_energy == 0 {
@@ -816,6 +890,7 @@ impl<'a> Dynamics<'a> {
             options,
             intervals,
             expanded,
+            pull_output: forces.pull().map(PullOutput::new).unwrap_or_default(),
             tcoupl,
             pressure_options,
             com,
@@ -861,6 +936,9 @@ impl<'a> Dynamics<'a> {
     /// What is done before the first step.
     fn start(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
         let ir = self.ir;
+        if let Some(pull) = self.forces.pull() {
+            out.log(pull.description())?;
+        }
         if has_lambda(ir) {
             out.log(&log_lambdas(&self.state.lambda, true))?;
         }
@@ -878,11 +956,22 @@ impl<'a> Dynamics<'a> {
             let start = init_parrinello_rahman(&self.pressure_options, dt, box_, box_rel, boxv)?;
             self.set_parrinello_rahman(&start, out);
         }
+        // The images of a run that goes on from a checkpoint are chosen by its centres.
+        if let Some(pull) = self.forces.pull_mut().filter(|_| !self.resumed)
+            && pull.params().set_pbc_ref_to_prev_step_com
+        {
+            let state = &self.state;
+            let pbc = Pbc::new(pbc_type(ir)?, &state.barostat.box_)?;
+            pull.start_from_reference_atoms(&self.atoms.mass, &pbc, &state.x)?;
+        }
         if let Some(c) = self.constraints.as_mut().filter(|_| !ir.continuation) {
             let state = &mut self.state;
             let b = &state.barostat.box_;
             let lambda = state.lambda[BONDED];
-            for report in c.constrain_start(self.mtop, b, &mut state.x, &mut state.v, lambda)? {
+            let mut pull = pull_constraints(ir, &mut self.forces, &self.atoms.mass, self.step)?;
+            let pull = pull.as_mut().map(|p| p as &mut dyn OtherConstraints);
+            let (x, v) = (&mut state.x, &mut state.v);
+            for report in c.constrain_start(self.mtop, b, x, v, lambda, pull)? {
                 tell(&report, self.step, out);
             }
         }
@@ -1092,6 +1181,12 @@ impl<'a> Dynamics<'a> {
         &self.state
     }
 
+    /// Pulling, if the run has any.
+    #[must_use]
+    pub fn pull(&self) -> Option<&Pull> {
+        self.forces.pull()
+    }
+
     /// The energies of the last step.
     #[must_use]
     pub fn energies(&self) -> &EnergyData {
@@ -1272,6 +1367,7 @@ impl<'a> Dynamics<'a> {
             }
         } else {
             self.update_positions(step, &plan, out)?;
+            self.keep_pull_centres();
             self.add_constraint_dhdl(1.0);
             // The kinetic energy at full step is the average of two half steps.
             let half_step_needed =
@@ -1322,11 +1418,11 @@ impl<'a> Dynamics<'a> {
         let state = &mut self.state;
         state.lambda = current_lambdas(step, &ir.fepvals, state.fep_state)?;
         self.forces.set_lambda(&state.lambda);
-        if ir.efep == SLOW_GROWTH
-            && self.atoms.set_mass_lambda(state.lambda[MASS])
-            && let Some(c) = &mut self.constraints
-        {
-            c.set_inverse_masses(&self.atoms.inv_mass)?;
+        if ir.efep == SLOW_GROWTH && self.atoms.set_mass_lambda(state.lambda[MASS]) {
+            self.forces.set_masses(&self.atoms.mass);
+            if let Some(c) = &mut self.constraints {
+                c.set_inverse_masses(&self.atoms.inv_mass)?;
+            }
         }
         Ok(())
     }
@@ -1525,6 +1621,14 @@ impl<'a> Dynamics<'a> {
         trotter_update(&input, step, place, &mut self.groups, &mut state.nose_hoover, &mut state.v)
     }
 
+    /// The centres of the groups to pull choose the images in the next step.
+    fn keep_pull_centres(&mut self) {
+        let previous = |p: &&mut Pull| p.params().set_pbc_ref_to_prev_step_com;
+        if let Some(pull) = self.forces.pull_mut().filter(previous) {
+            pull.end_step();
+        }
+    }
+
     /// `constrain_velocities`
     fn constrain_velocities(
         &mut self,
@@ -1561,6 +1665,7 @@ impl<'a> Dynamics<'a> {
         let Some(c) = &mut self.constraints else { return Ok(()) };
         let state = &mut self.state;
         let mut dhdl = 0.0;
+        let mut pull = pull_constraints(self.ir, &mut self.forces, &self.atoms.mass, step)?;
         let report = c.apply_to_positions(
             self.mtop,
             constraint_step(plan, scaling, state.lambda[BONDED]),
@@ -1570,6 +1675,7 @@ impl<'a> Dynamics<'a> {
             Some(&mut state.v),
             Some(&mut dhdl),
             virial.then_some(&mut self.constraint_virial),
+            pull.as_mut().map(|p| p as &mut dyn OtherConstraints),
         )?;
         self.dhdl_constraint += dhdl;
         tell(&report, step, out);
@@ -1774,6 +1880,7 @@ impl<'a> Dynamics<'a> {
         self.verlet_velocities()?;
         let average = self.ir.e_i == integrator::VV_AVEK;
         let before = average.then(|| self.state.x.clone());
+        self.keep_pull_centres();
         self.verlet_positions()?;
         self.constrain_positions(step, plan, 1.0, plan.virial, out)?;
         // Half of the force of the constraints acts on the velocities before.
@@ -1938,6 +2045,14 @@ impl<'a> Dynamics<'a> {
         }
         if plan.log && ir.fepvals.delta_lambda != 0.0 {
             out.log(&log_lambdas(&self.state.lambda, false))?;
+        }
+        if let Some(pull) = self.forces.pull() {
+            let lines = self.pull_output.step(pull, step, t);
+            for (file, line) in [PullFile::Coordinates, PullFile::Forces].into_iter().zip(lines) {
+                if let Some(line) = line {
+                    out.pull(file, &line)?;
+                }
+            }
         }
         Ok(())
     }

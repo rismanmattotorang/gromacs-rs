@@ -1,0 +1,9 @@
+@    title "Pull force"
+@    xaxis  label "Time (ps)"
+@    yaxis  label "Force (kJ/mol/nm)"
+@TYPE xy
+0.0000	4.44092e-05
+0.0100	93.6716
+0.0200	183.312
+0.0300	269.189
+0.0400	350.394
