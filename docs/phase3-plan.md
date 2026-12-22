@@ -23,7 +23,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-3 | position restraints done; dihedral restraints are in 3-1; distance and orientation restraints open |
 | 3-6 | done |
 | 3-10 | done, T0, for one thread: SETTLE, SHAKE, LINCS, virtual sites |
-| 3-11 | leap-frog and all of temperature and pressure coupling done, T0; velocity Verlet, SD, BD, kinetic energy and COM removal open |
+| 3-11 | done, T0, for one thread: leap-frog, velocity Verlet, SD, BD, all of temperature and pressure coupling, kinetic energy, COM removal, box deformation, virial |
 | 3-7 | pair search done (exact pair set); Verlet buffer and lists for perturbed atoms open |
 | 3-8 | done, T0, for unperturbed atoms. Gate G3b holds for water and argon. A peptide in vacuum exceeds the 1e-5 of T1 by the rounding explained in F-41; 3-14 has to calibrate it |
 | 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. P3M and walls are not ported |

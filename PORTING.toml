@@ -308,12 +308,12 @@ note = "scalar path only (the reference is run with GMX_DISABLE_SIMD_KERNELS); i
 rust = "crates/gmx-integrate/src/leapfrog.rs"
 upstream = ["src/gromacs/mdlib/update.cpp"]
 symbols = [
-    "do_update_md", "updateMDLeapfrogSimple", "updateMDLeapfrogSimpleSimd", "updateMDLeapfrogGeneral", "do_per_step",
+    "do_update_md", "updateMDLeapfrogSimple", "updateMDLeapfrogSimpleSimd", "updateMDLeapfrogGeneral", "doUpdateMDDoNotUpdateVelocities", "do_per_step",
 ]
 tolerance = "T0"
 status = "verified"
-tests = ["crates/gmx-integrate/tests/properties.rs", "crates/gmx-oracle/tests/differential_update.rs"]
-note = "integrator md only, one thread. Not ported: box deformation flow (AccelerationType::BoxDeformation), finish_update, velocity Verlet, SD, BD, the kinetic-energy state. The SIMD kernel is reproduced with a scalar fused multiply-add; verified against a reference build with fused SIMD (ARM Neon) only, the unfused and no-SIMD variants are untested against a reference. do_per_step is from mdlib/stat.h. Not benchmarked"
+tests = ["crates/gmx-integrate/tests/properties.rs", "crates/gmx-oracle/tests/differential_update.rs", "crates/gmx-oracle/tests/differential_integrators.rs"]
+note = "integrator md, one thread; the other integrators are in update.rs. Finding F-57. The SIMD kernel is reproduced with a scalar fused multiply-add; verified against a reference build with fused SIMD (ARM Neon) only, the unfused and no-SIMD variants are untested against a reference. do_per_step is from mdlib/stat.h. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-constraints/src/shake.rs"
@@ -556,7 +556,7 @@ symbols = ["parrinellorahman_pcoupl", "init_parrinellorahman", "pressureCoupling
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/coupling.rs", "crates/gmx-oracle/tests/differential_coupling.rs"]
-note = "Not ported: BoxDeformation::apply, several threads. Not benchmarked"
+note = "Not ported: several threads. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-integrate/src/coupling/trotter.rs"
@@ -566,3 +566,48 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/coupling.rs", "crates/gmx-oracle/tests/differential_coupling.rs"]
 note = "The sequences for MTTK without Nose-Hoover coupling, which upstream cannot reach, are left out. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/update.rs"
+upstream = ["src/gromacs/mdlib/update.cpp"]
+symbols = ["do_update_sd", "doSDUpdateGeneral", "gmx_stochd_t", "do_update_bd", "do_update_vv_vel", "do_update_vv_pos", "finish_update"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/integrators.rs", "crates/gmx-oracle/tests/differential_integrators.rs"]
+note = "Noise by global atom number is tested without the oracle. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/kinetic.rs"
+upstream = ["src/gromacs/mdlib/md_support.cpp", "src/gromacs/mdlib/tgroup.cpp"]
+symbols = ["calc_ke_part_normal", "calc_ke_part_visc", "correctEkinForBoxDeformation", "sum_ekin"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/integrators.rs", "crates/gmx-oracle/tests/differential_integrators.rs"]
+note = "Finding F-56. One thread and one rank. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/com.rs"
+upstream = ["src/gromacs/mdlib/vcm.cpp"]
+symbols = ["t_vcm", "calc_vcm_grp", "process_and_check_cm_grp", "do_stopcm_grp"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/integrators.rs", "crates/gmx-oracle/tests/differential_integrators.rs"]
+note = "Warnings are returned, not printed. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/deform.rs"
+upstream = ["src/gromacs/mdlib/boxdeformation.cpp"]
+symbols = ["BoxDeformation", "setBoxDeformationFlowMatrix"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/integrators.rs", "crates/gmx-oracle/tests/differential_integrators.rs"]
+note = "Finding F-58. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-integrate/src/virial.rs"
+upstream = ["src/gromacs/mdlib/calcvir.cpp"]
+symbols = ["calc_vir"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/integrators.rs", "crates/gmx-oracle/tests/differential_integrators.rs"]
+note = "One thread. Not benchmarked"

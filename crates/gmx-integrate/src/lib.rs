@@ -2,14 +2,24 @@
 //! Integrators of gromacs-rs (layer L2, SPECS §5.2).
 //!
 //! * [`coupling`] — temperature and pressure coupling and their conserved energy;
-//! * [`leapfrog`] — the leap-frog update of `integrator = md`.
+//! * [`leapfrog`] — the leap-frog update of `integrator = md`;
+//! * [`update`] — stochastic dynamics, Brownian dynamics and velocity Verlet;
+//! * [`kinetic`] — kinetic energy and temperature;
+//! * [`com`] — removal of centre-of-mass motion;
+//! * [`deform`] — continuous deformation of the box;
+//! * [`virial`] — the virial from positions and forces.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod com;
 pub mod coupling;
+pub mod deform;
+pub mod kinetic;
 pub mod leapfrog;
+pub mod update;
+pub mod virial;
 
 pub use leapfrog::{
     Acceleration, LeapfrogStep, PressureCoupling, SimdUpdate, TemperatureCoupling, do_per_step,
-    update_md,
+    positions_for_constraint_virial, update_md,
 };

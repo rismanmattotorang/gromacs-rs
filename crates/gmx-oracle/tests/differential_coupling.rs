@@ -81,6 +81,7 @@ fn random_groups(g: &mut Gen) -> (Vec<TemperatureGroup>, Vec<oracle::GroupValues
                 tau_t: g.pick(&[0.1, 0.5, 2.0, 0.0, -1.0, 0.004]),
                 reference_temperature: g.pick(&[t, t, t, 0.0, -1.0]),
                 ekinh: tensor(g, ek, 0.05 * ek),
+                ekinh_old: [[0.0; 3]; 3],
                 ekinf: tensor(g, ek, 0.05 * ek),
                 temperature_half: g.pick(&[half, half, half, 0.0]),
                 temperature: g.pick(&[half, half, 0.0]),
@@ -226,6 +227,7 @@ fn a_single_degree_of_freedom_is_refused_by_both() {
         tau_t: 0.1,
         reference_temperature: 300.0,
         ekinh: [[1.0, 0.0, 0.0], [0.0; 3], [0.0; 3]],
+        ekinh_old: [[0.0; 3]; 3],
         ..ours[0]
     };
     theirs[0][..3].copy_from_slice(&[1.0, 0.1, 300.0]);

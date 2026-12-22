@@ -52,6 +52,8 @@
 
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 
+use crate::deform::{SystemMomentum, flow_matrix, iprod};
+
 /// `TemperatureCoupling`, in the order of the run input file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -107,6 +109,14 @@ pub enum Acceleration<'a> {
         /// `cos_accel`, the acceleration amplitude (nm ps⁻²).
         cos_accel: f32,
     },
+    /// The flow of a deforming box, which temperature coupling does not scale; without
+    /// effect on steps without temperature coupling.
+    Deformation {
+        /// Velocity of the box elements (`deform`, nm/ps).
+        deform: &'a Matrix3,
+        /// Momentum of the system relative to the flow, at the last half step.
+        momentum: SystemMomentum,
+    },
 }
 
 /// Everything one leap-frog step needs besides the state.
@@ -136,7 +146,7 @@ pub struct LeapfrogStep<'a> {
     pub inv_mass: &'a [f32],
     /// Inverse mass per atom and dimension (zero in frozen dimensions).
     pub inv_mass_per_dim: &'a [RVec],
-    /// The box; only its zz element is read (cosine acceleration).
+    /// The box; read with cosine acceleration (the zz element) and deformation.
     pub box_: &'a Matrix3,
     /// The Parrinello-Rahman velocity scaling matrix M.
     pub parrinello_rahman_m: &'a Matrix3,
@@ -152,7 +162,7 @@ pub fn do_per_step(step: i64, nstep: i64) -> bool {
     nstep != 0 && step % nstep == 0
 }
 
-fn bad(m: &str) -> GmxError {
+pub(crate) fn bad(m: &str) -> GmxError {
     GmxError::InvalidInput(m.to_owned())
 }
 
@@ -211,13 +221,18 @@ pub fn update_md(
     let anisotropic = do_pr && (m[1][0] != 0.0 || m[2][0] != 0.0 || m[2][1] != 0.0);
     let dt_pressure_couple = if do_pr { p.nstpcouple as f32 * dt } else { 0.0 };
 
-    if do_nose_hoover || anisotropic || p.acceleration != Acceleration::None {
+    // The flow of a deforming box matters only because the thermostat must not scale it.
+    let acceleration = match p.acceleration {
+        Acceleration::Deformation { .. } if !do_temp_couple => Acceleration::None,
+        a => a,
+    };
+    if do_nose_hoover || anisotropic || acceleration != Acceleration::None {
         if do_nose_hoover && p.nh_vxi.len() < p.tc_lambda.len() {
             return Err(bad("leap-frog: fewer Nose-Hoover velocities than coupling groups"));
         }
         let zero = [[0.0_f32; 3]; 3];
         general(
-            p,
+            &LeapfrogStep { acceleration, ..*p },
             do_nose_hoover,
             dt_pressure_couple,
             if do_pr { m } else { &zero },
@@ -282,7 +297,7 @@ pub fn update_md(
     Ok(())
 }
 
-/// `updateMDLeapfrogGeneral` without box deformation.
+/// `updateMDLeapfrogGeneral`.
 #[allow(clippy::too_many_arguments)]
 fn general(
     p: &LeapfrogStep<'_>,
@@ -296,10 +311,18 @@ fn general(
 ) {
     let dt = p.dt;
     let omega_z = 2.0_f32 * std::f32::consts::PI / p.box_[2][2];
+    let deformation = match p.acceleration {
+        Acceleration::Deformation { deform, momentum } => Some((
+            flow_matrix(deform, p.box_),
+            momentum.momentum.map(|c| (c / momentum.mass) as f32),
+        )),
+        _ => None,
+    };
     for n in 0..x.len() {
         let gt = if p.tc_groups.is_empty() { 0 } else { usize::from(p.tc_groups[n]) };
         let lg = p.tc_lambda[gt];
         let mut v_rel = v[n];
+        let mut v_flow = [0.0_f32; 3];
         let mut ga = 0;
         let (mut cosine_z, mut v_cosine) = (0.0_f32, 0.0_f32);
         match p.acceleration {
@@ -313,6 +336,14 @@ fn general(
                 cosine_z = (x[n][2] * omega_z).cos();
                 v_cosine = cosine_z * vcos;
                 v_rel[0] -= v_cosine;
+            }
+            Acceleration::Deformation { .. } => {
+                if let Some((flow, system_velocity)) = &deformation {
+                    for d in 0..3 {
+                        v_flow[d] = iprod(&x[n], &flow[d]) - system_velocity[d];
+                        v_rel[d] -= v_flow[d];
+                    }
+                }
             }
         }
         // `0.5 * nsttcouple * dt * nh_vxi[gt]` is a double expression stored in a real.
@@ -341,9 +372,51 @@ fn general(
                         v_new += v_cosine + cosine_z * cos_accel * dt;
                     }
                 }
+                Acceleration::Deformation { .. } => v_new += v_flow[d],
             }
             v[n][d] = v_new;
             xprime[n][d] = x[n][d] + v_new * dt;
         }
     }
+}
+
+/// Positions after a step whose velocities are not kept, for the virial of the constraints
+/// at the start of a run (`doUpdateMDDoNotUpdateVelocities`). Reads `dt`, the masses,
+/// `have_partially_frozen_atoms`, `simd` and the scaling factor of the first temperature
+/// group, which upstream applies to all atoms.
+///
+/// # Errors
+/// As [`update_md`].
+pub fn positions_for_constraint_virial(
+    p: &LeapfrogStep<'_>,
+    x: &[RVec],
+    xprime: &mut [RVec],
+    v: &[RVec],
+    f: &[RVec],
+) -> GmxResult<()> {
+    let n = x.len();
+    let lengths = [xprime.len(), v.len(), f.len(), p.inv_mass.len(), p.inv_mass_per_dim.len()];
+    if lengths != [n; 5] {
+        return Err(bad("leap-frog: arrays of different lengths"));
+    }
+    let Some(&lambda) = p.tc_lambda.first() else {
+        return Err(bad("leap-frog: no temperature coupling group"));
+    };
+    let dt = p.dt;
+    let simd = if p.have_partially_frozen_atoms { SimdUpdate::None } else { p.simd };
+    for a in 0..n {
+        for d in 0..3 {
+            let v_old = lambda * v[a][d];
+            xprime[a][d] = match simd {
+                SimdUpdate::None => {
+                    x[a][d] + (v_old + f[a][d] * p.inv_mass_per_dim[a][d] * dt) * dt
+                }
+                SimdUpdate::Fused => {
+                    (f[a][d] * p.inv_mass[a]).mul_add(dt, v_old).mul_add(dt, x[a][d])
+                }
+                SimdUpdate::Unfused => (f[a][d] * p.inv_mass[a] * dt + v_old) * dt + x[a][d],
+            };
+        }
+    }
+    Ok(())
 }

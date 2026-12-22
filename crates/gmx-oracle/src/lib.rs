@@ -112,4 +112,6 @@ pub mod oracle;
 pub mod pme;
 pub mod text;
 #[cfg(gmx_oracle)]
+pub mod update;
+#[cfg(gmx_oracle)]
 pub mod vsite;

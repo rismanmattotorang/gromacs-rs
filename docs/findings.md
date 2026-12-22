@@ -152,3 +152,11 @@ upstream accepts; that is restored.
 |---|---|---|---|---|
 | F-54 | `vrescale_sumnoises` (`coupling.cpp`) | The gamma distribution is constructed before it is known whether it is needed, with half the number of remaining degrees of freedom as its shape. For a group with one degree of freedom that is zero, and the constructor throws, although the code below would handle the case. | an error, as upstream | `differential_coupling.rs::a_single_degree_of_freedom_is_refused_by_both` |
 | F-55 | `vrescale_tcoupl` (`coupling.cpp`) | The random stream depends on the seed and the step, not on the group, so all groups draw from the same sequence and their noise is correlated. Each group by itself is sampled correctly. | as upstream (T0) | `differential_coupling.rs::temperature_coupling_is_identical` |
+
+## Phase 3: integrators and kinetic energy (2026-12-22)
+
+| # | Where | What upstream does | What gromacs-rs does | Test |
+|---|---|---|---|---|
+| F-56 | `calc_ke_part_normal`, `calc_ke_part_visc` (`md_support.cpp`) | For perturbed masses the first adds +½ (m_B − m_A) v² to dE/dλ; the second, used with cosine acceleration only, subtracts it, and its comment explains why: at constant momentum d(p²/2m)/dλ = −½ v² dm/dλ. The ideal-gas free energy −(3/2) kT ln m has that sign too. The sign of the kernel that every other run uses therefore looks wrong. | both signs as upstream (T0). Worth reporting upstream | `differential_integrators.rs::kinetic_energy_and_temperature_are_identical` |
+| F-57 | `updateMDLeapfrogSimple` with one scaling value (`update_for_constraint_virial`) | The positions for the virial of the constraints at the start of a run use the velocity scaling factor of the first temperature group for all atoms. | the same | `differential_integrators.rs::leapfrog_in_a_deforming_box_and_for_the_constraint_virial_is_identical` |
+| F-58 | `BoxDeformation::apply` | The loops that move a box vector back do not end when the vector is so long that adding a box length does not change it in single precision, or when a box length is not positive. | `Range` and `InvalidInput` | `gmx-integrate/tests/integrators.rs::a_box_that_cannot_exist_is_refused` |

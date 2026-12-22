@@ -47,6 +47,7 @@ fn group(nrdf: f32, ekin: f32) -> TemperatureGroup {
         tau_t: 0.1,
         reference_temperature: 300.0,
         ekinh: tensor,
+        ekinh_old: [[0.0; 3]; 3],
         ekinf: tensor,
         temperature_half: t,
         temperature: t,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
 //
 // This file is part of the GROMACS molecular simulation package.
 //
@@ -63,6 +64,8 @@ pub struct TemperatureGroup {
     pub reference_temperature: f32,
     /// Kinetic energy at half step.
     pub ekinh: Matrix3,
+    /// Kinetic energy at the half step before.
+    pub ekinh_old: Matrix3,
     /// Kinetic energy at full step.
     pub ekinf: Matrix3,
     /// Temperature at half step (`Th`).
