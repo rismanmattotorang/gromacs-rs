@@ -15,7 +15,10 @@
 #include <optional>
 #include <vector>
 
+#include "gromacs/fileio/tpxio.h"
+#include "gromacs/mdlib/dispersioncorrection.h"
 #include "gromacs/mdlib/forcerec.h"
+#include "gromacs/mdtypes/state.h"
 #include "gromacs/mdtypes/inputrec.h"
 #include "gromacs/mdtypes/interaction_const.h"
 #include "gromacs/mdtypes/md_enums.h"
@@ -255,6 +258,40 @@ int gmxo_nbnxm_kernel_ref(const int* types4, const float* in9, const int* sizes7
         std::copy(out.fshift.begin(), out.fshift.end(), fshift);
         std::copy(out.Vc.begin(), out.Vc.end(), energies);
         std::copy(out.Vvdw.begin(), out.Vvdw.end(), energies + out.Vc.size());
+        return 0;
+    });
+}
+
+/*! DispersionCorrection for the topology of a run input file with other settings.
+ *
+ *  in6: kind, van der Waals type, modifier, rule of the LJ-PME grid, perturbed, test particle.
+ *  cutoffs3: rvdw, rvdw_switch, ewald_rtol_lj. out4: virial, pressure, energy, dH/dl.
+ */
+int gmxo_dispersion_correction(const char* path, const int* in6, const float* cutoffs3, const float* box9, float lambda, float* out4)
+{
+    return guarded([&] {
+        t_inputrec ir;
+        t_state    state;
+        gmx_mtop_t mtop;
+        read_tpx_state(path, &ir, &state, &mtop);
+        ir.eDispCorr              = static_cast<DispersionCorrectionType>(in6[0]);
+        ir.vdwtype                = static_cast<VanDerWaalsType>(in6[1]);
+        ir.vdw_modifier           = static_cast<InteractionModifiers>(in6[2]);
+        ir.ljpme_combination_rule = static_cast<LongRangeVdW>(in6[3]);
+        ir.efep = in6[4] ? FreeEnergyPerturbationType::Yes : FreeEnergyPerturbationType::No;
+        ir.eI   = in6[5] ? IntegrationAlgorithm::TPI : IntegrationAlgorithm::MD;
+        ir.rvdw          = cutoffs3[0];
+        ir.rvdw_switch   = cutoffs3[1];
+        ir.ewald_rtol_lj = cutoffs3[2];
+        const interaction_const_t  ic = init_interaction_const(nullptr, ir, mtop, false, std::nullopt);
+        const DispersionCorrection correction(mtop, ir, false, ic, "");
+        matrix                     box;
+        std::memcpy(box, box9, sizeof(box));
+        const auto c = correction.calculate(box, lambda);
+        out4[0]      = c.virial;
+        out4[1]      = c.pressure;
+        out4[2]      = c.energy;
+        out4[3]      = c.dvdl;
         return 0;
     });
 }

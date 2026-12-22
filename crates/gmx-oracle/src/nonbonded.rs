@@ -38,6 +38,14 @@ mod sys {
             iparam_cells: *const u32,
             out: *mut f32,
         ) -> c_int;
+        pub(super) fn gmxo_dispersion_correction(
+            path: *const std::ffi::c_char,
+            in6: *const c_int,
+            cutoffs3: *const f32,
+            box9: *const f32,
+            lambda: f32,
+            out4: *mut f32,
+        ) -> c_int;
         #[allow(clippy::too_many_arguments)]
         pub(super) fn gmxo_nbnxm_kernel_ref(
             types4: *const c_int,
@@ -353,5 +361,53 @@ pub fn kernel_ref(k: &KernelIn<'_>) -> GmxResult<KernelOut> {
     }
     out.vdw = energies.split_off(pairs);
     out.coulomb = energies;
+    Ok(out)
+}
+
+/// `DispersionCorrection` for the topology of a run input file: virial, pressure, energy and
+/// dH/dλ. `settings` are the kind of correction, van der Waals type, modifier, combination
+/// rule of the grid, perturbed and test particle, as in the file; `cutoffs` the cut-off, the
+/// switching distance and the tolerance of Lennard-Jones PME.
+///
+/// # Errors
+/// `Api` when the settings would make GROMACS stop or it threw.
+///
+/// # Safety
+/// The file must be one that GROMACS has written: upstream trusts its contents.
+pub unsafe fn dispersion_correction(
+    path: &std::path::Path,
+    settings: [i32; 6],
+    cutoffs: [f32; 3],
+    box_: &gmx_core::Matrix3,
+    lambda: f32,
+) -> GmxResult<[f32; 4]> {
+    let _serial = serial();
+    let [kind, vdw, modifier, rule, _, _] = settings;
+    let [rc, switch, _] = cutoffs;
+    let known = (0..5).contains(&kind) && (0..2).contains(&rule) && (1..=5).contains(&modifier);
+    let switched = matches!(modifier, 3 | 5);
+    let usable = matches!(vdw, 0 | 5)
+        && !(vdw == 5 && modifier > 2)
+        && !(switched && (switch <= 0.0 || switch >= rc));
+    if !known || !usable || !(0.1..100.0).contains(&rc) {
+        return Err(api("settings GROMACS stops at"));
+    }
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| api("path with a NUL"))?;
+    let mut out = [0.0; 4];
+    // SAFETY: arrays of the sizes the shim documents; the caller vouches for the file.
+    let rc = unsafe {
+        sys::gmxo_dispersion_correction(
+            path.as_ptr(),
+            settings.as_ptr(),
+            cutoffs.as_ptr(),
+            box_.as_ptr().cast(),
+            lambda,
+            out.as_mut_ptr(),
+        )
+    };
+    if rc != 0 {
+        return Err(api("the dispersion correction failed in GROMACS"));
+    }
     Ok(out)
 }

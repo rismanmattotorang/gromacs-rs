@@ -476,3 +476,12 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
 note = "Virials of the corrections as upstream, which are not the derivative of the energy (F-47). Sums in single precision, as T0 requires; an independent check of PME, not meant for runs. Scaling for walls is not ported"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/dispersion.rs"
+upstream = ["src/gromacs/mdlib/dispersioncorrection.cpp", "src/gromacs/tables/forcetable.cpp"]
+symbols = ["DispersionCorrection", "integrate_table", "makeDispersionCorrectionTable", "fill_table (LJ6Switch, LJ12Switch, LJ6Shift, LJ12Shift)"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-nbnxm/tests/dispersion.rs", "crates/gmx-oracle/tests/differential_dispersion.rs"]
+note = "Without Buckingham and user tables, which the Verlet scheme does not have"

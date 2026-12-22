@@ -3,6 +3,7 @@
 //!
 //! * [`constants`] — cut-off, reaction-field, Ewald, shift and switch constants, and the
 //!   matrix of Lennard-Jones parameters.
+//! * [`dispersion`] — energy and pressure of the Lennard-Jones interactions left out.
 //! * [`tables`] — the Ewald correction tables of the kernels.
 //! * [`kernel_ref`] — the plain reference kernel, for 1x1 and 4x4 cluster pair lists.
 //! * [`pairlist`] — the pair search: all atom pairs inside a radius, with exclusions.
@@ -10,6 +11,7 @@
 #![warn(missing_docs)]
 
 pub mod constants;
+pub mod dispersion;
 pub mod kernel_ref;
 pub mod pairlist;
 pub mod tables;
