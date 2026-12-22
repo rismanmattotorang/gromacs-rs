@@ -23,6 +23,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-simd     L0    vector code chosen at run time, scalar reference
                gmx-bonded   L1    scalar bonded kernels, pairs, restraints, listed-forces driver
                gmx-nbnxm    L1    non-bonded parameters, tables, pair search, reference kernel, cluster pair lists, vector kernel
+               gmx-fft      L1    Fourier transforms of real grids: `rustfft`, and a reference
                gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3)
                gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE, LINCS, all together, virtual sites
                gmx-integrate L2   leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output

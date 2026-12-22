@@ -1,0 +1,23 @@
+[package]
+name = "gmx-fft"
+description = "gromacs-rs Fourier transforms of real three-dimensional grids"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 1
+
+[dependencies]
+gmx-core.workspace = true
+rustfft = "6.4"
+realfft = "3.5"
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true

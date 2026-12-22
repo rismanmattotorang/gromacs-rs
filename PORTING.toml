@@ -617,7 +617,7 @@ symbols = ["gmx_pme_do", "calc_initial_lb_coeffs", "calc_next_lb_coeffs", "MDAto
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "One call per state of a perturbed system. Transforms are in-house (fft.rs), in double precision. Not benchmarked"
+note = "One call per state of a perturbed system. Transforms are in gmx-fft (ADR 0009)"
 
 [[item]]
 rust = "crates/gmx-pme/src/ewald.rs"

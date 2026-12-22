@@ -42,8 +42,8 @@ use gmx_core::special::erfc;
 use gmx_core::units::ONE_4PI_EPS0;
 use gmx_core::{GmxError, GmxResult};
 
-use crate::fft::Complex;
 use crate::grid::UnitCell;
+use gmx_fft::Complex;
 
 const PI: f64 = std::f64::consts::PI;
 

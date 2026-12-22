@@ -8,9 +8,9 @@
 
 use gmx_core::units::ENM2DEBYE;
 use gmx_core::{Matrix3, RVec};
+use gmx_fft::{Complex, FastFft, Fft3d};
 use gmx_oracle::pme::{self as oracle, EwaldPerturbation, MeshKind, PmeInput};
 use gmx_pme::ewald::{self, DipoleSettings, Geometry};
-use gmx_pme::fft::{Complex, Fft3d};
 use gmx_pme::grid::{self, Splines, UnitCell};
 use gmx_pme::pme::{MeshOutput, Pme, lj_coefficients};
 use gmx_pme::solve::solve_coulomb;
@@ -145,7 +145,7 @@ fn every_step_of_coulomb_pme_agrees() {
         }
 
         // Every later step starts from GROMACS's result of the one before.
-        let fft = Fft3d::new(s.grid).unwrap();
+        let fft = FastFft::new(s.grid).unwrap();
         let mut ours = vec![Complex::default(); fft.complex_len()];
         fft.forward(&theirs.charge_grid, &mut ours).unwrap();
         let before: Vec<f32> = theirs.before.concat();

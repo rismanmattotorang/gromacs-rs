@@ -42,6 +42,10 @@ The port with its reference kernel takes 159 ms per step under the same conditio
 left in the kernel: upstream shortens the list between searches (dynamic pruning), uses
 vectors of 512 bits, and refines an estimate of the inverse square root.
 
+With units 4-3 and 4-4 in the evening of the same day, on an idle machine: 23.8 ms per step
+(short-range forces 16.2, spreading 2.2, gathering 1.3, Fourier transforms 1.7, solving 0.6,
+pair search 0.7, constraints 0.8), and 11.2 ms for the production build of GROMACS.
+
 ## Units
 
 | # | Unit | Upstream | Crate | Verification |
@@ -49,8 +53,8 @@ vectors of 512 bits, and refines an estimate of the inverse square root.
 | 4-0 | Table of times; production build of the oracle (`cargo xtask oracle build production`) | `timing/wallcycle.cpp`, `gmxlib/nrnb.cpp` (`print_perf`) | `gmx-core`, `xtask` | format of the table; **done** |
 | 4-1 | Grid of clusters and cluster pair list, 4×4 first, then 4×8 and 2×(4+4); exclusions; pruning (**done** but for pruning and 2×(4+4)) | `nbnxm/grid.cpp`, `gridset.cpp`, `pairlist.cpp`, `atomdata.cpp`, `boundingbox*.h` | `gmx-nbnxm` | order of atoms and lists T0 against upstream; the pairs inside the cut-off equal those of the search by atoms |
 | 4-2 | Vector kernels 4×M and 2×MM for every electrostatics and Lennard-Jones form; energy groups; pruning kernel (**done** but for 2×MM and pruning) | `nbnxm/simd_*.h`, `kernels_simd_*` | `gmx-simd`, `gmx-nbnxm` | T1 against the reference kernel, which is T0; whole runs against `gmx mdrun`; mutation check |
-| 4-3 | Fourier transforms: `rustfft` behind `gmx-fft`, its own ADR | `fft/fft5d.cpp` (serial) | `gmx-fft`, `gmx-pme` | T1 against the transforms of Phase 3, which stay as reference |
-| 4-4 | Vector code for spreading, solving and gathering | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
+| 4-3 | Fourier transforms: `rustfft` behind `gmx-fft`, ADR 0009 (**done** for one thread) | `fft/fft5d.cpp` (serial) | `gmx-fft`, `gmx-pme` | T1 against the transforms of Phase 3, which stay as reference |
+| 4-4 | Vector code for spreading, solving and gathering (**done** for spreading and gathering, with code that the compiler turns into vectors; the solver is open) | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
 | 4-5 | Vector code for bonds, angles, dihedrals; LINCS, SETTLE | `listed_forces/bonded.cpp`, `mdlib/lincs.cpp`, `settle.cpp` | `gmx-simd`, `gmx-bonded`, `gmx-constraints` | T1 against Phase 3; residuals of constraints |
 | 4-6 | Threads: tasks of a step, balanced pair lists, force buffers, reductions; `-ntomp`; `--reproducible` | `nbnxm/pairlist.cpp` (balancing), `mdlib/threaded_force_reduction`, `mdlib/lincs.cpp` | `gmx-runtime` | C6: the same bits for 1 to N threads |
 | 4-7 | Benchmarks P0, P1–P3 as `cargo xtask bench`; value of p | — | `xtask` | an idle machine; the build is named |

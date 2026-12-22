@@ -32,7 +32,7 @@
 
 //! Smooth particle-mesh Ewald on one rank (`gmx_pme_do`).
 //!
-//! Tolerance class **T1**: see [`crate::solve`] and [`crate::fft`]; the particle side is
+//! Tolerance class **T1**: see [`crate::solve`] and [`gmx_fft`]; the particle side is
 //! T0 ([`crate::grid`]).
 //!
 //! # Differences from upstream
@@ -45,8 +45,8 @@ use std::sync::Arc;
 
 use gmx_core::timing::{Counter, WallCycles};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
+use gmx_fft::{Complex, FastFft, Fft3d};
 
-use crate::fft::{Complex, Fft3d};
 use crate::grid::{self, Splines, UnitCell};
 pub use crate::solve::MeshOutput;
 use crate::solve::{NUM_LB_GRIDS, solve_coulomb, solve_lennard_jones};
@@ -61,7 +61,7 @@ pub struct Pme {
     n: [usize; 3],
     order: usize,
     moduli: [Vec<f32>; 3],
-    fft: Fft3d,
+    fft: Arc<dyn Fft3d>,
     cycles: Arc<WallCycles>,
 }
 
@@ -79,7 +79,7 @@ impl Pme {
     /// `InvalidInput` for another order, or a grid with fewer than `2 (order - 1)` points
     /// in a dimension.
     pub fn new(n: [usize; 3], order: usize) -> GmxResult<Self> {
-        let fft = Fft3d::new(n)?;
+        let fft = Arc::new(FastFft::new(n)?);
         Ok(Self { n, order, moduli: grid::bspline_moduli(n, order)?, fft, cycles: Arc::default() })
     }
 
@@ -89,7 +89,7 @@ impl Pme {
     /// # Errors
     /// As [`Self::new`].
     pub fn p3m(n: [usize; 3], order: usize) -> GmxResult<Self> {
-        let fft = Fft3d::new(n)?;
+        let fft = Arc::new(FastFft::new(n)?);
         Ok(Self { n, order, moduli: grid::p3m_moduli(n, order)?, fft, cycles: Arc::default() })
     }
 

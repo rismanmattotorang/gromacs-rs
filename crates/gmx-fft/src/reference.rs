@@ -1,21 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Fourier transform of real three-dimensional grids.
-//!
-//! Not a port: GROMACS calls FFTW, MKL or FFTPACK, whose results differ in the last bits
-//! from each other. This transform computes in double precision and rounds the result once.
-//! Conventions are those GROMACS uses: exponent `-2πi` forward, `+2πi` backward, and no
-//! normalisation, so both together multiply a grid by its number of points.
+//! The transform that the fast one is compared with: a plain Stockham algorithm for any
+//! length, in double precision, with one rounding of the result.
 
-use gmx_core::{GmxError, GmxResult};
+use gmx_core::GmxResult;
 
-/// A complex number of a grid.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Complex {
-    /// Real part.
-    pub re: f32,
-    /// Imaginary part.
-    pub im: f32,
-}
+use crate::{Complex, Fft3d, check_grids, check_size};
 
 type C64 = [f64; 2];
 
@@ -101,55 +90,31 @@ impl Line {
     }
 }
 
-/// Transform of real grids of one size. The real grid is `[x][y][z]`; the complex one is
-/// `[y][z][x]` with `nz/2 + 1` values in z, the order in which the solver runs over it.
+/// Transforms of real grids of one size, slow and exact but for one rounding.
 #[derive(Debug, Clone)]
-pub struct Fft3d {
+pub struct ReferenceFft {
     n: [usize; 3],
     lines: [Line; 3],
 }
 
-impl Fft3d {
+impl ReferenceFft {
     /// Prepares transforms of a grid with `n` points in x, y and z.
     ///
     /// # Errors
     /// `InvalidInput` when a dimension is zero, or the grid has more than 2³¹ points.
     pub fn new(n: [usize; 3]) -> GmxResult<Self> {
-        let size = n.iter().try_fold(1_usize, |a, &b| a.checked_mul(b));
-        if !size.is_some_and(|s| s > 0 && s <= 1 << 31) {
-            return Err(GmxError::InvalidInput(format!("no Fourier transform of {n:?} points")));
-        }
+        check_size(n)?;
         Ok(Self { n, lines: n.map(Line::new) })
     }
+}
 
-    /// Number of values of the real grid.
-    #[must_use]
-    pub fn real_len(&self) -> usize {
-        self.n.iter().product()
+impl Fft3d for ReferenceFft {
+    fn size(&self) -> [usize; 3] {
+        self.n
     }
 
-    /// Number of values of the complex grid.
-    #[must_use]
-    pub fn complex_len(&self) -> usize {
-        self.n[0] * self.n[1] * (self.n[2] / 2 + 1)
-    }
-
-    fn check(&self, real: usize, complex: usize) -> GmxResult<()> {
-        if real != self.real_len() || complex != self.complex_len() {
-            return Err(GmxError::InconsistentInput(format!(
-                "Fourier transform of {:?} points: grids of {real} and {complex} values",
-                self.n
-            )));
-        }
-        Ok(())
-    }
-
-    /// Real to complex.
-    ///
-    /// # Errors
-    /// `InconsistentInput` when a grid has another size.
-    pub fn forward(&self, real: &[f32], complex: &mut [Complex]) -> GmxResult<()> {
-        self.check(real.len(), complex.len())?;
+    fn forward(&self, real: &[f32], complex: &mut [Complex]) -> GmxResult<()> {
+        check_grids(self, real.len(), complex.len())?;
         let [nx, ny, nz] = self.n;
         let nzc = nz / 2 + 1;
         let mut work = Vec::new();
@@ -179,13 +144,8 @@ impl Fft3d {
         Ok(())
     }
 
-    /// Complex to real. The half of the complex grid that is not stored is taken to be the
-    /// complex conjugate of the other half.
-    ///
-    /// # Errors
-    /// `InconsistentInput` when a grid has another size.
-    pub fn backward(&self, complex: &[Complex], real: &mut [f32]) -> GmxResult<()> {
-        self.check(real.len(), complex.len())?;
+    fn backward(&self, complex: &[Complex], real: &mut [f32]) -> GmxResult<()> {
+        check_grids(self, real.len(), complex.len())?;
         let [nx, ny, nz] = self.n;
         let nzc = nz / 2 + 1;
         // The backward transform of a is the conjugate of the forward one of conj(a).

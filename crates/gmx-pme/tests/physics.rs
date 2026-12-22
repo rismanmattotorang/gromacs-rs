@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Properties PME and the Ewald sums must have whatever GROMACS does: transforms against
-//! their definition, PME against the plain sum, forces and virials against derivatives of the
+//! Properties PME and the Ewald sums must have whatever GROMACS does: PME against the plain sum, forces and virials against derivatives of the
 //! energy, and errors for input that makes no sense.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -9,42 +8,9 @@ use std::f64::consts::PI;
 use gmx_core::units::{ENM2DEBYE, ONE_4PI_EPS0};
 use gmx_core::{Matrix3, RVec};
 use gmx_pme::ewald::{self, DipoleSettings, Geometry};
-use gmx_pme::fft::{Complex, Fft3d};
 use gmx_pme::grid::{self, Splines, UnitCell};
 use gmx_pme::pme::{MeshOutput, Pme, lj_coefficients};
 use gmx_testkit::{Gen, boxes};
-
-#[test]
-fn transform_is_the_sum_that_defines_it() {
-    let mut g = Gen::new(0x3911);
-    for n in [[1, 1, 1], [2, 3, 4], [5, 7, 6], [8, 9, 10], [11, 13, 12], [16, 4, 15], [3, 22, 9]] {
-        let fft = Fft3d::new(n).unwrap();
-        let real: Vec<f32> = (0..fft.real_len()).map(|_| g.f32(-1.0, 1.0)).collect();
-        let mut complex = vec![Complex::default(); fft.complex_len()];
-        fft.forward(&real, &mut complex).unwrap();
-        let nzc = n[2] / 2 + 1;
-        let rms = (real.len() as f64).sqrt();
-        for (i, c) in complex.iter().enumerate() {
-            let k = [i % n[0], i / n[0] / nzc, i / n[0] % nzc];
-            let (mut re, mut im) = (0.0, 0.0);
-            for (j, &v) in real.iter().enumerate() {
-                let x = [j / n[2] / n[1], j / n[2] % n[1], j % n[2]];
-                let turns: f64 = (0..3).map(|d| ((k[d] * x[d]) % n[d]) as f64 / n[d] as f64).sum();
-                let angle = -2.0 * PI * turns;
-                re += f64::from(v) * angle.cos();
-                im += f64::from(v) * angle.sin();
-            }
-            let off = (f64::from(c.re) - re).hypot(f64::from(c.im) - im);
-            assert!(off < 3e-7 * rms, "{n:?} {k:?}: {c:?} not {re} {im}");
-        }
-        // There and back is the number of points.
-        let mut back = vec![0.0; fft.real_len()];
-        fft.backward(&complex, &mut back).unwrap();
-        for (a, b) in real.iter().zip(&back) {
-            assert!((a - b / real.len() as f32).abs() < 1e-6, "{n:?}");
-        }
-    }
-}
 
 fn system(g: &mut Gen, n: usize, b: &Matrix3) -> (Vec<RVec>, Vec<f32>) {
     let x = (0..n).map(|_| std::array::from_fn(|d| g.f32(0.0, 1.0) * b[d][d])).collect();
@@ -387,12 +353,7 @@ fn virial_of_a_net_charge() {
 #[test]
 fn bad_input_is_refused() {
     let b = boxes::rectangular(2.0, 2.0, 2.0);
-    for n in [[0, 4, 4], [1 << 20, 1 << 20, 4]] {
-        assert!(Fft3d::new(n).is_err());
-    }
-    let fft = Fft3d::new([4; 3]).unwrap();
-    assert!(fft.forward(&[0.0; 63], &mut [Complex::default(); 48]).is_err());
-    assert!(fft.backward(&[Complex::default(); 47], &mut [0.0; 64]).is_err());
+    assert!(Pme::new([0, 4, 4], 4).is_err());
     for (n, order) in [([16; 3], 2), ([32; 3], 13), ([16, 5, 16], 4), ([16; 3], 10)] {
         assert!(Pme::new(n, order).is_err(), "{n:?} {order}");
     }

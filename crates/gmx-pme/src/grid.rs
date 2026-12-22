@@ -37,7 +37,9 @@
 //! of forces from it.
 //!
 //! Tolerance class **T0** against the scalar code of GROMACS. With SIMD, GROMACS spreads
-//! and gathers orders 4 and 5 with fused operations, which round differently.
+//! and gathers orders 4 and 5 with fused operations, which round differently. The port has code
+//! of its own for these orders too: spreading gives the same bits as the code for any order, and
+//! gathering is **T1**, since the sums are taken in the order of vectors.
 
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 
@@ -232,6 +234,21 @@ impl Splines {
         if !(3..=MAX_ORDER).contains(&order) || n.iter().any(|&n| n == 0 || n > 1 << 24) {
             return Err(invalid(format!("no PME splines of order {order} on {n:?} points")));
         }
+        match order {
+            4 => Self::of_order::<4>(x, cell, n, order),
+            5 => Self::of_order::<5>(x, cell, n, order),
+            _ => Self::of_order::<0>(x, cell, n, order),
+        }
+    }
+
+    /// The same with an order the compiler knows, or 0 for any.
+    fn of_order<const O: usize>(
+        x: &[RVec],
+        cell: &UnitCell,
+        n: [usize; 3],
+        order: usize,
+    ) -> GmxResult<Self> {
+        let order = if O > 0 { O } else { order };
         let r = &cell.recip;
         let shift = MAX_CELL_SHIFT as f32;
         let size = order * x.len();
@@ -255,8 +272,9 @@ impl Splines {
                     )));
                 }
                 let whole = t[d] as usize;
-                index[d] = whole % n[d];
-                let (theta, dtheta) = bspline(t[d] - whole as f32, order);
+                // Shorter than a division of 64 bits.
+                index[d] = (whole as u32 % n[d] as u32) as usize;
+                let (theta, dtheta) = bspline::<O>(t[d] - whole as f32, order);
                 out.theta[d].extend_from_slice(&theta[..order]);
                 out.dtheta[d].extend_from_slice(&dtheta[..order]);
             }
@@ -267,7 +285,9 @@ impl Splines {
 }
 
 /// Weights and derivatives at the distance `dr` above a grid point (`CALC_SPLINE`).
-fn bspline(dr: f32, order: usize) -> ([f32; MAX_ORDER], [f32; MAX_ORDER]) {
+#[inline]
+fn bspline<const O: usize>(dr: f32, order: usize) -> ([f32; MAX_ORDER], [f32; MAX_ORDER]) {
+    let order = if O > 0 { O } else { order };
     let mut data = [0.0_f32; MAX_ORDER];
     let mut dtheta = [0.0_f32; MAX_ORDER];
     let raise = |data: &mut [f32; MAX_ORDER], k: usize| {
@@ -308,6 +328,71 @@ pub fn spread(s: &Splines, coefficient: &[f32], n: [usize; 3]) -> GmxResult<Vec<
     let order = s.order;
     let [mx, my, mz] = extended(n, order);
     let mut g = vec![0.0_f32; mx * my * mz];
+    match order {
+        4 => add_charges::<4>(s, coefficient, [my, mz], &mut g),
+        5 => add_charges::<5>(s, coefficient, [my, mz], &mut g),
+        _ => add_charges_of_any_order(s, coefficient, [my, mz], &mut g),
+    }
+    // What lies beyond the boundary in z, y and x belongs to the first points.
+    let overlap = order - 1;
+    let add = |to: &mut [f32], from: &[f32]| to.iter_mut().zip(from).for_each(|(a, b)| *a += b);
+    for row in g.chunks_exact_mut(mz) {
+        let (row, beyond) = row.split_at_mut(n[2]);
+        add(&mut row[..overlap], beyond);
+    }
+    for plane in g.chunks_exact_mut(my * mz) {
+        let (plane, beyond) = plane.split_at_mut(n[1] * mz);
+        for (to, from) in plane.chunks_exact_mut(mz).zip(beyond.chunks_exact(mz)) {
+            add(&mut to[..n[2]], &from[..n[2]]);
+        }
+    }
+    let (planes, beyond) = g.split_at_mut(n[0] * my * mz);
+    for (to, from) in planes.chunks_exact_mut(my * mz).zip(beyond.chunks_exact(my * mz)) {
+        for (to, from) in to.chunks_exact_mut(mz).zip(from.chunks_exact(mz)).take(n[1]) {
+            add(&mut to[..n[2]], &from[..n[2]]);
+        }
+    }
+    let at = |ix: usize, iy: usize| (ix * my + iy) * mz;
+    let mut out = Vec::with_capacity(n.iter().product());
+    for ix in 0..n[0] {
+        for iy in 0..n[1] {
+            out.extend_from_slice(&g[at(ix, iy)..][..n[2]]);
+        }
+    }
+    Ok(out)
+}
+
+/// `do_spline_spread` for an order that the compiler knows, so that it uses vectors; every
+/// value is computed as in [`add_charges_of_any_order`].
+fn add_charges<const O: usize>(
+    s: &Splines,
+    coefficient: &[f32],
+    [my, mz]: [usize; 2],
+    g: &mut [f32],
+) {
+    let [tx, ty, tz] = [0, 1, 2].map(|d| s.theta[d].as_chunks::<O>().0);
+    for ((&q, &[i0, j0, k0]), ((tx, ty), tz)) in
+        coefficient.iter().zip(&s.index).zip(tx.iter().zip(ty).zip(tz))
+    {
+        if q == 0.0 {
+            continue;
+        }
+        for (ix, &tx) in tx.iter().enumerate() {
+            let valx = q * tx;
+            let plane = &mut g[((i0 + ix) * my + j0) * mz + k0..][..(O - 1) * mz + O];
+            for (iy, &ty) in ty.iter().enumerate() {
+                let valxy = valx * ty;
+                let row = &mut plane[iy * mz..][..O];
+                for k in 0..O {
+                    row[k] += valxy * tz[k];
+                }
+            }
+        }
+    }
+}
+
+fn add_charges_of_any_order(s: &Splines, coefficient: &[f32], [my, mz]: [usize; 2], g: &mut [f32]) {
+    let order = s.order;
     for (a, (&q, &[i0, j0, k0])) in coefficient.iter().zip(&s.index).enumerate() {
         if q == 0.0 {
             continue;
@@ -324,36 +409,6 @@ pub fn spread(s: &Splines, coefficient: &[f32], n: [usize; 3]) -> GmxResult<Vec<
             }
         }
     }
-    let overlap = order - 1;
-    let at = |ix: usize, iy: usize, iz: usize| (ix * my + iy) * mz + iz;
-    for ix in 0..mx {
-        for iy in 0..my {
-            for iz in 0..overlap {
-                g[at(ix, iy, iz)] += g[at(ix, iy, n[2] + iz)];
-            }
-        }
-    }
-    for ix in 0..mx {
-        for iy in 0..overlap {
-            for iz in 0..n[2] {
-                g[at(ix, iy, iz)] += g[at(ix, n[1] + iy, iz)];
-            }
-        }
-    }
-    for ix in 0..overlap {
-        for iy in 0..n[1] {
-            for iz in 0..n[2] {
-                g[at(ix, iy, iz)] += g[at(n[0] + ix, iy, iz)];
-            }
-        }
-    }
-    let mut out = Vec::with_capacity(n.iter().product());
-    for ix in 0..n[0] {
-        for iy in 0..n[1] {
-            out.extend_from_slice(&g[at(ix, iy, 0)..][..n[2]]);
-        }
-    }
-    Ok(out)
 }
 
 fn check(s: &Splines, coefficient: &[f32], n: [usize; 3]) -> GmxResult<()> {
@@ -404,13 +459,76 @@ pub fn gather(
             g.extend_from_slice(&row[..order - 1]);
         }
     }
+    match order {
+        4 => add_forces(s, coefficient, n, cell, scale, f, sums::<4>(s, &g, [my, mz])),
+        5 => add_forces(s, coefficient, n, cell, scale, f, sums::<5>(s, &g, [my, mz])),
+        _ => add_forces(s, coefficient, n, cell, scale, f, sums_of_any_order(s, &g, [my, mz])),
+    }
+    Ok(())
+}
+
+/// Forces from the slopes of the potential that `sums` gives for an atom.
+fn add_forces(
+    s: &Splines,
+    coefficient: &[f32],
+    n: [usize; 3],
+    cell: &UnitCell,
+    scale: f32,
+    f: &mut [RVec],
+    sums: impl Fn(usize, [usize; 3]) -> [f32; 3],
+) {
     let r = &cell.recip;
     let [nx, ny, nz] = n.map(|n| n as f32);
-    for (a, (&q, &[i0, j0, k0])) in coefficient.iter().zip(&s.index).enumerate() {
+    for (a, ((&q, &index), f)) in coefficient.iter().zip(&s.index).zip(f).enumerate() {
         let q = scale * q;
         if q == 0.0 {
             continue;
         }
+        let v = sums(a, index);
+        f[0] += -q * (v[0] * nx * r[0][0]);
+        f[1] += -q * (v[0] * nx * r[1][0] + v[1] * ny * r[1][1]);
+        f[2] += -q * (v[0] * nx * r[2][0] + v[1] * ny * r[2][1] + v[2] * nz * r[2][2]);
+    }
+}
+
+/// `do_fspline` with vectors, for an order that the compiler knows: the grid points of a row
+/// are added up over all rows first, and then with the weights in z. T1, as upstream, which
+/// has vector code for these orders.
+fn sums<'a, const O: usize>(
+    s: &'a Splines,
+    g: &'a [f32],
+    [my, mz]: [usize; 2],
+) -> impl Fn(usize, [usize; 3]) -> [f32; 3] + 'a {
+    let theta = [0, 1, 2].map(|d| s.theta[d].as_chunks::<O>().0);
+    let dtheta = [0, 1, 2].map(|d| s.dtheta[d].as_chunks::<O>().0);
+    move |a, [i0, j0, k0]| {
+        let ([tx, ty, tz], [dx, dy, dz]) = (theta.map(|t| &t[a]), dtheta.map(|t| &t[a]));
+        let mut v = [[0.0_f32; O]; 3];
+        for ix in 0..O {
+            let plane = &g[((i0 + ix) * my + j0) * mz + k0..][..(O - 1) * mz + O];
+            for iy in 0..O {
+                let row = &plane[iy * mz..][..O];
+                let weights = [dx[ix] * ty[iy], tx[ix] * dy[iy], tx[ix] * ty[iy]];
+                for (v, w) in v.iter_mut().zip(weights) {
+                    for k in 0..O {
+                        v[k] += w * row[k];
+                    }
+                }
+            }
+        }
+        let dot = |a: &[f32; O], b: &[f32; O]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        [dot(&v[0], tz), dot(&v[1], tz), dot(&v[2], dz)]
+    }
+}
+
+/// `do_fspline` without vectors.
+fn sums_of_any_order<'a>(
+    s: &'a Splines,
+    g: &'a [f32],
+    [my, mz]: [usize; 2],
+) -> impl Fn(usize, [usize; 3]) -> [f32; 3] + 'a {
+    let order = s.order;
+    move |a, [i0, j0, k0]| {
         let [tx, ty, tz] = [0, 1, 2].map(|d| &s.theta[d][a * order..][..order]);
         let [dx, dy, dz] = [0, 1, 2].map(|d| &s.dtheta[d][a * order..][..order]);
         let mut v = [0.0_f32; 3];
@@ -427,9 +545,49 @@ pub fn gather(
                 v[2] += tx[ix] * ty[iy] * fz;
             }
         }
-        f[a][0] += -q * (v[0] * nx * r[0][0]);
-        f[a][1] += -q * (v[0] * nx * r[1][0] + v[1] * ny * r[1][1]);
-        f[a][2] += -q * (v[0] * nx * r[2][0] + v[1] * ny * r[2][1] + v[2] * nz * r[2][2]);
+        v
     }
-    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use gmx_testkit::Gen;
+
+    /// The code for orders 4 and 5 spreads to the same bits as that for any order, and gathers
+    /// the same but for rounding.
+    #[test]
+    fn known_orders_are_the_same_as_any_order() {
+        let mut g = Gen::new(0x4401);
+        let cell = UnitCell::new(&[[2.0, 0.0, 0.0], [0.3, 1.9, 0.0], [-0.4, 0.5, 2.2]]).unwrap();
+        for order in [4, 5] {
+            let n = [17, 20, 13];
+            let x: Vec<RVec> = (0..300).map(|_| g.point(-1.5, 3.5)).collect();
+            let q: Vec<f32> =
+                (0..300).map(|i| if i % 7 == 0 { 0.0 } else { g.f32(-1.0, 1.0) }).collect();
+            let s = Splines::new(&x, &cell, n, order).unwrap();
+            assert_eq!(s, Splines::of_order::<0>(&x, &cell, n, order).unwrap());
+            let [mx, my, mz] = extended(n, order);
+            let (mut a, mut b) = (vec![0.0; mx * my * mz], vec![0.0; mx * my * mz]);
+            if order == 4 {
+                add_charges::<4>(&s, &q, [my, mz], &mut a);
+            } else {
+                add_charges::<5>(&s, &q, [my, mz], &mut a);
+            }
+            add_charges_of_any_order(&s, &q, [my, mz], &mut b);
+            assert!(a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()));
+
+            let slow = sums_of_any_order(&s, &a, [my, mz]);
+            for (i, &index) in s.index.iter().enumerate() {
+                let got = if order == 4 {
+                    sums::<4>(&s, &a, [my, mz])(i, index)
+                } else {
+                    sums::<5>(&s, &a, [my, mz])(i, index)
+                };
+                let want = slow(i, index);
+                assert!((0..3).all(|d| (got[d] - want[d]).abs() < 2e-6), "{got:?} {want:?}");
+            }
+        }
+    }
 }
