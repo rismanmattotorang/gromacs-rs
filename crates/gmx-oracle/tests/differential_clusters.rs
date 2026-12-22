@@ -11,6 +11,7 @@ use gmx_nbnxm::grid::{ClusterGrid, FILLER};
 use gmx_nbnxm::kernel_ref::{CoulombKernel, INTERACTION_MASK_ALL, LjParameters, VdwKernel};
 use gmx_nbnxm::kernel_simd::{Level, VectorKernel};
 use gmx_oracle::clusters::{self, Kernel};
+use gmx_parallel::Team;
 use gmx_testkit::{Gen, boxes};
 use gmx_topology::ListOfLists;
 
@@ -84,12 +85,15 @@ fn pruned_lists_are_those_of_upstream() {
             assert_eq!(want.j_size, level.width());
             let vector = kernel_of(level);
             let mut grid = ClusterGrid::new(&x, &b, level.width(), &yes, &yes).unwrap();
-            let (mut outer, mut got) = <(ClusterPairList, ClusterPairList)>::default();
-            cluster_pair_list(&grid, PbcType::Xyz, &b, radius, &exclusions, &mut outer).unwrap();
+            let mut outer = [ClusterPairList::default()];
+            let list = &mut outer[0];
+            cluster_pair_list(&grid, PbcType::Xyz, &b, radius, &exclusions, list).unwrap();
             grid.set_positions(&moved).unwrap();
             // What is in the list before does not matter.
-            got.clone_from(&outer);
-            vector.prune(&outer, &grid, &calc_shifts(&b), inner, &mut got).unwrap();
+            let mut got = outer.to_vec();
+            let team = Team::default();
+            vector.prune(&outer, &grid, &calc_shifts(&b), inner, &team, &mut got).unwrap();
+            let ([outer], [got]) = (outer, <[_; 1]>::try_from(got).unwrap());
             assert_eq!(entries(&got), (want.i, want.j), "round {round}, {level:?}, {n} atoms");
             lists += 1;
             before += outer.j().len();

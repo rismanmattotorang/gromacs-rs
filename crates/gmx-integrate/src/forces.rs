@@ -85,17 +85,18 @@ use gmx_core::units::{BOLTZ, ENM2DEBYE, FIELDFAC};
 use gmx_core::{GmxError, GmxResult, IVec, Matrix3, RVec};
 use gmx_io::kvt::{KvtObject, KvtValue};
 use gmx_io::tpr::InputRec;
-use gmx_nbnxm::cluster_list::{ClusterPairList, cluster_pair_list};
+use gmx_nbnxm::cluster_list::{ClusterPairList, cluster_pair_lists};
 use gmx_nbnxm::constants::{
     CoulombType, LjPmeCombination, Modifier, NonbondedSettings, VdwType, nonbonded_parameters,
 };
 use gmx_nbnxm::dispersion::{DispersionCorrection, DispersionCorrectionType, DispersionSettings};
 use gmx_nbnxm::grid::ClusterGrid;
 use gmx_nbnxm::kernel_ref::{KernelAtoms, KernelOutput, LjParameters, PairList, ReferenceKernel};
-use gmx_nbnxm::kernel_simd::{ClusterAtoms, Level, VectorKernel};
+use gmx_nbnxm::kernel_simd::{ClusterAtoms, KernelBuffers, Level, VectorKernel};
 use gmx_nbnxm::pairlist::{SearchAtoms, atom_pair_list};
 use gmx_nbnxm::perturbed::PerturbedList;
 use gmx_nbnxm::{EwaldTables, InteractionConstants};
+use gmx_parallel::Team;
 use gmx_pme::ewald::{
     DipoleSettings, Geometry, charge_correction_perturbed, dipole_correction,
     dipole_correction_perturbed, ewald_reciprocal, ewald_reciprocal_perturbed,
@@ -192,9 +193,10 @@ struct VectorPath {
 #[derive(Debug, Clone)]
 struct SearchedClusters {
     grid: ClusterGrid,
-    list: ClusterPairList,
+    list: Vec<ClusterPairList>,
     /// The part of the list that is in range, and how many steps the list has been used for.
-    inner: ClusterPairList,
+    inner: Vec<ClusterPairList>,
+    buffers: KernelBuffers,
     age: i32,
     atoms: ClusterAtoms,
 }
@@ -252,6 +254,7 @@ impl SearchedPairs {
 #[derive(Debug, Clone)]
 pub struct ForceCalculator {
     cycles: Arc<WallCycles>,
+    team: Arc<Team>,
     pbc_type: PbcType,
     /// Velocities of the box vectors.
     deform: Matrix3,
@@ -635,6 +638,7 @@ impl ForceCalculator {
             charge,
             atom_type,
             cycles: Arc::default(),
+            team: Arc::default(),
         })
     }
 
@@ -1023,9 +1027,13 @@ impl ForceCalculator {
             drop(time);
             let _time = self.cycles.start(Counter::SearchLocal);
             let old = vector.pairs.take();
-            let (mut list, inner) = old.map(|p| (p.list, p.inner)).unwrap_or_default();
-            cluster_pair_list(&grid, self.pbc_type, b, self.rlist, &self.top.excls, &mut list)?;
-            vector.pairs = Some(SearchedClusters { grid, list, inner, age: 0, atoms: sorted });
+            let (mut list, inner, buffers) =
+                old.map(|p| (p.list, p.inner, p.buffers)).unwrap_or_default();
+            let excls = &self.top.excls;
+            let (pbc_type, radius) = (self.pbc_type, self.rlist);
+            cluster_pair_lists(&grid, pbc_type, b, radius, excls, &self.team, &mut list)?;
+            let atoms = sorted;
+            vector.pairs = Some(SearchedClusters { grid, list, inner, buffers, age: 0, atoms });
             return Ok(());
         }
         let _time = self.cycles.start(Counter::SearchLocal);
@@ -1045,6 +1053,19 @@ impl ForceCalculator {
         };
         self.pairs = Some(SearchedPairs { list, perturbed, x, b: *b, shifts });
         Ok(())
+    }
+
+    pub(crate) fn threads(&self) -> usize {
+        self.team.threads()
+    }
+
+    /// Uses these threads from now on, for pairs of clusters and PME. Their number does not
+    /// change results.
+    pub fn set_team(&mut self, team: &Arc<Team>) {
+        self.team = Arc::clone(team);
+        if let Some(LongRange::Pme(pme)) = &mut self.long_range {
+            pme.set_team(team);
+        }
     }
 
     /// Counts times in `cycles` from now on.
@@ -1098,18 +1119,19 @@ impl ForceCalculator {
         }
         let mut out = KernelOutput::new(x.len(), groups);
         let shifts = calc_shifts(b);
-        let SearchedClusters { grid, list, inner, age, atoms } = pairs;
+        let SearchedClusters { grid, list, inner, buffers, age, atoms } = pairs;
+        let team = &*self.team;
         if let Some(pruning) = vector.pruning {
             if *age % pruning.interval == 0 {
                 let _time = self.cycles.start(Counter::NonbondedPruning);
-                vector.kernel.prune(list, grid, &shifts, pruning.radius, inner)?;
+                vector.kernel.prune(list, grid, &shifts, pruning.radius, team, inner)?;
             }
             *age += 1;
         }
         let list = if vector.pruning.is_some() { inner } else { list };
         let _time = self.cycles.start(Counter::NonbondedKernel);
         let energy = step.energy || step.virial;
-        vector.kernel.run(list, grid, atoms, &shifts, energy, &mut out)?;
+        vector.kernel.run(list, grid, atoms, &shifts, energy, team, buffers, &mut out)?;
         Ok(Some(out))
     }
 
@@ -1329,6 +1351,7 @@ impl ForceCalculator {
                     dvdl[1] += states.dvdl();
                     add_virial(states.virial);
                 }
+                pme.remove(atoms);
             }
         }
         energies.dvdl_linear[COULOMB] += f64::from(dvdl[0]);

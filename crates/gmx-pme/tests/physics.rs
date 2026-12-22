@@ -7,6 +7,7 @@ use std::f64::consts::PI;
 
 use gmx_core::units::{ENM2DEBYE, ONE_4PI_EPS0};
 use gmx_core::{Matrix3, RVec};
+use gmx_parallel::Team;
 use gmx_pme::ewald::{self, DipoleSettings, Geometry};
 use gmx_pme::grid::{self, Splines, UnitCell};
 use gmx_pme::pme::{MeshOutput, Pme, lj_coefficients};
@@ -375,7 +376,7 @@ fn bad_input_is_refused() {
     let lb = pme.lennard_jones_lorentz_berthelot(&atoms, &[1.0; 2], &[1.0], 3.0, true, 1.0, &mut f);
     assert!(lb.is_err());
     let cell = UnitCell::new(&b).unwrap();
-    let splines = Splines::new(&[[0.5; 3]], &cell, [16; 3], 4).unwrap();
+    let splines = Splines::new(&[[0.5; 3]], &cell, [16; 3], 4, &Team::default()).unwrap();
     assert!(grid::spread(&splines, &[1.0], [2; 3]).is_err());
     let short = ewald::ewald_reciprocal(&[[0.0; 3]], &[1.0; 2], &b, [3; 3], 3.0, 1.0, &mut f);
     assert!(short.is_err());

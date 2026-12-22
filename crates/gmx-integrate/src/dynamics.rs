@@ -67,6 +67,7 @@ use gmx_core::{GmxResult, Matrix3, RVec};
 use gmx_io::cpt::{Checkpoint, EnergyHistory};
 use gmx_io::edr::{EdrFrame, EnergyName};
 use gmx_io::tpr::{InputRec, TprState};
+use gmx_parallel::Team;
 use gmx_topology::mtop::AtomGroupType;
 use gmx_topology::whole::make_molecules_whole;
 use gmx_topology::{Atom, InteractionFunction as F, Mtop};
@@ -593,6 +594,8 @@ pub struct DynamicsOptions {
     pub vector_kernel: bool,
     /// Shorter pair lists between searches with that kernel ([`crate::list_tuning::list_setup`]).
     pub dynamic_pruning: bool,
+    /// Number of threads, or 0 for as many as the processor has. It does not change results.
+    pub threads: usize,
 }
 
 impl Default for DynamicsOptions {
@@ -604,6 +607,7 @@ impl Default for DynamicsOptions {
             wall_tables: Vec::new(),
             vector_kernel: false,
             dynamic_pruning: true,
+            threads: 1,
         }
     }
 }
@@ -793,6 +797,8 @@ impl<'a> Dynamics<'a> {
         let bonded_tables = std::mem::take(&mut options.bonded_tables);
         let wall_tables = std::mem::take(&mut options.wall_tables);
         let mut forces = ForceCalculator::with_tables(ir, mtop, &x, bonded_tables, wall_tables)?;
+        let team = Arc::new(Team::new(options.threads)?);
+        forces.set_team(&team);
         let mut pair_lists = String::new();
         if forces.use_vector_kernel(options.vector_kernel)? {
             let density = effective_atom_density(&x, &start.box_, ir.rcoulomb.max(ir.rvdw))?;
@@ -874,6 +880,7 @@ impl<'a> Dynamics<'a> {
         let pulls = forces.pull().is_some_and(Pull::has_constraint);
         let mut constraints = Constraints::new(mtop, constraint_settings(ir, &options, pulls)?)?;
         if let Some(c) = &mut constraints {
+            c.set_team(&team);
             let (top, freeze) = (forces.topology(), &atoms.freeze);
             c.set_atoms(mtop, top, &atoms.mass, &atoms.inv_mass, lambda[BONDED], freeze)?;
         }
@@ -1199,6 +1206,12 @@ impl<'a> Dynamics<'a> {
     #[must_use]
     pub fn steps_done(&self) -> i64 {
         self.steps_done
+    }
+
+    /// The number of threads.
+    #[must_use]
+    pub fn threads(&self) -> usize {
+        self.forces.threads()
     }
 
     /// What the log says about the pair lists of the kernel with vector instructions; empty

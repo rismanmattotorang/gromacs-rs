@@ -389,6 +389,12 @@ impl ClusterGrid {
         &self.atom
     }
 
+    /// The place of each atom.
+    #[must_use]
+    pub fn places(&self) -> &[u32] {
+        &self.place
+    }
+
     /// The box around the atoms of each i-cluster; that of a cluster without atoms is far
     /// away.
     #[must_use]

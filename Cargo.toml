@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gmx-core", "crates/gmx-io", "crates/gmx-topology", "crates/gmx-bonded", "crates/gmx-cli", "crates/gmx-constraints", "crates/gmx-fft", "crates/gmx-integrate", "crates/gmx-nbnxm", "crates/gmx-pme", "crates/gmx-prep", "crates/gmx-simd", "crates/gmx-oracle", "crates/gmx-testkit", "crates/gmx-fuzz", "xtask"]
+members = ["crates/gmx-core", "crates/gmx-io", "crates/gmx-topology", "crates/gmx-bonded", "crates/gmx-cli", "crates/gmx-constraints", "crates/gmx-fft", "crates/gmx-integrate", "crates/gmx-nbnxm", "crates/gmx-parallel", "crates/gmx-pme", "crates/gmx-prep", "crates/gmx-simd", "crates/gmx-oracle", "crates/gmx-testkit", "crates/gmx-fuzz", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,6 +20,7 @@ gmx-constraints = { path = "crates/gmx-constraints", version = "0.1.0" }
 gmx-integrate = { path = "crates/gmx-integrate", version = "0.1.0" }
 gmx-nbnxm = { path = "crates/gmx-nbnxm", version = "0.1.0" }
 gmx-fft = { path = "crates/gmx-fft", version = "0.1.0" }
+gmx-parallel = { path = "crates/gmx-parallel", version = "0.1.0" }
 gmx-pme = { path = "crates/gmx-pme", version = "0.1.0" }
 gmx-prep = { path = "crates/gmx-prep", version = "0.1.0" }
 gmx-simd = { path = "crates/gmx-simd", version = "0.1.0" }

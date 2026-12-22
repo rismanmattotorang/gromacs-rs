@@ -862,3 +862,75 @@ fn energy_is_conserved() {
     let drift: f64 = line.split_whitespace().nth(3).unwrap().parse().unwrap();
     assert!(drift.abs() < 5e-5, "{drift}");
 }
+
+/// Twice the system in each direction.
+fn eight_times(
+    (mut ir, mut mtop, mut state): (InputRec, Mtop, TprState),
+) -> (InputRec, Mtop, TprState) {
+    assert_eq!(mtop.molblock.len(), 1);
+    mtop.molblock[0].nmol *= 8;
+    mtop.natoms *= 8;
+    let b = state.box_;
+    let copies = |v: &[RVec], shift: bool| {
+        let of_copy = |i: usize| {
+            let along = [i & 1, i >> 1 & 1, i >> 2].map(|n| if shift { n as f32 } else { 0.0 });
+            let shift: RVec = std::array::from_fn(|d| (0..3).map(|k| along[k] * b[k][d]).sum());
+            v.iter().map(move |x| std::array::from_fn(|d| x[d] + shift[d]))
+        };
+        (0..8).flat_map(of_copy).collect::<Vec<RVec>>()
+    };
+    state.x = state.x.map(|x| copies(&x, true));
+    state.v = state.v.map(|v| copies(&v, false));
+    state.box_ = b.map(|row| row.map(|v| 2.0 * v));
+    ir.nkx *= 2;
+    ir.nky *= 2;
+    ir.nkz *= 2;
+    for g in &mut ir.opts.nrdf {
+        *g *= 8.0;
+    }
+    (ir, mtop, state)
+}
+
+/// Not a bit of a run depends on the number of threads (C6).
+#[test]
+fn threads_change_nothing() {
+    let names = [
+        "md-vrescale",
+        "md-groups",
+        "md-tilted",
+        "md-shake",
+        "md-p3m-ljpme",
+        "md-solute",
+        "md-walls-ewald",
+        "fep-coul",
+        "vv-mttk",
+        "sd",
+        "pull-peptide",
+    ];
+    let mut systems: Vec<_> = names.map(|name| (name, load(name))).into();
+    systems.push(("eight times", eight_times(load("md-vrescale"))));
+    for (name, (ir, mtop, state)) in &systems {
+        let run = |threads: usize| {
+            let options = DynamicsOptions {
+                bonded_tables: tables(mtop),
+                vector_kernel: true,
+                threads,
+                ..options()
+            };
+            let mut out = Record::default();
+            let mut dynamics = Dynamics::new(ir, mtop, state, options, &mut out).unwrap();
+            assert_eq!(dynamics.threads(), threads);
+            for _ in 0..12 {
+                if !dynamics.step(false, &mut out).unwrap() {
+                    break;
+                }
+            }
+            let last = dynamics.state().clone();
+            (last.x, last.v, out.f, out.frames)
+        };
+        let one = run(1);
+        for threads in [2, 3] {
+            assert!(run(threads) == one, "{name} with {threads} threads");
+        }
+    }
+}

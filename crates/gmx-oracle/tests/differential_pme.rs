@@ -10,6 +10,7 @@ use gmx_core::units::ENM2DEBYE;
 use gmx_core::{Matrix3, RVec};
 use gmx_fft::{Complex, FastFft, Fft3d};
 use gmx_oracle::pme::{self as oracle, EwaldPerturbation, MeshKind, PmeInput};
+use gmx_parallel::Team;
 use gmx_pme::ewald::{self, DipoleSettings, Geometry};
 use gmx_pme::grid::{self, Splines, UnitCell};
 use gmx_pme::pme::{MeshOutput, Pme, lj_coefficients};
@@ -129,7 +130,8 @@ fn every_step_of_coulomb_pme_agrees() {
         let cell = UnitCell::new(&s.b).unwrap();
         let scalar = !(4..=5).contains(&s.order);
 
-        let splines = Splines::new(&s.x, &cell, s.grid, s.order).unwrap();
+        let team = Team::new(2).unwrap();
+        let splines = Splines::new(&s.x, &cell, s.grid, s.order, &team).unwrap();
         let index: Vec<[i32; 3]> = splines.index.iter().map(|i| i.map(|v| v as i32)).collect();
         assert_eq!(index, theirs.index, "round {round}");
         assert_eq!(bits(&splines.theta.concat()), bits(&theirs.theta), "round {round}");
@@ -153,7 +155,7 @@ fn every_step_of_coulomb_pme_agrees() {
 
         let moduli = grid::bspline_moduli(s.grid, s.order).unwrap();
         let mut k = complex(&theirs.before);
-        let out = solve_coulomb(&mut k, s.grid, &moduli, &cell, s.beta, 1.0, true);
+        let out = solve_coulomb(&mut k, s.grid, &moduli, &cell, s.beta, 1.0, true, &team);
         let out = out.unwrap().unwrap();
         let after: Vec<f32> = theirs.after.concat();
         worst.solve = worst.solve.max(relative(&flat(&k), &after));
@@ -173,7 +175,8 @@ fn every_step_of_coulomb_pme_agrees() {
         }
         // The same without energy.
         let mut again = complex(&theirs.before);
-        let none = solve_coulomb(&mut again, s.grid, &moduli, &cell, s.beta, 1.0, false).unwrap();
+        let none =
+            solve_coulomb(&mut again, s.grid, &moduli, &cell, s.beta, 1.0, false, &team).unwrap();
         assert!(none.is_none() && again == k);
 
         let mut potential = vec![0.0; fft.real_len()];
@@ -181,7 +184,8 @@ fn every_step_of_coulomb_pme_agrees() {
         worst.backward = worst.backward.max(relative(&potential, &theirs.potential_grid));
 
         let mut f = vec![[0.0; 3]; s.x.len()];
-        grid::gather(&splines, &s.q, &theirs.potential_grid, s.grid, &cell, 1.0, &mut f).unwrap();
+        grid::gather(&splines, &s.q, &theirs.potential_grid, s.grid, &cell, 1.0, &mut f, &team)
+            .unwrap();
         let (f, want) = (f.concat(), theirs.result.f.concat());
         if scalar {
             assert_eq!(bits(&f), bits(&want), "round {round}");

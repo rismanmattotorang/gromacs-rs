@@ -4,10 +4,13 @@
 #![cfg(gmx_oracle)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::Arc;
+
 use gmx_constraints::{SettleData, SettleParameters, csettle, settle_proj};
 use gmx_core::pbc::{Pbc, PbcType};
 use gmx_core::{Matrix3, RVec};
 use gmx_oracle::oracle;
+use gmx_parallel::Team;
 use gmx_testkit::{Gen, boxes, cmp};
 
 fn flat_params(p: &SettleParameters) -> Vec<f32> {
@@ -147,6 +150,7 @@ fn pbc_cases() -> Vec<Option<(PbcType, Matrix3)>> {
 fn settle_equals_the_reference_bit_for_bit() {
     let mut g = Gen::new(0x0073_6574_746c);
     let (mut waters, mut calls, mut flagged) = (0, 0, 0);
+    let teams = [1, 2].map(|n| Arc::new(Team::new(n).unwrap()));
     for model in models(&mut g) {
         for pbc in pbc_cases() {
             for step in [1.0e-4, 3.0e-3, 2.0e-2, 0.2] {
@@ -176,6 +180,7 @@ fn settle_equals_the_reference_bit_for_bit() {
                         .unwrap();
 
                         let mut settled = SettleData::new(model.0, model.1).unwrap();
+                        settled.set_team(&teams[calls % 2]);
                         settled
                             .set_constraints(&s.iatoms, num_home, &s.masses, &s.invmasses)
                             .unwrap();

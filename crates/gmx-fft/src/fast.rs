@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Transforms with `rustfft`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gmx_core::{GmxError, GmxResult};
+use gmx_parallel::Team;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use rustfft::{Fft, FftPlanner};
 
@@ -16,10 +17,12 @@ const BLOCK: usize = 8;
 /// Transforms of real grids of one size with `rustfft`, in single precision.
 ///
 /// The instructions are chosen for the processor (AVX, SSE, NEON), so that the last bits
-/// depend on it, as they do with the libraries that GROMACS uses.
+/// depend on it, as they do with the libraries that GROMACS uses. They do not depend on the
+/// number of threads.
 #[derive(Clone)]
 pub struct FastFft {
     n: [usize; 3],
+    team: Arc<Team>,
     forward: [Arc<dyn Fft<f32>>; 2],
     backward: [Arc<dyn Fft<f32>>; 2],
     to_complex: Arc<dyn RealToComplex<f32>>,
@@ -32,10 +35,6 @@ impl std::fmt::Debug for FastFft {
     }
 }
 
-fn failed(e: impl std::fmt::Display) -> GmxError {
-    GmxError::InconsistentInput(format!("Fourier transform: {e}"))
-}
-
 impl FastFft {
     /// Prepares transforms of a grid with `n` points in x, y and z.
     ///
@@ -46,11 +45,19 @@ impl FastFft {
         let (mut complex, mut real) = (FftPlanner::new(), RealFftPlanner::new());
         Ok(Self {
             n,
+            team: Arc::default(),
             forward: [complex.plan_fft_forward(n[0]), complex.plan_fft_forward(n[1])],
             backward: [complex.plan_fft_inverse(n[0]), complex.plan_fft_inverse(n[1])],
             to_complex: real.plan_fft_forward(n[2]),
             to_real: real.plan_fft_inverse(n[2]),
         })
+    }
+
+    /// The same with several threads.
+    #[must_use]
+    pub fn with_team(mut self, team: Arc<Team>) -> Self {
+        self.team = team;
+        self
     }
 }
 
@@ -64,47 +71,49 @@ impl Fft3d for FastFft {
         let [nx, ny, nz] = self.n;
         let nzc = nz / 2 + 1;
         let [along_x, along_y] = &self.forward;
-        let mut line = vec![0.0; nz];
-        let mut rows = vec![Complex::default(); BLOCK * nzc];
         // Planes of constant x, as [z][y].
-        let mut planes = vec![Complex::default(); BLOCK * nzc * ny];
-        let mut work = vec![
-            Complex::default();
-            (self.to_complex.get_scratch_len())
-                .max(along_x.get_inplace_scratch_len())
-                .max(along_y.get_inplace_scratch_len())
-        ];
-        for (block, real) in real.chunks(BLOCK * ny * nz).enumerate() {
-            for (plane, real) in planes.chunks_exact_mut(nzc * ny).zip(real.chunks_exact(ny * nz)) {
-                for (b, real) in real.chunks(BLOCK * nz).enumerate() {
-                    for (row, real) in rows.chunks_exact_mut(nzc).zip(real.chunks_exact(nz)) {
-                        line.copy_from_slice(real);
-                        self.to_complex
-                            .process_with_scratch(&mut line, row, &mut work)
-                            .map_err(failed)?;
-                    }
-                    let count = real.len() / nz;
-                    for (z, to) in plane.chunks_exact_mut(ny).enumerate() {
-                        let to = &mut to[b * BLOCK..][..count];
-                        for (to, row) in to.iter_mut().zip(rows.chunks_exact(nzc)) {
-                            *to = row[z];
-                        }
+        let mut planes = self.team.scratch::<Complex>(nx * nzc * ny);
+        let to_complex = &self.to_complex;
+        let memory = || {
+            let work =
+                scratch([to_complex.get_scratch_len(), along_y.get_inplace_scratch_len(), 0]);
+            (vec![0.0; nz], vec![Complex::default(); BLOCK * nzc], work)
+        };
+        let failure = Mutex::new(None);
+        let items = planes.chunks_exact_mut(nzc * ny).zip(real.chunks_exact(ny * nz)).collect();
+        self.team.for_each_with(items, memory, |(line, rows, work), (plane, real)| {
+            for (b, real) in real.chunks(BLOCK * nz).enumerate() {
+                for (row, real) in rows.chunks_exact_mut(nzc).zip(real.chunks_exact(nz)) {
+                    line.copy_from_slice(real);
+                    if let Err(e) = to_complex.process_with_scratch(line, row, work) {
+                        note(&failure, e);
                     }
                 }
-                along_y.process_with_scratch(plane, &mut work);
-            }
-            let count = real.len() / (ny * nz);
-            for z in 0..nzc {
-                for y in 0..ny {
-                    let to = &mut complex[(y * nzc + z) * nx + block * BLOCK..][..count];
-                    for (to, plane) in to.iter_mut().zip(planes.chunks_exact(nzc * ny)) {
-                        *to = plane[z * ny + y];
+                let count = real.len() / nz;
+                for (z, to) in plane.chunks_exact_mut(ny).enumerate() {
+                    let to = &mut to[b * BLOCK..][..count];
+                    for (to, row) in to.iter_mut().zip(rows.chunks_exact(nzc)) {
+                        *to = row[z];
                     }
                 }
             }
-        }
-        along_x.process_with_scratch(complex, &mut work);
-        Ok(())
+            along_y.process_with_scratch(plane, work);
+        });
+        let memory = || scratch([along_x.get_inplace_scratch_len(), 0, 0]);
+        let items = complex.chunks_mut(BLOCK * nzc * nx).enumerate().collect();
+        self.team.for_each_with(items, memory, |work, (block, complex)| {
+            for (x, plane) in planes.chunks_exact(nzc * ny).enumerate() {
+                for (z, from) in plane.chunks_exact(ny).enumerate() {
+                    let rows = complex.chunks_exact_mut(nzc * nx);
+                    for (row, from) in rows.zip(&from[block * BLOCK..]) {
+                        row[z * nx + x] = *from;
+                    }
+                }
+            }
+            along_x.process_with_scratch(complex, work);
+        });
+        self.team.recycle(planes);
+        result(failure)
     }
 
     fn backward(&self, complex: &[Complex], real: &mut [f32]) -> GmxResult<()> {
@@ -112,17 +121,23 @@ impl Fft3d for FastFft {
         let [nx, ny, nz] = self.n;
         let nzc = nz / 2 + 1;
         let [along_x, along_y] = &self.backward;
-        let mut rows = vec![Complex::default(); BLOCK * nzc];
-        let mut planes = vec![Complex::default(); BLOCK * nzc * ny];
-        let mut work = vec![
-            Complex::default();
-            (self.to_real.get_scratch_len())
-                .max(along_x.get_inplace_scratch_len())
-                .max(along_y.get_inplace_scratch_len())
-        ];
-        let mut complex = complex.to_vec();
-        along_x.process_with_scratch(&mut complex, &mut work);
-        for (block, real) in real.chunks_mut(BLOCK * ny * nz).enumerate() {
+        let mut copy = self.team.scratch(complex.len());
+        copy.copy_from_slice(complex);
+        let mut complex = copy;
+        let memory = || scratch([along_x.get_inplace_scratch_len(), 0, 0]);
+        let items = complex.chunks_mut(BLOCK * nzc * nx).collect();
+        self.team.for_each_with(items, memory, |work, rows: &mut [Complex]| {
+            along_x.process_with_scratch(rows, work);
+        });
+        let to_real = &self.to_real;
+        let memory = || {
+            let work = scratch([to_real.get_scratch_len(), along_y.get_inplace_scratch_len(), 0]);
+            let planes = vec![Complex::default(); BLOCK * nzc * ny];
+            (planes, vec![Complex::default(); BLOCK * nzc], work)
+        };
+        let failure = Mutex::new(None);
+        let items = real.chunks_mut(BLOCK * ny * nz).enumerate().collect();
+        self.team.for_each_with(items, memory, |(planes, rows, work), (block, real)| {
             let count = real.len() / (ny * nz);
             for z in 0..nzc {
                 for y in 0..ny {
@@ -135,7 +150,7 @@ impl Fft3d for FastFft {
             for (plane, real) in
                 planes.chunks_exact_mut(nzc * ny).zip(real.chunks_exact_mut(ny * nz))
             {
-                along_y.process_with_scratch(plane, &mut work);
+                along_y.process_with_scratch(plane, work);
                 for (b, real) in real.chunks_mut(BLOCK * nz).enumerate() {
                     let count = real.len() / nz;
                     for (z, from) in plane.chunks_exact(ny).enumerate() {
@@ -150,11 +165,30 @@ impl Fft3d for FastFft {
                         if nz.is_multiple_of(2) {
                             row[nzc - 1].im = 0.0;
                         }
-                        self.to_real.process_with_scratch(row, real, &mut work).map_err(failed)?;
+                        if let Err(e) = to_real.process_with_scratch(row, real, work) {
+                            note(&failure, e);
+                        }
                     }
                 }
             }
-        }
-        Ok(())
+        });
+        self.team.recycle(complex);
+        result(failure)
     }
+}
+
+/// Memory for the longest of some transforms.
+fn scratch(lengths: [usize; 3]) -> Vec<Complex> {
+    vec![Complex::default(); lengths.into_iter().max().unwrap_or(0)]
+}
+
+type Failure = Mutex<Option<GmxError>>;
+
+fn note(failure: &Failure, e: impl std::fmt::Display) {
+    let error = GmxError::InconsistentInput(format!("Fourier transform: {e}"));
+    *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+}
+
+fn result(failure: Failure) -> GmxResult<()> {
+    failure.into_inner().unwrap_or_else(PoisonError::into_inner).map_or(Ok(()), Err)
 }

@@ -45,9 +45,11 @@
 //! and the PDB files of a step that failed. What upstream prints as a warning is returned.
 
 use std::cmp::{max, min};
+use std::sync::Arc;
 
 use gmx_core::pbc::{Pbc, PbcType};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
+use gmx_parallel::Team;
 use gmx_topology::{InteractionFunction as F, LocalTopology, Mtop};
 
 use crate::lincs::{Lincs, LincsOptions, LincsReport, LincsVariable, count_flexible_constraints};
@@ -179,7 +181,7 @@ enum Distances {
 }
 
 /// The constraints of a system (`Constraints`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Constraints {
     settings: ConstraintSettings,
     num_flexible: usize,
@@ -239,6 +241,13 @@ fn sort_shake_blocks(iatoms: &mut Vec<i32>, natoms: usize) -> GmxResult<Vec<usiz
 }
 
 impl Constraints {
+    /// Uses these threads from now on, for SETTLE. Their number does not change results.
+    pub fn set_team(&mut self, team: &Arc<Team>) {
+        if let Some(settles) = &mut self.settles {
+            settles.set_team(team);
+        }
+    }
+
     /// The constraints of `mtop`, or `None` if it has none (`makeConstraints`).
     /// [`Self::set_atoms`] must follow.
     ///

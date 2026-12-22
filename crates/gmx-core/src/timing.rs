@@ -199,9 +199,9 @@ impl WallCycles {
     }
 
     /// The table for the end of the log (`wallcycle_print`), or nothing when nothing was
-    /// counted.
+    /// counted. All `threads` count as busy.
     #[must_use]
-    pub fn table(&self) -> String {
+    pub fn table(&self, threads: usize) -> String {
         let total = self.seconds(C::Run);
         if total <= 0.0 {
             return String::new();
@@ -210,19 +210,25 @@ impl WallCycles {
             if seconds <= 0.0 {
                 return String::new();
             }
+            let all = seconds * threads as f64;
             let (ranks, threads, calls) = match count {
-                Some(n) => ("   1", "   1", format!("{n:10}")),
-                None => ("", "", String::new()),
+                Some(n) => ("1", threads.to_string(), format!("{n:10}")),
+                None => ("", String::new(), String::new()),
             };
             let percent = 100.0 * seconds / total;
             format!(
-                " {name:<22} {ranks:>4} {threads:>4} {calls:>10}  {seconds:10.3} {seconds:14.3} \
+                " {name:<22} {ranks:>4} {threads:>4} {calls:>10}  {seconds:10.3} {all:14.3} \
                  {percent:5.1}\n"
             )
         };
-        let mut out = String::from(
+        let each = if threads > 1 {
+            format!(", each using {threads} OpenMP threads")
+        } else {
+            String::new()
+        };
+        let mut out = format!(
             "\n      R E A L   C Y C L E   A N D   T I M E   A C C O U N T I N G\n\n\
-             On 1 MPI rank\n\n \
+             On 1 MPI rank{each}\n\n \
              Activity:              Num   Num      Call    Wall time         Giga-Ticks\n                        \
              Ranks Threads  Count      (s)         total sum    %\n",
         );
@@ -252,16 +258,28 @@ impl WallCycles {
 }
 
 /// The performance of a run (`print_perf`): `seconds` of wall time for `num_steps` steps of
-/// `time_step` ps with `num_atoms` atoms. One thread is taken to be busy all the time.
+/// `time_step` ps with `num_atoms` atoms. All `threads` are taken to be busy all the time.
 #[must_use]
-pub fn performance(seconds: f64, num_steps: i64, time_step: f64, num_atoms: usize) -> String {
+pub fn performance(
+    seconds: f64,
+    num_steps: i64,
+    time_step: f64,
+    num_atoms: usize,
+    threads: usize,
+) -> String {
     if seconds.is_nan() || seconds <= 0.0 {
         return "\n".to_owned();
     }
     let steps = num_steps as f64;
     let mut out = format!(
-        "\n{:>12} {:>12} {:>12} {:>10}\n{:>12} {seconds:12.3} {seconds:12.3} {:10.1}\n",
-        "", "Core t (s)", "Wall t (s)", "(%)", "Time:", 100.0
+        "\n{:>12} {:>12} {:>12} {:>10}\n{:>12} {:12.3} {seconds:12.3} {:10.1}\n",
+        "",
+        "Core t (s)",
+        "Wall t (s)",
+        "(%)",
+        "Time:",
+        seconds * threads as f64,
+        100.0 * threads as f64
     );
     let (mut units, mut values) = (format!("{:>12} ", ""), format!("{:>12} ", "Performance:"));
     if time_step > 0.0 {
@@ -316,14 +334,14 @@ mod tests {
 
     #[test]
     fn the_table_is_that_of_the_original() {
-        assert_eq!(WallCycles::default().table(), "");
+        assert_eq!(WallCycles::default().table(1), "");
         let cycles = with(&[
             (C::Run, 4_000_000_000),
             (C::Force, 3_000_000_000),
             (C::PmeMesh, 1_000_000_000),
             (C::PmeFft, 400_000_000),
         ]);
-        let table = cycles.table();
+        let table = cycles.table(1);
         // Lines as `print_cycles` writes them.
         for line in [
             " Force                     1    1          5       2.000          2.000  50.0\n",
@@ -334,18 +352,22 @@ mod tests {
         ] {
             assert!(table.contains(line), "{line}{table}");
         }
+        let table_of_4 = cycles.table(4);
+        let line =
+            " Force                     1    4          5       2.000          8.000  50.0\n";
+        assert!(table_of_4.contains(line), "{table_of_4}");
         assert!(!table.contains("Update") && !table.contains("PP / PME"));
     }
 
     #[test]
     fn performance_has_the_units_of_the_original() {
-        let text = performance(10.0, 1000, 0.002, 5000);
+        let text = performance(10.0, 1000, 0.002, 5000, 1);
         let want = "\n               Core t (s)   Wall t (s)        (%)\n       \
                     Time:       10.000       10.000      100.0\n                 \
                     (ns/day)    (hour/ns)    (ms/step)  (Matom*steps/s) \nPerformance:       \
                     17.280        1.389       10.000            0.500 \n";
         assert_eq!(text, want);
-        assert!(performance(10.0, 1000, 0.0, 5000).contains("(steps/hour)"));
-        assert_eq!(performance(0.0, 0, 0.0, 1), "\n");
+        assert!(performance(10.0, 1000, 0.0, 5000, 1).contains("(steps/hour)"));
+        assert_eq!(performance(0.0, 0, 0.0, 1, 1), "\n");
     }
 }

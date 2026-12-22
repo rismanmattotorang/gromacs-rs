@@ -3,8 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use gmx_fft::{Complex, FastFft, Fft3d, ReferenceFft};
+use gmx_parallel::Team;
 use gmx_testkit::Gen;
 
 fn both(n: [usize; 3]) -> [Box<dyn Fft3d>; 2] {
@@ -105,5 +107,24 @@ fn bad_input_is_refused() {
         assert!(fft.forward(&[0.0; 64], &mut [Complex::default(); 47]).is_err());
         assert!(fft.backward(&[Complex::default(); 47], &mut [0.0; 64]).is_err());
         assert!(fft.backward(&[Complex::default(); 48], &mut [0.0; 65]).is_err());
+    }
+}
+
+#[test]
+fn threads_change_nothing() {
+    let mut g = Gen::new(0x3913);
+    let team = Arc::new(Team::new(3).unwrap());
+    for n in [[52, 52, 52], [25, 28, 33], [1, 3, 2], [9, 1, 16], [40, 17, 1]] {
+        let one = FastFft::new(n).unwrap();
+        let several = one.clone().with_team(Arc::clone(&team));
+        let real: Vec<f32> = (0..one.real_len()).map(|_| g.f32(-1.0, 1.0)).collect();
+        let mut complex = [(); 2].map(|()| vec![Complex::default(); one.complex_len()]);
+        one.forward(&real, &mut complex[0]).unwrap();
+        several.forward(&real, &mut complex[1]).unwrap();
+        assert!(complex[0] == complex[1], "{n:?}");
+        let mut back = [(); 2].map(|()| vec![0.0; one.real_len()]);
+        one.backward(&complex[0], &mut back[0]).unwrap();
+        several.backward(&complex[0], &mut back[1]).unwrap();
+        assert!(back[0] == back[1], "{n:?}");
     }
 }

@@ -322,7 +322,8 @@ fn existing_files_are_backed_up() {
 fn what_cannot_be_done_is_refused_before_files_change() {
     let dir = Scratch::new("refused");
     for more in [
-        "-ntomp 4",
+        "-ntomp -1",
+        "-nt 2 -ntomp 3",
         "-ntmpi 2",
         "-nb gpu",
         "-pme some",

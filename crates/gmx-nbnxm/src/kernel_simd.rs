@@ -56,6 +56,8 @@
 //! * The inverse square root is a square root and a division, which round correctly and are the
 //!   same on all processors; upstream refines an estimate. A refined estimate was slower here.
 //! * Energies of clusters are added up in double precision.
+//! * Upstream has one list and one array of forces per thread. Here their number does not
+//!   depend on the threads, so that all sums have the same order for any number of them.
 //! * Without a cut-off modifier for a combination rule upstream reads the tolerance from
 //!   `GMX_LJCOMB_TOL` and the choice from `GMX_NO_LJ_COMB_RULE`; here the rule is found with
 //!   the default tolerance.
@@ -65,12 +67,13 @@
 
 use gmx_core::pbc::{CENTRAL_SHIFT_INDEX, NUM_SHIFT_VECTORS};
 use gmx_core::{GmxError, GmxResult, RVec};
+use gmx_parallel::Team;
 pub use gmx_simd::Level;
 use gmx_simd::{Simd, WithSimd};
 
-use crate::cluster_list::{ClusterPairList, diagonal_mask};
+use crate::cluster_list::{BLOCK, ClusterPairList, diagonal_mask};
 use crate::constants::InteractionConstants;
-use crate::grid::{ClusterGrid, FILLER, I_CLUSTER};
+use crate::grid::{ClusterGrid, I_CLUSTER};
 use crate::kernel_ref::{
     CoulombKernel, INTERACTION_MASK_ALL, JEntry, KernelOutput, LjParameters, MIN_DISTANCE_SQUARED,
     VdwKernel,
@@ -276,46 +279,54 @@ impl VectorKernel {
         })
     }
 
-    /// Takes the pairs of clusters out of `outer` that have a pair of atoms within `radius` now.
-    /// The entries keep their order.
+    /// Takes the pairs of clusters out of `outer` that have a pair of atoms within `radius` now,
+    /// for each part of the list. The entries keep their order.
     ///
     /// # Errors
     /// `InvalidInput` when list and clusters do not belong together.
     pub fn prune(
         &self,
-        outer: &ClusterPairList,
+        outer: &[ClusterPairList],
         grid: &ClusterGrid,
         shift_vectors: &[RVec; NUM_SHIFT_VECTORS],
         radius: f32,
-        inner: &mut ClusterPairList,
+        team: &Team,
+        inner: &mut Vec<ClusterPairList>,
     ) -> GmxResult<()> {
-        if grid.j_cluster_size() != self.level.width() || !outer.is_of(grid) {
+        if grid.j_cluster_size() != self.level.width() || !outer.iter().all(|l| l.is_of(grid)) {
             return Err(bad("the list and the clusters do not fit together"));
         }
         let radius2 = radius * radius;
-        self.level.run(Prune { outer, x: grid.x(), shift_vectors, radius2, inner });
+        inner.resize_with(outer.len(), ClusterPairList::default);
+        team.for_each(outer.iter().zip(inner).collect(), |(outer, inner)| {
+            self.level.run(Prune { outer, x: grid.x(), shift_vectors, radius2, inner });
+        });
         Ok(())
     }
 
-    /// Adds forces and shift forces of all pairs in the list, and with `energy` the energies,
-    /// to `out`, whose atoms are in their own order. The list must be one of this grid: of
-    /// another one only the size is noticed.
+    /// Adds forces and shift forces of all pairs in the parts of a list, and with `energy` the
+    /// energies, to `out`, whose atoms are in their own order. The list must be one of this
+    /// grid: of another one only the size is noticed. `buffers` only saves making new ones.
+    ///
+    /// The result does not depend on the number of threads in `team`.
     ///
     /// # Errors
     /// `InvalidInput` when list, clusters and atoms do not belong together.
+    #[allow(clippy::too_many_arguments)]
     pub fn run(
         &self,
-        list: &ClusterPairList,
+        lists: &[ClusterPairList],
         grid: &ClusterGrid,
         atoms: &ClusterAtoms,
         shift_vectors: &[RVec; NUM_SHIFT_VECTORS],
         energy: bool,
+        team: &Team,
+        buffers: &mut KernelBuffers,
         out: &mut KernelOutput,
     ) -> GmxResult<()> {
         let places = grid.atoms().len();
-        let width = self.level.width();
-        if grid.j_cluster_size() != width
-            || !list.is_of(grid)
+        if grid.j_cluster_size() != self.level.width()
+            || !lists.iter().all(|l| l.is_of(grid))
             || (atoms.num_types, atoms.charge.len()) != (self.num_types, places)
         {
             return Err(bad("the list, the clusters and the atoms do not fit together"));
@@ -330,27 +341,93 @@ impl VectorKernel {
         {
             return Err(bad("the output does not fit the atoms"));
         }
-        let mut f = vec![0.0_f32; 3 * places];
-        let job = Job { kernel: self, list, grid, atoms, shift_vectors, f: &mut f, out };
-        match (self.coulomb, energy, groups) {
-            (CoulombKernel::ReactionField, false, _) => job.vdw::<RF, NO_ENERGY>(),
-            (CoulombKernel::ReactionField, true, 1) => job.vdw::<RF, ENERGY>(),
-            (CoulombKernel::ReactionField, true, _) => job.vdw::<RF, ENERGY_GROUPS>(),
-            (CoulombKernel::Table, false, _) => job.vdw::<EWALD, NO_ENERGY>(),
-            (CoulombKernel::Table, true, 1) => job.vdw::<EWALD, ENERGY>(),
-            (CoulombKernel::Table, true, _) => job.vdw::<EWALD, ENERGY_GROUPS>(),
-            (CoulombKernel::TableTwin, false, _) => job.vdw::<EWALD_TWIN, NO_ENERGY>(),
-            (CoulombKernel::TableTwin, true, 1) => job.vdw::<EWALD_TWIN, ENERGY>(),
-            (CoulombKernel::TableTwin, true, _) => job.vdw::<EWALD_TWIN, ENERGY_GROUPS>(),
-        }
-        // `reduceForces`.
-        for (f, atoms) in f.chunks_exact(3 * width).zip(grid.atoms().chunks_exact(width)) {
-            for (i, &a) in atoms.iter().enumerate().filter(|(_, a)| **a != FILLER) {
-                let to = &mut out.f[a as usize];
-                (0..3).for_each(|d| to[d] += f[d * width + i]);
+        let KernelBuffers { parts, total } = buffers;
+        parts.resize_with(lists.len(), PartOutput::default);
+        team.for_each(lists.iter().zip(&mut *parts).collect(), |(list, part)| {
+            part.clear(list, places, if energy { groups * groups } else { 0 });
+            let job = Job { kernel: self, list, grid, atoms, shift_vectors, groups, out: part };
+            job.run(energy);
+        });
+        // `reduceForces`. Each block of places gets its forces from the parts in their order.
+        total.resize(3 * places, 0.0);
+        let parts = &*parts;
+        let blocks = total.chunks_mut(3 * BLOCK * BLOCKS_AT_A_TIME).enumerate().collect();
+        team.for_each(blocks, |(piece, total): (usize, &mut [f32])| {
+            for (block, total) in (piece * BLOCKS_AT_A_TIME..).zip(total.chunks_mut(3 * BLOCK)) {
+                total.fill(0.0);
+                for (_, part) in lists.iter().zip(parts).filter(|(l, _)| l.touched()[block]) {
+                    let f = &part.f[3 * BLOCK * block..][..total.len()];
+                    total.iter_mut().zip(f).for_each(|(to, f)| *to += f);
+                }
             }
+        });
+        let (total, width) = (&*total, self.level.width());
+        let pieces = out.f.chunks_mut(ATOMS_AT_A_TIME).zip(grid.places().chunks(ATOMS_AT_A_TIME));
+        team.for_each(pieces.collect(), |(f, places): (&mut [RVec], &[u32])| {
+            for (f, &place) in f.iter_mut().zip(places) {
+                let (cluster, i) = (place as usize / width, place as usize % width);
+                (0..3).for_each(|d| f[d] += total[(3 * cluster + d) * width + i]);
+            }
+        });
+        let mut sums =
+            Sums { coulomb: vec![0.0; groups * groups], vdw: vec![0.0; groups * groups] };
+        for part in parts {
+            for (to, f) in out.fshift.iter_mut().zip(&part.fshift) {
+                (0..3).for_each(|d| to[d] += f[d]);
+            }
+            let add = |to: &mut [f64], v: &[f64]| to.iter_mut().zip(v).for_each(|(a, b)| *a += b);
+            add(&mut sums.coulomb, &part.sums.coulomb);
+            add(&mut sums.vdw, &part.sums.vdw);
+        }
+        if energy {
+            let add = |to: &mut [f32], v: &[f64]| {
+                to.iter_mut().zip(v).for_each(|(to, v)| *to += *v as f32);
+            };
+            add(&mut out.coulomb, &sums.coulomb);
+            add(&mut out.vdw, &sums.vdw);
         }
         Ok(())
+    }
+}
+
+/// Blocks of places and atoms that one thread takes at a time.
+const BLOCKS_AT_A_TIME: usize = 16;
+const ATOMS_AT_A_TIME: usize = 1024;
+
+/// Memory of [`VectorKernel::run`], for use in the next step.
+#[derive(Debug, Clone, Default)]
+pub struct KernelBuffers {
+    parts: Vec<PartOutput>,
+    /// Forces of all parts in the order of places.
+    total: Vec<f32>,
+}
+
+/// What one part of a list gives.
+#[derive(Debug, Clone)]
+struct PartOutput {
+    /// In the order of places. Only the blocks that the list touches are ever used.
+    f: Vec<f32>,
+    fshift: [RVec; NUM_SHIFT_VECTORS],
+    sums: Sums,
+}
+
+impl Default for PartOutput {
+    fn default() -> Self {
+        Self { f: Vec::new(), fshift: [[0.0; 3]; NUM_SHIFT_VECTORS], sums: Sums::default() }
+    }
+}
+
+impl PartOutput {
+    fn clear(&mut self, list: &ClusterPairList, places: usize, num_energies: usize) {
+        self.f.resize(3 * places, 0.0);
+        for (f, _) in self.f.chunks_mut(3 * BLOCK).zip(list.touched()).filter(|(_, t)| **t) {
+            f.fill(0.0);
+        }
+        self.fshift = [[0.0; 3]; NUM_SHIFT_VECTORS];
+        for sums in [&mut self.sums.coulomb, &mut self.sums.vdw] {
+            sums.clear();
+            sums.resize(num_energies, 0.0);
+        }
     }
 }
 
@@ -405,11 +482,26 @@ struct Job<'a> {
     grid: &'a ClusterGrid,
     atoms: &'a ClusterAtoms,
     shift_vectors: &'a [RVec; NUM_SHIFT_VECTORS],
-    f: &'a mut [f32],
-    out: &'a mut KernelOutput,
+    /// Number of energy groups.
+    groups: usize,
+    out: &'a mut PartOutput,
 }
 
 impl Job<'_> {
+    fn run(self, energy: bool) {
+        match (self.kernel.coulomb, energy, self.groups) {
+            (CoulombKernel::ReactionField, false, _) => self.vdw::<RF, NO_ENERGY>(),
+            (CoulombKernel::ReactionField, true, 1) => self.vdw::<RF, ENERGY>(),
+            (CoulombKernel::ReactionField, true, _) => self.vdw::<RF, ENERGY_GROUPS>(),
+            (CoulombKernel::Table, false, _) => self.vdw::<EWALD, NO_ENERGY>(),
+            (CoulombKernel::Table, true, 1) => self.vdw::<EWALD, ENERGY>(),
+            (CoulombKernel::Table, true, _) => self.vdw::<EWALD, ENERGY_GROUPS>(),
+            (CoulombKernel::TableTwin, false, _) => self.vdw::<EWALD_TWIN, NO_ENERGY>(),
+            (CoulombKernel::TableTwin, true, 1) => self.vdw::<EWALD_TWIN, ENERGY>(),
+            (CoulombKernel::TableTwin, true, _) => self.vdw::<EWALD_TWIN, ENERGY_GROUPS>(),
+        }
+    }
+
     fn vdw<const COUL: u8, const EN: u8>(self) {
         let level = self.kernel.level;
         match (self.kernel.vdw, self.kernel.rule) {
@@ -628,7 +720,7 @@ impl<'a, S: Simd> Inner<'a, S> {
             nbfp: &k.nbfp,
             num_types: k.num_types,
             group: &job.atoms.group,
-            num_groups: job.out.num_energy_groups,
+            num_groups: job.groups,
             lane_bits: s.0.partial_load_u32s(&lanes[..S::U32_LANES.min(8)]),
             cutoff2: s.splat(c.cutoff * c.cutoff),
             vdw_cutoff2: s.splat(vdw.cutoff * vdw.cutoff),
@@ -870,6 +962,7 @@ impl<'a, S: Simd> Inner<'a, S> {
 }
 
 /// Energies.
+#[derive(Debug, Clone, Default)]
 struct Sums {
     coulomb: Vec<f64>,
     vdw: Vec<f64>,
@@ -883,7 +976,8 @@ impl<const COUL: u8, const VDW: u8, const EN: u8> WithSimd for Variant<'_, COUL,
     fn with_simd<S: Simd>(self, simd: S) {
         let s = Ops(simd);
         let inner = Inner::new(s, &self.0);
-        let Job { kernel, list, grid, atoms, shift_vectors, f, out } = self.0;
+        let Job { kernel, list, grid, atoms, shift_vectors, groups: _, out } = self.0;
+        let PartOutput { f, fshift, sums } = out;
         let f = S::as_mut_simd_f32s(f).0;
         let n = S::F32_LANES;
         let ic = &kernel.ic;
@@ -895,9 +989,6 @@ impl<const COUL: u8, const VDW: u8, const EN: u8> WithSimd for Variant<'_, COUL,
         };
         let beta2 = ic.vdw.ewald_coeff * ic.vdw.ewald_coeff;
         let lj_self = beta2 * beta2 * beta2 / 6.0;
-        let mut sums =
-            Sums { coulomb: vec![0.0; out.coulomb.len()], vdw: vec![0.0; out.vdw.len()] };
-
         for e in list.i() {
             let ci = e.cluster as usize;
             let shift = shift_vectors[e.shift as usize];
@@ -950,10 +1041,10 @@ impl<const COUL: u8, const VDW: u8, const EN: u8> WithSimd for Variant<'_, COUL,
             macro_rules! run {
                 ($what:ident) => {
                     for j in checked {
-                        inner.pairs::<COUL, VDW, EN, $what, true>(&mut ic, j, f, &mut sums);
+                        inner.pairs::<COUL, VDW, EN, $what, true>(&mut ic, j, f, sums);
                     }
                     for j in rest {
-                        inner.pairs::<COUL, VDW, EN, $what, false>(&mut ic, j, f, &mut sums);
+                        inner.pairs::<COUL, VDW, EN, $what, false>(&mut ic, j, f, sums);
                     }
                 };
             }
@@ -974,19 +1065,11 @@ impl<const COUL: u8, const VDW: u8, const EN: u8> WithSimd for Variant<'_, COUL,
                 }
             }
             add_to_cluster::<S>(s, f, first, &fi);
-            let to = &mut out.fshift[e.shift as usize];
+            let to = &mut fshift[e.shift as usize];
             (0..3).for_each(|d| to[d] += total[d]);
             if EN == ENERGY {
                 sums.coulomb[0] += f64::from(s.0.reduce_sum_f32s(ic.v_coulomb));
                 sums.vdw[0] += f64::from(s.0.reduce_sum_f32s(ic.v_vdw));
-            }
-        }
-        if EN != NO_ENERGY {
-            for (to, v) in out.coulomb.iter_mut().zip(&sums.coulomb) {
-                *to += *v as f32;
-            }
-            for (to, v) in out.vdw.iter_mut().zip(&sums.vdw) {
-                *to += *v as f32;
             }
         }
     }

@@ -15,6 +15,7 @@ layer = 2
 gmx-bonded.workspace = true
 gmx-constraints.workspace = true
 gmx-core.workspace = true
+gmx-parallel.workspace = true
 gmx-io.workspace = true
 gmx-nbnxm.workspace = true
 gmx-pme.workspace = true

@@ -13,6 +13,7 @@ layer = 1
 
 [dependencies]
 gmx-core.workspace = true
+gmx-parallel.workspace = true
 gmx-simd.workspace = true
 gmx-topology.workspace = true
 

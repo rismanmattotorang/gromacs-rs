@@ -1,0 +1,20 @@
+[package]
+name = "gmx-parallel"
+description = "gromacs-rs teams of threads whose number does not change results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 0
+
+[dependencies]
+gmx-core.workspace = true
+rayon = "1.11"
+
+
+[lints]
+workspace = true

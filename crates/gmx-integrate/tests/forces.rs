@@ -3,7 +3,10 @@
 //! `crates/gmx-oracle/tests/whole_systems.rs`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 
+use std::sync::Arc;
+
 use gmx_bonded::{BondedTable, BondedTables};
+use gmx_core::timing::Counter;
 use gmx_core::{GmxError, Matrix3, RVec};
 use gmx_integrate::energy::data::EnergyData;
 use gmx_integrate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy};
@@ -122,6 +125,8 @@ fn pruning_changes_nothing() {
             let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
             assert!(c.use_vector_kernel(true).unwrap());
             c.set_pruning(pruning).unwrap();
+            let cycles = Arc::default();
+            c.count_in(&cycles);
             let (mut e, mut out) =
                 (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
             let mut x = s.x.clone();
@@ -132,6 +137,9 @@ fn pruning_changes_nothing() {
                 steps.push((out.clone(), e.term));
                 x.iter_mut().flatten().for_each(|x| *x += g.f32(-0.0005, 0.0005));
             }
+            // At the search and every so many steps after it.
+            let wanted = pruning.map_or(0, |p| 8_u64.div_ceil(p.interval as u64));
+            assert_eq!(cycles.count(Counter::NonbondedPruning), wanted, "{name}");
             steps
         };
         let radius = s.ir.rcoulomb.max(s.ir.rvdw) + 0.005;

@@ -326,7 +326,7 @@ symbols = [
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-constraints/tests/properties.rs", "crates/gmx-oracle/tests/differential_settle.rs"]
-note = "scalar path only (the reference is run with GMX_DISABLE_SIMD_KERNELS); invertMatrix is from src/gromacs/math/invertmatrix.cpp. from_mtop (getSettleTopologyData) has property tests only, no differential test. One call sums the virial over all its waters in single precision, as one upstream thread does. Not benchmarked"
+note = "scalar path only (the reference is run with GMX_DISABLE_SIMD_KERNELS); invertMatrix is from src/gromacs/math/invertmatrix.cpp. from_mtop (getSettleTopologyData) has property tests only, no differential test. One call sums the virial over all its waters in single precision, as one upstream thread does, also with several threads"
 
 [[item]]
 rust = "crates/gmx-integrate/src/leapfrog.rs"
@@ -599,7 +599,7 @@ symbols = ["make_bspline_moduli", "make_dft_mod", "make_p3m_bspline_moduli", "do
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "T0 for the scalar code of upstream (all orders but 4 and 5); upstream uses SIMD with fused operations for 4 and 5, where the port is within 2e-7. No threads or domains. Not benchmarked"
+note = "T0 for the scalar code of upstream (all orders but 4 and 5); upstream uses SIMD with fused operations for 4 and 5, where the port is within 2e-7. Runs spread in slabs for threads (spread_in_slabs), which adds in another order; compared with the T0 loop. No domains"
 
 [[item]]
 rust = "crates/gmx-pme/src/solve.rs"
@@ -1479,7 +1479,7 @@ symbols = ["nbnxm_make_pairlist_part", "get_cell_range", "makeClusterListSimple"
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_clusters.rs", "crates/gmx-nbnxm/tests/kernel_simd.rs"]
-note = "one list for the CPU; without perturbed atoms and balancing over threads"
+note = "for the CPU, whole (T0) or cut into parts for threads whose sequence is the whole list; without perturbed atoms"
 
 [[item]]
 rust = "crates/gmx-nbnxm/src/kernel_simd.rs"
@@ -1488,4 +1488,4 @@ symbols = ["nbnxmKernelSimd", "nbnxmSimdPruneKernel", "CoulombCalculator", "Lenn
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-nbnxm/tests/kernel_simd.rs", "crates/gmx-integrate/tests/forces.rs"]
-note = "vectors of 4 and 8 numbers, analytical Ewald; compared with the reference kernel, which is T0; pruning is T0 (differential_clusters.rs)"
+note = "vectors of 4 and 8 numbers, analytical Ewald; compared with the reference kernel, which is T0; pruning is T0 (differential_clusters.rs). Forces of the parts of a list are added in a fixed order for any number of threads"

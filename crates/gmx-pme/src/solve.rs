@@ -44,6 +44,7 @@ use gmx_core::{GmxError, GmxResult};
 
 use crate::grid::UnitCell;
 use gmx_fft::Complex;
+use gmx_parallel::Team;
 
 const PI: f64 = std::f64::consts::PI;
 
@@ -106,12 +107,15 @@ struct Lattice<'a> {
 
 impl Lattice<'_> {
     fn rows(&self) -> impl Iterator<Item = Row> {
-        let [nx, ny, nz] = self.n;
+        (0..self.n[1]).flat_map(|ky| self.rows_at(ky))
+    }
+
+    fn rows_at(&self, ky: usize) -> impl Iterator<Item = Row> + use<> {
+        let [nx, _, nz] = self.n;
         let nzc = nz / 2 + 1;
-        (0..ny * nzc).map(move |i| {
-            let kz = i % nzc;
+        (0..nzc).map(move |kz| {
             let corner = if kz == 0 || kz == nz.div_ceil(2) { 0.5 } else { 1.0 };
-            Row { start: i * nx, ky: i / nzc, kz, corner }
+            Row { start: (ky * nzc + kz) * nx, ky, kz, corner }
         })
     }
 
@@ -153,6 +157,7 @@ fn check(
 /// # Errors
 /// `InconsistentInput` when the grid or the moduli have another size, `InvalidInput` when a
 /// coefficient is not positive.
+#[allow(clippy::too_many_arguments)]
 pub fn solve_coulomb(
     grid: &mut [Complex],
     n: [usize; 3],
@@ -161,6 +166,7 @@ pub fn solve_coulomb(
     ewald_coefficient: f32,
     epsilon_r: f32,
     energy: bool,
+    team: &Team,
 ) -> GmxResult<Option<MeshOutput>> {
     check(&[grid], n, moduli, ewald_coefficient)?;
     if !(epsilon_r.is_finite() && epsilon_r > 0.0) {
@@ -169,29 +175,40 @@ pub fn solve_coulomb(
     let factor = (PI * PI / f64::from(ewald_coefficient * ewald_coefficient)) as f32;
     let elfac = (ONE_4PI_EPS0 / f64::from(epsilon_r)) as f32;
     let lattice = Lattice { n, cell };
-    let mut sums = Sums::default();
-    for row in lattice.rows() {
-        let by = (PI * f64::from(cell.volume) * f64::from(moduli[1][row.ky])) as f32;
-        let bz = moduli[2][row.kz];
-        for (kx, p) in grid[row.start..row.start + n[0]].iter_mut().enumerate() {
-            // No potential from the mean charge.
-            if kx == 0 && row.ky == 0 && row.kz == 0 {
-                continue;
-            }
-            let (m, m2) = lattice.vector(kx, &row);
-            let denominator = 1.0 / (m2 * bz * by * moduli[0][kx]);
-            let eterm = elfac * (-factor * m2).exp() * denominator;
-            let d = *p;
-            *p = Complex { re: d.re * eterm, im: d.im * eterm };
-            if energy {
-                let struct2 = 2.0 * (d.re * d.re + d.im * d.im);
-                let ets2 = row.corner * (eterm * struct2);
-                let vfactor = ((f64::from(factor * m2) + 1.0) * 2.0 * f64::from(1.0 / m2)) as f32;
-                sums.add(m, ets2, ets2 * vfactor);
+    // All lines of one place in y, with sums of their own.
+    let of_plane = |(ky, grid): (usize, &mut [Complex])| {
+        let mut sums = Sums::default();
+        for (row, points) in lattice.rows_at(ky).zip(grid.chunks_exact_mut(n[0])) {
+            let by = (PI * f64::from(cell.volume) * f64::from(moduli[1][ky])) as f32;
+            let bz = moduli[2][row.kz];
+            for (kx, p) in points.iter_mut().enumerate() {
+                // No potential from the mean charge.
+                if kx == 0 && ky == 0 && row.kz == 0 {
+                    continue;
+                }
+                let (m, m2) = lattice.vector(kx, &row);
+                let denominator = 1.0 / (m2 * bz * by * moduli[0][kx]);
+                let eterm = elfac * (-factor * m2).exp() * denominator;
+                let d = *p;
+                *p = Complex { re: d.re * eterm, im: d.im * eterm };
+                if energy {
+                    let struct2 = 2.0 * (d.re * d.re + d.im * d.im);
+                    let ets2 = row.corner * (eterm * struct2);
+                    let vfactor =
+                        ((f64::from(factor * m2) + 1.0) * 2.0 * f64::from(1.0 / m2)) as f32;
+                    sums.add(m, ets2, ets2 * vfactor);
+                }
             }
         }
+        sums
+    };
+    let planes = grid.chunks_exact_mut((n[2] / 2 + 1) * n[0]).enumerate().collect();
+    let mut total = Sums::default();
+    for sums in team.map(planes, of_plane) {
+        total.energy += sums.energy;
+        total.virial.iter_mut().zip(sums.virial).for_each(|(a, b)| *a += b);
     }
-    Ok(energy.then(|| sums.output()))
+    Ok(energy.then(|| total.output()))
 }
 
 /// Solves for the dispersion potential (`solveLJYZX`): of one grid with the geometric

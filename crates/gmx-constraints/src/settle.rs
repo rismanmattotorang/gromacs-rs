@@ -43,8 +43,11 @@
 //! accumulator (upstream adds the single-precision sum of one call to the caller's
 //! tensor), which is what makes the result comparable bit for bit.
 
+use std::sync::Arc;
+
 use gmx_core::pbc::Pbc;
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
+use gmx_parallel::Team;
 use gmx_topology::{IParams, InteractionFunction, Mtop};
 
 /// Parameters of one water model for SETTLE (`SettleParameters`).
@@ -168,7 +171,7 @@ pub fn settle_parameters(
 }
 
 /// The SETTLE constraints of a system and their parameters (`SettleData`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SettleData {
     mass_weighted: Option<SettleParameters>,
     all_masses1: SettleParameters,
@@ -176,6 +179,7 @@ pub struct SettleData {
     hw2: Vec<usize>,
     hw3: Vec<usize>,
     virfac: Vec<f32>,
+    team: Arc<Team>,
 }
 
 impl SettleData {
@@ -191,7 +195,13 @@ impl SettleData {
             hw2: Vec::new(),
             hw3: Vec::new(),
             virfac: Vec::new(),
+            team: Arc::default(),
         })
+    }
+
+    /// Uses these threads from now on. Their number does not change results.
+    pub fn set_team(&mut self, team: &Arc<Team>) {
+        self.team = Arc::clone(team);
     }
 
     /// From a topology (`getSettleTopologyData`): all SETTLE interactions must use the
@@ -337,6 +347,126 @@ fn dx(pbc: Option<&Pbc>, a: RVec, b: RVec) -> RVec {
     }
 }
 
+/// Molecules that one thread takes at a time.
+const MOLECULES_AT_A_TIME: usize = 512;
+
+/// What [`settle`] finds for a molecule.
+#[derive(Debug, Clone, Copy, Default)]
+struct Moved {
+    /// Displacements of O, H and H.
+    dx: [RVec; 3],
+    /// Reference vectors from O to H and H.
+    dist: [RVec; 2],
+    /// The molecule was too distorted.
+    failed: bool,
+}
+
+/// Constrains one molecule with the reference positions `x` and the updated ones `xprime`.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn settle(p: &SettleParameters, pbc: Option<&Pbc>, x: [RVec; 3], xprime: [RVec; 3]) -> Moved {
+    let (wh, rc, ra, rb, irc2) = (p.wh, p.rc, p.ra, p.rb, p.irc2);
+    let almost_zero = 1e-12_f32;
+    let x_ow1 = x[0];
+    let dist21 = dx(pbc, x[1], x_ow1);
+    let dist31 = dx(pbc, x[2], x_ow1);
+    let doh2 = dx(pbc, xprime[1], xprime[0]);
+    let doh3 = dx(pbc, xprime[2], xprime[0]);
+
+    // Only distances are used, never the centre of mass: this keeps systematic
+    // rounding out of the oxygen velocity.
+    let mut a1 = [0.0_f32; 3];
+    let mut b1 = [0.0_f32; 3];
+    let mut c1 = [0.0_f32; 3];
+    for k in 0..3 {
+        a1[k] = -(doh2[k] + doh3[k]) * wh;
+    }
+    for k in 0..3 {
+        b1[k] = doh2[k] + a1[k];
+    }
+    for k in 0..3 {
+        c1[k] = doh3[k] + a1[k];
+    }
+
+    let xakszd = dist21[1] * dist31[2] - dist21[2] * dist31[1];
+    let yakszd = dist21[2] * dist31[0] - dist21[0] * dist31[2];
+    let zakszd = dist21[0] * dist31[1] - dist21[1] * dist31[0];
+    let xaksxd = a1[1] * zakszd - a1[2] * yakszd;
+    let yaksxd = a1[2] * xakszd - a1[0] * zakszd;
+    let zaksxd = a1[0] * yakszd - a1[1] * xakszd;
+    let xaksyd = yakszd * zaksxd - zakszd * yaksxd;
+    let yaksyd = zakszd * xaksxd - xakszd * zaksxd;
+    let zaksyd = xakszd * yaksxd - yakszd * xaksxd;
+
+    let axlng = invsqrt(xaksxd * xaksxd + yaksxd * yaksxd + zaksxd * zaksxd);
+    let aylng = invsqrt(xaksyd * xaksyd + yaksyd * yaksyd + zaksyd * zaksyd);
+    let azlng = invsqrt(xakszd * xakszd + yakszd * yakszd + zakszd * zakszd);
+
+    let trns1 = [xaksxd * axlng, xaksyd * aylng, xakszd * azlng];
+    let trns2 = [yaksxd * axlng, yaksyd * aylng, yakszd * azlng];
+    let trns3 = [zaksxd * axlng, zaksyd * aylng, zakszd * azlng];
+
+    let mut b0d = [0.0_f32; 2];
+    let mut c0d = [0.0_f32; 2];
+    for k in 0..2 {
+        b0d[k] = trns1[k] * dist21[0] + trns2[k] * dist21[1] + trns3[k] * dist21[2];
+        c0d[k] = trns1[k] * dist31[0] + trns2[k] * dist31[1] + trns3[k] * dist31[2];
+    }
+    let a1d_z = trns1[2] * a1[0] + trns2[2] * a1[1] + trns3[2] * a1[2];
+    let mut b1d = [0.0_f32; 3];
+    let mut c1d = [0.0_f32; 3];
+    for k in 0..3 {
+        b1d[k] = trns1[k] * b1[0] + trns2[k] * b1[1] + trns3[k] * b1[2];
+        c1d[k] = trns1[k] * c1[0] + trns2[k] * c1[1] + trns3[k] * c1[2];
+    }
+
+    let sinphi = a1d_z * invsqrt(ra * ra);
+    let mut tmp2 = 1.0_f32 - sinphi * sinphi;
+    // Close to or beyond zero: a severely distorted molecule. The maximum lets the
+    // loop continue; the caller is told through the return value.
+    let failed = tmp2 <= almost_zero;
+    // std::max: keeps tmp2 when it is NaN.
+    tmp2 = if tmp2 < almost_zero { almost_zero } else { tmp2 };
+    let tmp = invsqrt(tmp2);
+    let cosphi = tmp2 * tmp;
+    let sinpsi = (b1d[2] - c1d[2]) * irc2 * tmp;
+    tmp2 = 1.0_f32 - sinpsi * sinpsi;
+    let cospsi = tmp2 * invsqrt(tmp2);
+
+    let a2d_y = ra * cosphi;
+    let b2d_x = -rc * cospsi;
+    let t1 = -rb * cosphi;
+    let t2 = rc * sinpsi * sinphi;
+    let b2d_y = t1 - t2;
+    let c2d_y = t1 + t2;
+
+    let alpha = b2d_x * (b0d[0] - c0d[0]) + b0d[1] * b2d_y + c0d[1] * c2d_y;
+    let beta = b2d_x * (c0d[1] - b0d[1]) + b0d[0] * b2d_y + c0d[0] * c2d_y;
+    let gamma = b0d[0] * b1d[1] - b1d[0] * b0d[1] + c0d[0] * c1d[1] - c1d[0] * c0d[1];
+    let al2be2 = alpha * alpha + beta * beta;
+    tmp2 = al2be2 - gamma * gamma;
+    let sinthe = (alpha * gamma - beta * tmp2 * invsqrt(tmp2)) * invsqrt(al2be2 * al2be2);
+
+    tmp2 = 1.0_f32 - sinthe * sinthe;
+    let costhe = tmp2 * invsqrt(tmp2);
+
+    let a3d = [-a2d_y * sinthe, a2d_y * costhe, a1d_z];
+    let b3d = [b2d_x * costhe - b2d_y * sinthe, b2d_x * sinthe + b2d_y * costhe, b1d[2]];
+    let c3d = [-b2d_x * costhe - c2d_y * sinthe, -b2d_x * sinthe + c2d_y * costhe, c1d[2]];
+
+    let back = |t: &RVec, q: &RVec| t[0] * q[0] + t[1] * q[1] + t[2] * q[2];
+    let a3 = [back(&trns1, &a3d), back(&trns2, &a3d), back(&trns3, &a3d)];
+    let b3 = [back(&trns1, &b3d), back(&trns2, &b3d), back(&trns3, &b3d)];
+    let c3 = [back(&trns1, &c3d), back(&trns2, &c3d), back(&trns3, &c3d)];
+
+    let difference = |a: RVec, b: RVec| std::array::from_fn(|k| a[k] - b[k]);
+    Moved {
+        dx: [difference(a3, a1), difference(b3, b1), difference(c3, c1)],
+        dist: [dist21, dist31],
+        failed,
+    }
+}
+
 /// Constrains the water molecules of `settled` (`csettle`, scalar path).
 ///
 /// `x` holds the reference positions (before the update), `xprime` the updated positions,
@@ -368,139 +498,27 @@ pub fn csettle(
     let n = x.len().min(xprime.len()).min(v.as_ref().map_or(usize::MAX, |v| v.len()));
     settled.check_atoms(n)?;
 
-    let (wh, rc, ra, rb, irc2, m_o, m_h) = (p.wh, p.rc, p.ra, p.rb, p.irc2, p.m_o, p.m_h);
-    let almost_zero = 1e-12_f32;
+    let calc_virial = vir_r_m_dr.is_some();
     let mut error = false;
     let mut sum_r_m_dr = [[0.0_f32; 3]; 3];
-    let calc_virial = vir_r_m_dr.is_some();
-
-    for i in 0..settled.num_settles() {
-        let (ow1, hw2, hw3) = (settled.ow1[i], settled.hw2[i], settled.hw3[i]);
-        let x_ow1 = x[ow1];
-        let dist21 = dx(pbc, x[hw2], x_ow1);
-        let dist31 = dx(pbc, x[hw3], x_ow1);
-        let doh2 = dx(pbc, xprime[hw2], xprime[ow1]);
-        let doh3 = dx(pbc, xprime[hw3], xprime[ow1]);
-
-        // Only distances are used, never the centre of mass: this keeps systematic
-        // rounding out of the oxygen velocity.
-        let mut a1 = [0.0_f32; 3];
-        let mut b1 = [0.0_f32; 3];
-        let mut c1 = [0.0_f32; 3];
-        for k in 0..3 {
-            a1[k] = -(doh2[k] + doh3[k]) * wh;
+    let mut apply = |i: usize, moved: &Moved, xprime: &mut [RVec]| {
+        let atoms = [settled.ow1[i], settled.hw2[i], settled.hw3[i]];
+        error |= moved.failed;
+        for (atom, dx) in atoms.into_iter().zip(&moved.dx) {
+            (0..3).for_each(|k| xprime[atom][k] += dx[k]);
         }
-        for k in 0..3 {
-            b1[k] = doh2[k] + a1[k];
-        }
-        for k in 0..3 {
-            c1[k] = doh3[k] + a1[k];
-        }
-
-        let xakszd = dist21[1] * dist31[2] - dist21[2] * dist31[1];
-        let yakszd = dist21[2] * dist31[0] - dist21[0] * dist31[2];
-        let zakszd = dist21[0] * dist31[1] - dist21[1] * dist31[0];
-        let xaksxd = a1[1] * zakszd - a1[2] * yakszd;
-        let yaksxd = a1[2] * xakszd - a1[0] * zakszd;
-        let zaksxd = a1[0] * yakszd - a1[1] * xakszd;
-        let xaksyd = yakszd * zaksxd - zakszd * yaksxd;
-        let yaksyd = zakszd * xaksxd - xakszd * zaksxd;
-        let zaksyd = xakszd * yaksxd - yakszd * xaksxd;
-
-        let axlng = invsqrt(xaksxd * xaksxd + yaksxd * yaksxd + zaksxd * zaksxd);
-        let aylng = invsqrt(xaksyd * xaksyd + yaksyd * yaksyd + zaksyd * zaksyd);
-        let azlng = invsqrt(xakszd * xakszd + yakszd * yakszd + zakszd * zakszd);
-
-        let trns1 = [xaksxd * axlng, xaksyd * aylng, xakszd * azlng];
-        let trns2 = [yaksxd * axlng, yaksyd * aylng, yakszd * azlng];
-        let trns3 = [zaksxd * axlng, zaksyd * aylng, zakszd * azlng];
-
-        let mut b0d = [0.0_f32; 2];
-        let mut c0d = [0.0_f32; 2];
-        for k in 0..2 {
-            b0d[k] = trns1[k] * dist21[0] + trns2[k] * dist21[1] + trns3[k] * dist21[2];
-            c0d[k] = trns1[k] * dist31[0] + trns2[k] * dist31[1] + trns3[k] * dist31[2];
-        }
-        let a1d_z = trns1[2] * a1[0] + trns2[2] * a1[1] + trns3[2] * a1[2];
-        let mut b1d = [0.0_f32; 3];
-        let mut c1d = [0.0_f32; 3];
-        for k in 0..3 {
-            b1d[k] = trns1[k] * b1[0] + trns2[k] * b1[1] + trns3[k] * b1[2];
-            c1d[k] = trns1[k] * c1[0] + trns2[k] * c1[1] + trns3[k] * c1[2];
-        }
-
-        let sinphi = a1d_z * invsqrt(ra * ra);
-        let mut tmp2 = 1.0_f32 - sinphi * sinphi;
-        // Close to or beyond zero: a severely distorted molecule. The maximum lets the
-        // loop continue; the caller is told through the return value.
-        error = error || (tmp2 <= almost_zero);
-        // std::max: keeps tmp2 when it is NaN.
-        tmp2 = if tmp2 < almost_zero { almost_zero } else { tmp2 };
-        let tmp = invsqrt(tmp2);
-        let cosphi = tmp2 * tmp;
-        let sinpsi = (b1d[2] - c1d[2]) * irc2 * tmp;
-        tmp2 = 1.0_f32 - sinpsi * sinpsi;
-        let cospsi = tmp2 * invsqrt(tmp2);
-
-        let a2d_y = ra * cosphi;
-        let b2d_x = -rc * cospsi;
-        let t1 = -rb * cosphi;
-        let t2 = rc * sinpsi * sinphi;
-        let b2d_y = t1 - t2;
-        let c2d_y = t1 + t2;
-
-        let alpha = b2d_x * (b0d[0] - c0d[0]) + b0d[1] * b2d_y + c0d[1] * c2d_y;
-        let beta = b2d_x * (c0d[1] - b0d[1]) + b0d[0] * b2d_y + c0d[0] * c2d_y;
-        let gamma = b0d[0] * b1d[1] - b1d[0] * b0d[1] + c0d[0] * c1d[1] - c1d[0] * c0d[1];
-        let al2be2 = alpha * alpha + beta * beta;
-        tmp2 = al2be2 - gamma * gamma;
-        let sinthe = (alpha * gamma - beta * tmp2 * invsqrt(tmp2)) * invsqrt(al2be2 * al2be2);
-
-        tmp2 = 1.0_f32 - sinthe * sinthe;
-        let costhe = tmp2 * invsqrt(tmp2);
-
-        let a3d = [-a2d_y * sinthe, a2d_y * costhe, a1d_z];
-        let b3d = [b2d_x * costhe - b2d_y * sinthe, b2d_x * sinthe + b2d_y * costhe, b1d[2]];
-        let c3d = [-b2d_x * costhe - c2d_y * sinthe, -b2d_x * sinthe + c2d_y * costhe, c1d[2]];
-
-        let back = |t: &RVec, q: &RVec| t[0] * q[0] + t[1] * q[1] + t[2] * q[2];
-        let a3 = [back(&trns1, &a3d), back(&trns2, &a3d), back(&trns3, &a3d)];
-        let b3 = [back(&trns1, &b3d), back(&trns2, &b3d), back(&trns3, &b3d)];
-        let c3 = [back(&trns1, &c3d), back(&trns2, &c3d), back(&trns3, &c3d)];
-
-        let mut dx_ow1 = [0.0_f32; 3];
-        let mut dx_hw2 = [0.0_f32; 3];
-        let mut dx_hw3 = [0.0_f32; 3];
-        for k in 0..3 {
-            dx_ow1[k] = a3[k] - a1[k];
-            xprime[ow1][k] += dx_ow1[k];
-        }
-        for k in 0..3 {
-            dx_hw2[k] = b3[k] - b1[k];
-            xprime[hw2][k] += dx_hw2[k];
-        }
-        for k in 0..3 {
-            dx_hw3[k] = c3[k] - c1[k];
-            xprime[hw3][k] += dx_hw3[k];
-        }
-
         if let Some(v) = v.as_deref_mut() {
             // gmx::fma of the scalar back end: a product and a sum, not fused.
-            for k in 0..3 {
-                v[ow1][k] += dx_ow1[k] * invdt;
-            }
-            for k in 0..3 {
-                v[hw2][k] += dx_hw2[k] * invdt;
-            }
-            for k in 0..3 {
-                v[hw3][k] += dx_hw3[k] * invdt;
+            for (atom, dx) in atoms.into_iter().zip(&moved.dx) {
+                (0..3).for_each(|k| v[atom][k] += dx[k] * invdt);
             }
         }
-
         if calc_virial {
+            let ([dx_ow1, dx_hw2, dx_hw3], [dist21, dist31]) = (moved.dx, moved.dist);
+            let x_ow1 = x[atoms[0]];
             let filter = settled.virfac[i];
-            let m_of = filter * m_o;
-            let m_hf = filter * m_h;
+            let m_of = filter * p.m_o;
+            let m_hf = filter * p.m_h;
             let mut mdo = [0.0_f32; 3];
             let mut mdb = [0.0_f32; 3];
             let mut mdc = [0.0_f32; 3];
@@ -516,6 +534,26 @@ pub fn csettle(
                 }
             }
         }
+    };
+    let team = &settled.team;
+    let place = |i: usize, x: &[RVec]| [x[settled.ow1[i]], x[settled.hw2[i]], x[settled.hw3[i]]];
+    if team.threads() == 1 {
+        for i in 0..settled.num_settles() {
+            let moved = settle(p, pbc, place(i, x), place(i, xprime));
+            apply(i, &moved, xprime);
+        }
+    } else {
+        // The threads compute, and the results are applied in the order of the molecules.
+        let mut all: Vec<Moved> = team.scratch(settled.num_settles());
+        let shared = &*xprime;
+        let pieces = all.chunks_mut(MOLECULES_AT_A_TIME).enumerate().collect();
+        team.for_each(pieces, |(piece, moved): (usize, &mut [Moved])| {
+            for (i, moved) in (piece * MOLECULES_AT_A_TIME..).zip(moved) {
+                *moved = settle(p, pbc, place(i, x), place(i, shared));
+            }
+        });
+        all.iter().enumerate().for_each(|(i, moved)| apply(i, moved, xprime));
+        team.recycle(all);
     }
 
     if let Some(vir) = vir_r_m_dr {

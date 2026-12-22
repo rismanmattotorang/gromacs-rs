@@ -180,6 +180,7 @@ gromacs-rs/
 | `gmx-ffi` | L0 | C ABI out (cbindgen); adapters in (FFTW, MKL, cuFFTMp, PLUMED, Colvars, libtorch, hwloc) | **yes** | — |
 | `gmx-fft` | L1 | `Fft3d` trait; RustFFT default; FFI backends | no | rustfft, gmx-ffi |
 | `gmx-nbnxm` | L1 | Grid, pair search, pair lists, atom data, CPU and GPU kernels, FE kernel | no | gmx-simd, gmx-kernel |
+| `gmx-parallel` | L0 | Teams of threads whose number does not change results (ADR 0010) | no | rayon |
 | `gmx-pme` | L1 | Spline, spread, solve, gather; Ewald; LJ-PME | no | gmx-fft |
 | `gmx-bonded` | L1 | Listed interactions and restraints | no | gmx-simd |
 | `gmx-constraints` | L1 | LINCS, P-LINCS, SETTLE, SHAKE, vsites | no | — |

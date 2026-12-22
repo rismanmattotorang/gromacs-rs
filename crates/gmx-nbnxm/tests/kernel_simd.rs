@@ -6,7 +6,7 @@
 use gmx_core::Matrix3;
 use gmx_core::RVec;
 use gmx_core::pbc::{PbcType, calc_shifts, max_cutoff2, put_atoms_in_box};
-use gmx_nbnxm::cluster_list::{ClusterPairList, cluster_pair_list};
+use gmx_nbnxm::cluster_list::{ClusterPairList, cluster_pair_list, cluster_pair_lists};
 use gmx_nbnxm::constants::{
     CoulombType, InteractionConstants, LjPmeCombination, Modifier, NonbondedSettings, VdwType,
 };
@@ -14,9 +14,10 @@ use gmx_nbnxm::grid::ClusterGrid;
 use gmx_nbnxm::kernel_ref::{
     CoulombKernel, KernelAtoms, KernelOutput, LjParameters, ReferenceKernel, VdwKernel,
 };
-use gmx_nbnxm::kernel_simd::{CombinationRule, VectorKernel};
+use gmx_nbnxm::kernel_simd::{CombinationRule, KernelBuffers, VectorKernel};
 use gmx_nbnxm::pairlist::{SearchAtoms, atom_pair_list};
 use gmx_nbnxm::tables::EwaldTables;
+use gmx_parallel::Team;
 use gmx_simd::Level;
 use gmx_testkit::{Gen, boxes};
 use gmx_topology::ListOfLists;
@@ -222,9 +223,18 @@ fn forces_and_energies_are_those_of_the_reference_kernel() {
                 }
                 let size = kernel.j_cluster_size();
                 let grid = ClusterGrid::new(&x, &b, size, &has_lj, &has_charge).unwrap();
-                let mut list = ClusterPairList::default();
-                cluster_pair_list(&grid, PbcType::Xyz, &b, radius, &exclusions, &mut list).unwrap();
-                half += list.i().iter().filter(|e| e.half_lj).count();
+                let mut list = Vec::new();
+                cluster_pair_lists(
+                    &grid,
+                    PbcType::Xyz,
+                    &b,
+                    radius,
+                    &exclusions,
+                    &Team::default(),
+                    &mut list,
+                )
+                .unwrap();
+                half += list.iter().flat_map(ClusterPairList::i).filter(|e| e.half_lj).count();
                 let atoms = kernel.atoms(&grid, &charge, &atom_type, &group).unwrap();
                 for (energy, groups) in [(false, 1), (true, 1), (true, 3)] {
                     let mut want = KernelOutput::new(n, groups);
@@ -241,7 +251,18 @@ fn forces_and_energies_are_those_of_the_reference_kernel() {
                     } else {
                         atoms.clone()
                     };
-                    kernel.run(&list, &grid, &atoms, &shifts, energy, &mut got).unwrap();
+                    kernel
+                        .run(
+                            &list,
+                            &grid,
+                            &atoms,
+                            &shifts,
+                            energy,
+                            &Team::default(),
+                            &mut KernelBuffers::default(),
+                            &mut got,
+                        )
+                        .unwrap();
                     let what = format!(
                         "round {round}, {level:?}, {coulomb_type:?} {rcoulomb}, {vdw_type:?} \
                          {vdw_modifier:?}, {wanted:?}, atoms {mode}, energy {energy} {groups}"
@@ -285,8 +306,9 @@ fn kernels_that_do_not_exist_are_not_made() {
         let yes = vec![true; n];
         let grid = ClusterGrid::new(&x, &b, kernel.j_cluster_size(), &yes, &yes).unwrap();
         let none = ListOfLists::new(vec![0; n + 1], vec![]).unwrap();
-        let mut list = ClusterPairList::default();
-        cluster_pair_list(&grid, PbcType::Xyz, &b, 1.0, &none, &mut list).unwrap();
+        let mut list = Vec::new();
+        cluster_pair_lists(&grid, PbcType::Xyz, &b, 1.0, &none, &Team::default(), &mut list)
+            .unwrap();
         let atoms = kernel.atoms(&grid, &vec![0.1; n], &vec![0; n], &[]).unwrap();
         (grid, list, atoms)
     };
@@ -297,9 +319,23 @@ fn kernels_that_do_not_exist_are_not_made() {
     let kinds = (CoulombKernel::ReactionField, VdwKernel::Cut);
     let few = VectorKernel::new(Level::native(), &ic, kinds, &few).unwrap();
     let mut out = KernelOutput::new(100, 1);
-    assert!(few.run(&one.1, &one.0, &one.2, &shifts, true, &mut out).is_err());
-    let run = |grid, list, atoms, n| {
-        kernel.run(list, grid, atoms, &shifts, true, &mut KernelOutput::new(n, 1))
+    assert!(
+        few.run(
+            &one.1,
+            &one.0,
+            &one.2,
+            &shifts,
+            true,
+            &Team::default(),
+            &mut KernelBuffers::default(),
+            &mut out
+        )
+        .is_err()
+    );
+    let run = |grid, list: &Vec<_>, atoms, n| {
+        let mut buffers = KernelBuffers::default();
+        let mut out = KernelOutput::new(n, 1);
+        kernel.run(list, grid, atoms, &shifts, true, &Team::default(), &mut buffers, &mut out)
     };
     assert!(run(&one.0, &one.1, &one.2, 100).is_ok());
     assert!(run(&one.0, &other.1, &one.2, 100).is_err());
@@ -350,14 +386,129 @@ fn negative_parameters_keep_their_sign() {
         assert_eq!(kernel.combination_rule(), CombinationRule::None);
         let grid =
             ClusterGrid::new(&x, &b, kernel.j_cluster_size(), &[true; 2], &[false; 2]).unwrap();
-        let mut list = ClusterPairList::default();
-        cluster_pair_list(&grid, PbcType::Xyz, &b, 1.0, &none, &mut list).unwrap();
+        let mut list = Vec::new();
+        cluster_pair_lists(&grid, PbcType::Xyz, &b, 1.0, &none, &Team::default(), &mut list)
+            .unwrap();
         let atoms = kernel.atoms(&grid, &[0.0; 2], &[0, 1], &[]).unwrap();
         let mut got = KernelOutput::new(2, 1);
-        kernel.run(&list, &grid, &atoms, &shifts, true, &mut got).unwrap();
+        kernel
+            .run(
+                &list,
+                &grid,
+                &atoms,
+                &shifts,
+                true,
+                &Team::default(),
+                &mut KernelBuffers::default(),
+                &mut got,
+            )
+            .unwrap();
         assert!((got.f[0][0] - want.f[0][0]).abs() < 1e-5 * want.f[0][0].abs());
         assert!((got.vdw[0] - want.vdw[0]).abs() < 1e-5 * want.vdw[0].abs());
         // The repulsive pair: more than 100 kJ/mol/nm, away from the other atom.
         assert_eq!(cross < 0.0, want.f[0][0] < -100.0);
+    }
+}
+
+/// The parts of a list are the list, and no bit of what comes out of them depends on the number
+/// of threads (C6).
+#[test]
+fn threads_change_nothing() {
+    let mut g = Gen::new(0x4401);
+    let ic = InteractionConstants::new(&NonbondedSettings {
+        coulomb_type: CoulombType::Ewald,
+        coulomb_modifier: Modifier::PotentialShift,
+        rcoulomb: 0.9,
+        epsilon_r: 1.0,
+        epsilon_rf: 0.0,
+        ewald_rtol: 1e-5,
+        vdw_type: VdwType::Cut,
+        vdw_modifier: Modifier::PotentialShift,
+        rvdw: 0.9,
+        rvdw_switch: 0.0,
+        ewald_rtol_lj: 1e-3,
+    })
+    .unwrap();
+    let lj = LjParameters::new(matrix(&mut g, CombinationRule::Geometric), None).unwrap();
+    let kinds = (CoulombKernel::Table, VdwKernel::Cut);
+    let teams = [1, 2, 3, 7].map(|n| Team::new(n).unwrap());
+    // The same buffers for all, so that something left in them would be seen.
+    let mut buffers = KernelBuffers::default();
+    for (level, n) in [(Level::native(), 6000), (Level::FOUR, 3000), (Level::native(), 700)] {
+        let b = boxes::rectangular(4.0, 3.0, 5.0);
+        let x: Vec<RVec> =
+            (0..n).map(|_| [g.f32(0.0, 4.0), g.f32(0.0, 3.0), g.f32(0.0, 5.0)]).collect();
+        let shifts = calc_shifts(&b);
+        let yes = vec![true; n];
+        let kernel = VectorKernel::new(level, &ic, kinds, &lj).unwrap();
+        let grid = ClusterGrid::new(&x, &b, kernel.j_cluster_size(), &yes, &yes).unwrap();
+        let ranges = (0..=n as i32).map(|i| i.min(n as i32)).collect();
+        let none = ListOfLists::new(ranges, (0..n as i32).collect()).unwrap();
+        let mut whole = ClusterPairList::default();
+        cluster_pair_list(&grid, PbcType::Xyz, &b, 1.1, &none, &mut whole).unwrap();
+        let charge: Vec<f32> = (0..n).map(|_| g.f32(-0.8, 0.8)).collect();
+        let types: Vec<u32> = (0..n).map(|_| g.below(3) as u32).collect();
+        let group: Vec<u16> = (0..n).map(|_| g.below(2) as u16).collect();
+        for groups in [1, 2] {
+            let group = if groups == 1 { &[] } else { &group[..] };
+            let atoms = kernel.atoms(&grid, &charge, &types, group).unwrap();
+            let mut outputs = Vec::new();
+            for team in &teams {
+                let (mut lists, mut inner) = (Vec::new(), Vec::new());
+                cluster_pair_lists(&grid, PbcType::Xyz, &b, 1.1, &none, team, &mut lists).unwrap();
+                assert_eq!(lists.len(), (grid.boxes().len() / 256).max(1), "{n} atoms");
+                let mut j = Vec::new();
+                let mut i = Vec::new();
+                for list in &lists {
+                    let start = j.len() as u32;
+                    j.extend_from_slice(list.j());
+                    i.extend(list.i().iter().map(|e| {
+                        let mut e = *e;
+                        e.j_start += start;
+                        e.j_end += start;
+                        e
+                    }));
+                }
+                assert!(i == whole.i() && j == whole.j(), "{n} atoms");
+                kernel.prune(&lists, &grid, &shifts, 0.95, team, &mut inner).unwrap();
+                let mut out = KernelOutput::new(n, groups);
+                for list in [&lists, &inner] {
+                    kernel
+                        .run(list, &grid, &atoms, &shifts, true, team, &mut buffers, &mut out)
+                        .unwrap();
+                }
+                outputs.push(out);
+            }
+            let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            for out in &outputs[1..] {
+                let first = &outputs[0];
+                assert_eq!(bits(out.f.as_flattened()), bits(first.f.as_flattened()));
+                assert_eq!(bits(out.fshift.as_flattened()), bits(first.fshift.as_flattened()));
+                assert_eq!(bits(&out.coulomb), bits(&first.coulomb));
+                assert_eq!(bits(&out.vdw), bits(&first.vdw));
+            }
+            // Against the list in one part.
+            let mut one = KernelOutput::new(n, groups);
+            for _ in 0..2 {
+                kernel
+                    .run(
+                        std::slice::from_ref(&whole),
+                        &grid,
+                        &atoms,
+                        &shifts,
+                        true,
+                        &teams[1],
+                        &mut buffers,
+                        &mut one,
+                    )
+                    .unwrap();
+            }
+            for (a, b) in one.f.as_flattened().iter().zip(outputs[0].f.as_flattened()) {
+                assert!((a - b).abs() <= 1e-5 * a.abs() + 0.5, "{a} {b}");
+            }
+            for (a, b) in one.coulomb.iter().zip(&outputs[0].coulomb) {
+                assert!((a - b).abs() <= 1e-6 * a.abs(), "{a} {b}");
+            }
+        }
     }
 }

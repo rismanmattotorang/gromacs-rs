@@ -121,9 +121,13 @@ const OPTIONS: [Opt; 33] = [
     Opt { name: "maxh", kind: Kind::Value(Some("-1")), help: "stop after 0.99 times these hours" },
     Opt { name: "v", kind: Kind::Switch(false), help: "tell about the progress" },
     Opt { name: "stepout", kind: Kind::Value(Some("100")), help: "steps between such messages" },
-    Opt { name: "nt", kind: Kind::Value(Some("0")), help: "threads: 0 or 1" },
+    Opt { name: "nt", kind: Kind::Value(Some("0")), help: "threads in total; 0: one per core" },
     Opt { name: "ntmpi", kind: Kind::Value(Some("0")), help: "ranks: 0 or 1" },
-    Opt { name: "ntomp", kind: Kind::Value(Some("0")), help: "threads per rank: 0 or 1" },
+    Opt {
+        name: "ntomp",
+        kind: Kind::Value(Some("0")),
+        help: "threads; 0: the value of OMP_NUM_THREADS, or one per core",
+    },
     Opt { name: "nb", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
     Opt { name: "pme", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
     Opt { name: "bonded", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
@@ -576,14 +580,39 @@ impl DynamicsOutput for Files<'_> {
     }
 }
 
-/// Refuses what one thread on a CPU cannot do.
-fn check_hardware(options: &Options) -> GmxResult<()> {
-    for name in ["nt", "ntmpi", "ntomp"] {
-        if !matches!(options.number::<i64>(name)?, Some(0 | 1)) {
-            return Err(GmxError::NotImplemented(format!(
-                "more than one thread or rank (-{name})"
+/// The number of threads that is asked for, or 0 (`checkAndUpdateHardwareOptions`).
+fn wanted_threads(options: &Options, omp_num_threads: Option<&str>) -> GmxResult<usize> {
+    let number = |name| match options.number::<i64>(name)? {
+        Some(n @ 0..=MAX_THREADS) => Ok(n as usize),
+        _ => Err(invalid(format!("-{name} takes a number from 0 to {MAX_THREADS}"))),
+    };
+    let (total, mut threads) = (number("nt")?, number("ntomp")?);
+    if let Some(text) = omp_num_threads {
+        let wanted = text.trim().parse().ok().filter(|n| (1..=MAX_THREADS as usize).contains(n));
+        let wanted =
+            wanted.ok_or_else(|| invalid(format!("OMP_NUM_THREADS is invalid: \"{text}\"")))?;
+        if threads > 0 && threads != wanted {
+            return Err(invalid(format!(
+                "-ntomp asks for {threads} threads and OMP_NUM_THREADS for {wanted}"
             )));
         }
+        threads = wanted;
+    }
+    if total > 0 && threads > 0 && total != threads {
+        return Err(invalid(format!(
+            "-nt asks for {total} threads, but there are {threads} for the only rank"
+        )));
+    }
+    Ok(total.max(threads))
+}
+
+/// `GMX_OPENMP_MAX_THREADS`.
+const MAX_THREADS: i64 = 128;
+
+/// Refuses what one process on a CPU cannot do.
+fn check_hardware(options: &Options) -> GmxResult<()> {
+    if !matches!(options.number::<i64>("ntmpi")?, Some(0 | 1)) {
+        return Err(GmxError::NotImplemented("more than one rank (-ntmpi)".into()));
     }
     for name in ["nb", "pme", "bonded", "update"] {
         match options.value(name) {
@@ -754,6 +783,8 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         return say(messages, &text);
     }
     check_hardware(&options)?;
+    let omp_num_threads = std::env::var("OMP_NUM_THREADS").ok();
+    let threads = wanted_threads(&options, omp_num_threads.as_deref())?;
     let positive = |name: &str| -> GmxResult<f64> {
         options
             .number::<f64>(name)?
@@ -847,6 +878,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         wall_tables,
         vector_kernel,
         dynamic_pruning: std::env::var_os("GMX_DISABLE_DYNAMICPRUNING").is_none(),
+        threads,
         ..DynamicsOptions::default()
     };
 
@@ -912,6 +944,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
             }
         }
     }
+    let threads = trial.threads();
     drop(trial);
     let compressed_group = AtomGroupType::CompressedPositionOutput;
     let in_group: Vec<usize> = (0..input.state.x.as_ref().map_or(0, Vec::len))
@@ -964,6 +997,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         "Using {kernel} {}x{} nonbonded short-range kernels\n\n",
         clusters.i, clusters.j
     ))?;
+    files.log(&format!("Using {threads} thread{}\n\n", if threads == 1 { "" } else { "s" }))?;
     for message in tuning {
         let message = message + "\n\n";
         files.log(&message)?;
@@ -1024,8 +1058,8 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     let summary = run.log_summary()?;
     let last_step = run.next_step() - 1;
     let spent = run.wall_cycles().seconds(Counter::Run);
-    let accounting = run.wall_cycles().table()
-        + &performance(spent, run.steps_done(), run_input.delta_t, mtop.natoms as usize);
+    let accounting = run.wall_cycles().table(threads)
+        + &performance(spent, run.steps_done(), run_input.delta_t, mtop.natoms as usize, threads);
     let complete = run_input.nsteps >= 0 && last_step == run_input.init_step + run_input.nsteps;
     drop(run);
     if complete && options.switch("confout") {

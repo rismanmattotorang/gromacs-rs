@@ -13,6 +13,7 @@ layer = 1
 
 [dependencies]
 gmx-core.workspace = true
+gmx-parallel.workspace = true
 rustfft = "6.4"
 realfft = "3.5"
 

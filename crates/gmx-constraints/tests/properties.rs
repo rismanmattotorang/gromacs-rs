@@ -2,9 +2,12 @@
 //! Properties of SETTLE that hold without the reference implementation.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::Arc;
+
 use gmx_constraints::{SettleData, csettle, settle_proj};
 use gmx_core::pbc::{Pbc, PbcType};
 use gmx_core::{GmxError, RVec};
+use gmx_parallel::Team;
 use gmx_testkit::Gen;
 use gmx_topology::{Atom, IParams, InteractionFunction, MolBlock, MolType, Mtop};
 
@@ -185,4 +188,32 @@ fn parameters_come_from_the_topology_and_bad_input_is_an_error() {
     // Zero distances give a NaN coupling matrix, which upstream's determinant test lets
     // through: not an error there, so not here.
     assert!(SettleData::new(0.0, 0.0).unwrap().parameters_all_masses1().invmat[0][0].is_nan());
+}
+
+#[test]
+fn threads_change_nothing() {
+    let mut g = Gen::new(0x4403);
+    let (x, il, m, im) = waters(1500);
+    let xprime: Vec<RVec> = x
+        .iter()
+        .map(|p| {
+            let dv = g.point(-0.01, 0.01);
+            [p[0] + dv[0], p[1] + dv[1], p[2] + dv[2]]
+        })
+        .collect();
+    let v: Vec<RVec> = (0..x.len()).map(|_| g.point(-1.0, 1.0)).collect();
+    let results = [1, 2, 5].map(|threads| {
+        let mut s = settled(&il, &m, &im);
+        s.set_team(&Arc::new(Team::new(threads).unwrap()));
+        let (mut xprime, mut v, mut vir) = (xprime.clone(), v.clone(), [[0.0; 3]; 3]);
+        // Twice, so that memory of the first call is used again.
+        for _ in 0..2 {
+            assert!(
+                !csettle(&s, None, &x, &mut xprime, 500.0, Some(&mut v), Some(&mut vir)).unwrap()
+            );
+        }
+        (xprime, v, vir)
+    });
+    assert!(results[0] == results[1] && results[0] == results[2]);
+    assert!(results[0].0 != xprime);
 }

@@ -46,6 +46,7 @@ use std::sync::Arc;
 use gmx_core::timing::{Counter, WallCycles};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_fft::{Complex, FastFft, Fft3d};
+use gmx_parallel::Team;
 
 use crate::grid::{self, Splines, UnitCell};
 pub use crate::solve::MeshOutput;
@@ -61,7 +62,8 @@ pub struct Pme {
     n: [usize; 3],
     order: usize,
     moduli: [Vec<f32>; 3],
-    fft: Arc<dyn Fft3d>,
+    fft: FastFft,
+    team: Arc<Team>,
     cycles: Arc<WallCycles>,
 }
 
@@ -79,8 +81,15 @@ impl Pme {
     /// `InvalidInput` for another order, or a grid with fewer than `2 (order - 1)` points
     /// in a dimension.
     pub fn new(n: [usize; 3], order: usize) -> GmxResult<Self> {
-        let fft = Arc::new(FastFft::new(n)?);
-        Ok(Self { n, order, moduli: grid::bspline_moduli(n, order)?, fft, cycles: Arc::default() })
+        let (fft, team) = (FastFft::new(n)?, Arc::default());
+        Ok(Self {
+            n,
+            order,
+            moduli: grid::bspline_moduli(n, order)?,
+            fft,
+            team,
+            cycles: Arc::default(),
+        })
     }
 
     /// Prepares P3M, which differs from PME by its influence function, with splines of an order
@@ -89,8 +98,21 @@ impl Pme {
     /// # Errors
     /// As [`Self::new`].
     pub fn p3m(n: [usize; 3], order: usize) -> GmxResult<Self> {
-        let fft = Arc::new(FastFft::new(n)?);
-        Ok(Self { n, order, moduli: grid::p3m_moduli(n, order)?, fft, cycles: Arc::default() })
+        let (fft, team) = (FastFft::new(n)?, Arc::default());
+        Ok(Self {
+            n,
+            order,
+            moduli: grid::p3m_moduli(n, order)?,
+            fft,
+            team,
+            cycles: Arc::default(),
+        })
+    }
+
+    /// Uses these threads from now on. Their number does not change results.
+    pub fn set_team(&mut self, team: &Arc<Team>) {
+        self.team = Arc::clone(team);
+        self.fft = self.fft.clone().with_team(Arc::clone(team));
     }
 
     /// Counts times in `cycles` from now on.
@@ -105,16 +127,23 @@ impl Pme {
     pub fn place(&self, x: &[RVec], b: &Matrix3) -> GmxResult<PlacedAtoms> {
         let _time = self.cycles.go_on(Counter::PmeSpread);
         let cell = UnitCell::new(b)?;
-        Ok(PlacedAtoms { splines: Splines::new(x, &cell, self.n, self.order)?, cell })
+        Ok(PlacedAtoms { splines: Splines::new(x, &cell, self.n, self.order, &self.team)?, cell })
+    }
+
+    /// Takes the atoms back when nothing more is to be done with them, to save memory for the
+    /// next step.
+    pub fn remove(&self, atoms: PlacedAtoms) {
+        atoms.splines.recycle(&self.team);
     }
 
     fn to_reciprocal(&self, atoms: &PlacedAtoms, coefficient: &[f32]) -> GmxResult<Vec<Complex>> {
         let time = self.cycles.start(Counter::PmeSpread);
-        let real = grid::spread(&atoms.splines, coefficient, self.n)?;
+        let real = grid::spread_in_slabs(&atoms.splines, coefficient, self.n, &self.team)?;
         drop(time);
         let _time = self.cycles.start(Counter::PmeFft);
-        let mut out = vec![Complex::default(); self.fft.complex_len()];
+        let mut out = self.team.scratch(self.fft.complex_len());
         self.fft.forward(&real, &mut out)?;
+        self.team.recycle(real);
         Ok(out)
     }
 
@@ -122,16 +151,20 @@ impl Pme {
         &self,
         atoms: &PlacedAtoms,
         coefficient: &[f32],
-        potential: &[Complex],
+        potential: Vec<Complex>,
         scale: f32,
         f: &mut [RVec],
     ) -> GmxResult<()> {
         let time = self.cycles.start(Counter::PmeFft);
-        let mut real = vec![0.0; self.fft.real_len()];
-        self.fft.backward(potential, &mut real)?;
+        let mut real = self.team.scratch(self.fft.real_len());
+        self.fft.backward(&potential, &mut real)?;
+        self.team.recycle(potential);
         drop(time);
         let _time = self.cycles.start(Counter::PmeGather);
-        grid::gather(&atoms.splines, coefficient, &real, self.n, &atoms.cell, scale, f)
+        let (splines, cell) = (&atoms.splines, &atoms.cell);
+        grid::gather(splines, coefficient, &real, self.n, cell, scale, f, &self.team)?;
+        self.team.recycle(real);
+        Ok(())
     }
 
     /// Adds the Coulomb mesh forces of charges, times `scale`, to `f`; returns energy and
@@ -162,9 +195,10 @@ impl Pme {
             ewald_coefficient,
             epsilon_r,
             energy,
+            &self.team,
         )?;
         drop(time);
-        self.add_forces(atoms, charge, &g, scale, f)?;
+        self.add_forces(atoms, charge, g, scale, f)?;
         Ok(out)
     }
 
@@ -187,7 +221,8 @@ impl Pme {
         let time = self.cycles.start(Counter::PmeSolveLj);
         let out = solve_lennard_jones(&mut g, n, &self.moduli, cell, ewald_coefficient, energy)?;
         drop(time);
-        self.add_forces(atoms, c6, &g[0], scale, f)?;
+        let [g] = g;
+        self.add_forces(atoms, c6, g, scale, f)?;
         Ok(out)
     }
 
@@ -235,7 +270,7 @@ impl Pme {
         drop(time);
         // Each grid acts on the coefficients of its mirror image.
         coefficient = first;
-        for (g, factor) in grids.iter().zip(LB_SCALE).rev() {
+        for (g, factor) in grids.into_iter().zip(LB_SCALE).rev() {
             next(&mut coefficient);
             self.add_forces(atoms, &coefficient, g, scale * factor, f)?;
         }

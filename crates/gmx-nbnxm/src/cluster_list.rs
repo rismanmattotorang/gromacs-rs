@@ -49,11 +49,15 @@
 //! * Upstream adds the squares of distances with vector instructions, which fuse a product
 //!   with a sum on many processors. A pair of clusters whose distance is the radius to the
 //!   last bit can be in one list and not in the other.
-//! * Open: pairs of perturbed atoms (`make_fep_list`), several lists for threads, and lists
-//!   for GPUs.
+//! * Upstream makes as many lists as there are threads. [`cluster_pair_lists`] cuts the list
+//!   into parts whose number depends on the number of clusters only.
+//! * Open: pairs of perturbed atoms (`make_fep_list`), and lists for GPUs.
+
+use std::ops::Range;
 
 use gmx_core::pbc::{CENTRAL_SHIFT_INDEX, PbcType, max_cutoff2, xyz_to_shift_index};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
+use gmx_parallel::Team;
 use gmx_topology::ListOfLists;
 
 use crate::grid::{BoundingBox, ClusterGrid, FILLER, GridDimensions, I_CLUSTER};
@@ -71,7 +75,12 @@ pub struct ClusterPairList {
     of: (usize, usize),
     i: Vec<IEntry>,
     j: Vec<JEntry>,
+    /// Which blocks of [`BLOCK`] places have atoms of the list.
+    touched: Vec<bool>,
 }
+
+/// Places for atoms that are looked at as one when forces of several lists are added up.
+pub(crate) const BLOCK: usize = 64;
 
 impl ClusterPairList {
     /// The i-clusters.
@@ -112,6 +121,23 @@ impl ClusterPairList {
             }
         }
         self.j.truncate(count);
+        self.note_blocks();
+    }
+
+    fn note_blocks(&mut self) {
+        let (size, places) = self.of;
+        self.touched.clear();
+        self.touched.resize(places.div_ceil(BLOCK), false);
+        for i in &self.i {
+            self.touched[i.cluster as usize * I_CLUSTER / BLOCK] = true;
+        }
+        for j in &self.j {
+            self.touched[j.cluster as usize * size / BLOCK] = true;
+        }
+    }
+
+    pub(crate) fn touched(&self) -> &[bool] {
+        &self.touched
     }
 
     /// Whether the clusters are those of a grid of this size.
@@ -292,6 +318,33 @@ fn sort_on_exclusions(entries: &mut [JEntry], work: &mut Vec<JEntry>) {
     entries.copy_from_slice(work);
 }
 
+/// Clusters whose pairs make one part of a list, and the largest number of parts.
+const CLUSTERS_PER_PART: usize = 256;
+const MAX_PARTS: usize = 32;
+
+/// Makes the list of [`cluster_pair_list`] in parts, for a team of threads. One after the other
+/// the parts are that list. Their number does not depend on the team.
+///
+/// # Errors
+/// As [`cluster_pair_list`].
+pub fn cluster_pair_lists(
+    grid: &ClusterGrid,
+    pbc_type: PbcType,
+    b: &Matrix3,
+    radius: f32,
+    exclusions: &ListOfLists,
+    team: &Team,
+    lists: &mut Vec<ClusterPairList>,
+) -> GmxResult<()> {
+    let clusters = grid.i_boxes.len();
+    let parts = (clusters / CLUSTERS_PER_PART).clamp(1, MAX_PARTS);
+    lists.resize_with(parts, ClusterPairList::default);
+    team.try_for_each(lists.iter_mut().enumerate().collect(), |(part, list)| {
+        let range = part * clusters / parts..(part + 1) * clusters / parts;
+        list_of_part(grid, pbc_type, b, radius, exclusions, range, list)
+    })
+}
+
 /// Makes the list of pairs of clusters for a radius (nm).
 ///
 /// `exclusions` has for each atom those that it does not interact with. Unlike for the list
@@ -308,11 +361,25 @@ pub fn cluster_pair_list(
     exclusions: &ListOfLists,
     list: &mut ClusterPairList,
 ) -> GmxResult<()> {
+    list_of_part(grid, pbc_type, b, radius, exclusions, 0..grid.i_boxes.len(), list)
+}
+
+/// The pairs of the i-clusters in a range.
+fn list_of_part(
+    grid: &ClusterGrid,
+    pbc_type: PbcType,
+    b: &Matrix3,
+    radius: f32,
+    exclusions: &ListOfLists,
+    part: Range<usize>,
+    list: &mut ClusterPairList,
+) -> GmxResult<()> {
     let bad = |what: &str| Err(GmxError::InvalidInput(format!("search for clusters: {what}")));
     let num_atoms = grid.num_atoms();
     list.of = (grid.j_cluster, grid.atom.len());
     list.i.clear();
     list.j.clear();
+    list.touched.clear();
     if radius.is_nan() || radius <= 0.0 {
         return bad("the radius must be positive");
     }
@@ -351,9 +418,12 @@ pub fn cluster_pair_list(
 
     let clusters_of = |c: usize| grid.first_cluster[c]..grid.first_cluster[c + 1];
     for column in 0..grid.first_cluster.len() - 1 {
+        if clusters_of(column).end <= part.start || clusters_of(column).start >= part.end {
+            continue;
+        }
         let (ci_x, ci_y) = (column / columns.num_cells[1], column % columns.num_cells[1]);
         let in_column = clusters_of(column).len() as f32;
-        for ci in clusters_of(column).filter(|&ci| grid.flags[ci].any()) {
+        for ci in clusters_of(column).filter(|ci| part.contains(ci) && grid.flags[*ci].any()) {
             let own_box = grid.i_boxes[ci];
             for tz in -range[2]..=range[2] {
                 let shift_z = tz as f32 * b[2][2];
@@ -470,6 +540,7 @@ pub fn cluster_pair_list(
             }
         }
     }
+    list.note_blocks();
     Ok(())
 }
 

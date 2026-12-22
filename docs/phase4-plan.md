@@ -48,6 +48,19 @@ pair search 0.7, constraints 0.8), and 11.2 ms for the production build of GROMA
 dynamic pruning, which upstream uses with the same settings here, 20.9 ms (short-range forces
 12.9). GROMACS has vectors of 512 bits in its kernel and in PME; the port has 256.
 
+With threads (unit 4-6, first part), same input and machine, four cores, idle, ms per step:
+
+| Threads | Port | Production C++ |
+|---:|---:|---:|
+| 1 | 19.2 | 11.3 |
+| 2 | about 12 | 5.8 |
+| 4 | 7.5 | 3.2 |
+
+Large arrays that were made anew in every step took 1 ms of a step with one thread and 3 ms
+with four, because the system hands them out page by page; the team of threads keeps them now.
+With four threads the short-range forces take 3.9 ms, PME 2.6, SETTLE 0.5 and all that is not
+yet divided 0.3.
+
 ## Units
 
 | # | Unit | Upstream | Crate | Verification |
@@ -55,10 +68,10 @@ dynamic pruning, which upstream uses with the same settings here, 20.9 ms (short
 | 4-0 | Table of times; production build of the oracle (`cargo xtask oracle build production`) | `timing/wallcycle.cpp`, `gmxlib/nrnb.cpp` (`print_perf`) | `gmx-core`, `xtask` | format of the table; **done** |
 | 4-1 | Grid of clusters and cluster pair list, 4×4 first, then 4×8 and 2×(4+4); exclusions; pruning (**done** but for 2×(4+4)) | `nbnxm/grid.cpp`, `gridset.cpp`, `pairlist.cpp`, `atomdata.cpp`, `boundingbox*.h` | `gmx-nbnxm` | order of atoms and lists T0 against upstream; the pairs inside the cut-off equal those of the search by atoms |
 | 4-2 | Vector kernels 4×M and 2×MM for every electrostatics and Lennard-Jones form; energy groups; pruning kernel (**done** but for 2×MM) | `nbnxm/simd_*.h`, `kernels_simd_*` | `gmx-simd`, `gmx-nbnxm` | T1 against the reference kernel, which is T0; whole runs against `gmx mdrun`; mutation check |
-| 4-3 | Fourier transforms: `rustfft` behind `gmx-fft`, ADR 0009 (**done** for one thread) | `fft/fft5d.cpp` (serial) | `gmx-fft`, `gmx-pme` | T1 against the transforms of Phase 3, which stay as reference |
+| 4-3 | Fourier transforms: `rustfft` behind `gmx-fft`, ADR 0009 (**done**) | `fft/fft5d.cpp` (serial) | `gmx-fft`, `gmx-pme` | T1 against the transforms of Phase 3, which stay as reference |
 | 4-4 | Vector code for spreading, solving and gathering (**done** for spreading and gathering, with code that the compiler turns into vectors; the solver is open) | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
 | 4-5 | Vector code for bonds, angles, dihedrals; LINCS, SETTLE | `listed_forces/bonded.cpp`, `mdlib/lincs.cpp`, `settle.cpp` | `gmx-simd`, `gmx-bonded`, `gmx-constraints` | T1 against Phase 3; residuals of constraints |
-| 4-6 | Threads: tasks of a step, balanced pair lists, force buffers, reductions; `-ntomp`; `--reproducible` | `nbnxm/pairlist.cpp` (balancing), `mdlib/threaded_force_reduction`, `mdlib/lincs.cpp` | `gmx-runtime` | C6: the same bits for 1 to N threads |
+| 4-6 | Threads: tasks of a step, balanced pair lists, force buffers, reductions; `-ntomp`; always reproducible, ADR 0010 (**done** for pair lists, short-range forces, PME and SETTLE; open: bonded forces, LINCS, update) | `nbnxm/pairlist.cpp` (balancing), `mdlib/threaded_force_reduction`, `mdlib/lincs.cpp` | `gmx-parallel` | C6: the same bits for 1 to N threads |
 | 4-7 | Benchmarks P0, P1–P3 as `cargo xtask bench`; value of p | — | `xtask` | an idle machine; the build is named |
 | 4-8 | Control plane v1 and terminal interface | — | `gmx-control`, `gmx-tui` | SPECS §10 |
 
