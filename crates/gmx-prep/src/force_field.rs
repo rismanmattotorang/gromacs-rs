@@ -378,8 +378,14 @@ pub(crate) fn bonded_type(
     let params = read_params(line, num_atoms + 1, f, warnings);
     let mut atoms = Vec::new();
     for name in &words[..num_atoms] {
-        let number =
-            find(name).ok_or_else(|| warnings.fatal(format!("Unknown atomtype '{name}'\n")))?;
+        let number = find(name).ok_or_else(|| {
+            // Only 1-4 pairs are between atom types, the others are between their bonded types.
+            warnings.fatal(if d == Directive::PairTypes {
+                format!("Unknown atomtype '{name}'\n")
+            } else {
+                format!("Unknown bond_atomtype {name}\n")
+            })
+        })?;
         atoms.push(number);
     }
     add_type(&mut table[f], Interaction::new(&atoms, &params), f, false, line, warnings);

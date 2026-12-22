@@ -525,9 +525,11 @@ pub(crate) fn interaction(
         )));
     }
     if f.is(category::TABULATED) && p[0] != p[2] {
+        // Upstream shows the number of state A twice (finding F-103).
+        let table = p[0].round_ties_even() as i32;
         return Err(context.warnings.fatal(format!(
-            "{} table number can not be perturbed {}!={}",
-            info.long_name, p[0], p[2]
+            "{} table number can not be perturbed {table}!={table}",
+            info.long_name
         )));
     }
     if f == F::RyckaertBellemansDihedrals && p[..n].iter().all(|v| *v == 0.0) {

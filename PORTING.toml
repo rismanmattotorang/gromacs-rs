@@ -910,3 +910,123 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_mdp.rs"]
 note = "also the texts of all messages; finding F-98"
+
+[[item]]
+rust = "crates/gmx-prep/src/groups.rs"
+upstream = ["src/gromacs/gmxpreprocess/readir.cpp"]
+symbols = ["do_index", "countDegreesOfFreedomAfterMdModules", "processConstantAcceleration"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
+note = "without the groups for pulling and enforced rotation; finding F-102"
+
+[[item]]
+rust = "crates/gmx-prep/src/interaction_types.rs"
+upstream = ["src/gromacs/gmxpreprocess/convparm.cpp"]
+symbols = ["convertInteractionsOfType", "assign_param", "renumberTypes"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/virtual_sites.rs"
+upstream = ["src/gromacs/gmxpreprocess/vsite_parm.cpp"]
+symbols = ["set_vsites", "set_vsites_ptype", "clean_vsite_bondeds"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/system_checks.rs"
+upstream = ["src/gromacs/gmxpreprocess/grompp.cpp", "src/gromacs/gmxpreprocess/readir.cpp", "src/gromacs/gmxpreprocess/topio.cpp"]
+symbols = ["double_check", "triple_check", "checkMol", "check_bonds_timestep", "checkDecoupledModeAccuracy", "checkExclusionDistances", "count_constraints"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
+note = "also the texts of all messages; finding F-101"
+
+[[item]]
+rust = "crates/gmx-prep/src/estimates.rs"
+upstream = ["src/gromacs/fft/calcgrid.cpp", "src/gromacs/mdlib/perf_est.cpp", "src/gromacs/nbnxm/nbnxm_geometry.cpp", "src/gromacs/gmxpreprocess/compute_io.cpp"]
+symbols = ["calcFftGrid", "minimalPmeGridSize", "pme_load_estimate", "compute_io"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs", "crates/gmx-prep/src/estimates.rs"]
+note = "the vector units are a setting; finding F-99"
+
+[[item]]
+rust = "crates/gmx-prep/src/velocities.rs"
+upstream = ["src/gromacs/gmxpreprocess/gen_maxwell_velocities.cpp", "src/gromacs/gmxpreprocess/grompp.cpp"]
+symbols = ["maxwell_speed", "stop_cm", "clearSpecialParticleVelocities", "deformInitFlow", "calc_temp"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/correction_maps.rs"
+upstream = ["src/gromacs/gmxpreprocess/grompp.cpp"]
+symbols = ["fillCmapGrids"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/reference_positions.rs"
+upstream = ["src/gromacs/gmxpreprocess/grompp.cpp"]
+symbols = ["gen_posres", "read_posres", "calcPosresCom"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
+note = "finding F-102"
+
+[[item]]
+rust = "crates/gmx-prep/src/mass_repartitioning.rs"
+upstream = ["src/gromacs/gmxpreprocess/massrepartitioning.cpp"]
+symbols = ["repartitionAtomMasses"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs", "crates/gmx-prep/src/mass_repartitioning.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/morse.rs"
+upstream = ["src/gromacs/gmxpreprocess/tomorse.cpp"]
+symbols = ["convert_harmonics"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs", "crates/gmx-prep/src/morse.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/structure.rs"
+upstream = ["src/gromacs/fileio/confio.cpp", "src/gromacs/fileio/trxio.cpp", "src/gromacs/gmxpreprocess/grompp.cpp"]
+symbols = ["cont_status", "get_enx_state", "read_tps_conf"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs"]
+note = "without mmCIF and ESPResSo structures, TNG and H5MD trajectories"
+
+[[item]]
+rust = "crates/gmx-prep/src/grompp.rs"
+upstream = ["src/gromacs/gmxpreprocess/grompp.cpp", "src/gromacs/mdtypes/state.cpp"]
+symbols = ["gmx_grompp", "new_status", "set_verlet_buffer", "get_max_reference_temp", "renumber_moltypes", "check_atom_names"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_grompp.rs", "crates/gmx-cli/tests/grompp.rs"]
+note = "without pulling, AWH, enforced rotation, MiMiC and the modules for special forces; finding F-100"
+
+[[item]]
+rust = "crates/gmx-integrate/src/verlet_buffer.rs"
+upstream = ["src/gromacs/mdlib/calc_verletbuf.cpp"]
+symbols = ["calcVerletBufferSize", "computeEffectiveAtomDensity", "constrained_atom_sigma2", "get_vsite_masses"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/verlet_buffer.rs", "crates/gmx-integrate/src/verlet_buffer.rs", "crates/gmx-oracle/tests/differential_grompp.rs"]
+note = "in single precision, after rounding to the resolution of the buffer; without minCellSizeForAtomDisplacement"
+
+[[item]]
+rust = "crates/gmx-cli/src/grompp.rs"
+upstream = ["src/gromacs/gmxpreprocess/grompp.cpp"]
+symbols = ["gmx_grompp"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/grompp.rs"]
+note = "options and files; the preparation is in gmx-prep"

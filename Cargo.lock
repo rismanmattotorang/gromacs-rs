@@ -56,6 +56,7 @@ dependencies = [
  "gmx-core",
  "gmx-integrate",
  "gmx-io",
+ "gmx-prep",
  "gmx-testkit",
  "gmx-topology",
  "rustix",
@@ -139,7 +140,9 @@ dependencies = [
 name = "gmx-prep"
 version = "0.1.0"
 dependencies = [
+ "gmx-constraints",
  "gmx-core",
+ "gmx-integrate",
  "gmx-io",
  "gmx-testkit",
  "gmx-topology",

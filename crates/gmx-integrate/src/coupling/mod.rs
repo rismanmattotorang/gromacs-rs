@@ -49,6 +49,7 @@ pub mod pressure;
 pub mod temperature;
 pub mod trotter;
 
+use gmx_core::math::det;
 use gmx_core::units::{BOLTZ, PRESFAC};
 use gmx_core::{GmxError, GmxResult, Matrix3};
 
@@ -63,12 +64,6 @@ pub(crate) fn bad(m: &str) -> GmxError {
 
 pub(crate) fn trace(m: &Matrix3) -> f32 {
     m[0][0] + m[1][1] + m[2][2]
-}
-
-pub(crate) fn det(a: &Matrix3) -> f32 {
-    a[0][0] * (a[1][1] * a[2][2] - a[2][1] * a[1][2])
-        - a[1][0] * (a[0][1] * a[2][2] - a[2][1] * a[0][2])
-        + a[2][0] * (a[0][1] * a[1][2] - a[1][1] * a[0][2])
 }
 
 /// Pressure tensor and scalar pressure (bar) from the kinetic energy tensor and the virial

@@ -42,9 +42,9 @@
 //! [`ComRemoval::process`] turns them into velocities, and [`ComRemoval::remove`]
 //! subtracts these from the atoms.
 
+use gmx_core::math::det;
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 
-use crate::coupling::det;
 use crate::coupling::pressure::Freeze;
 use crate::coupling::temperature::check_groups;
 use crate::leapfrog::bad;

@@ -204,6 +204,12 @@ impl AtomTypes {
     pub(crate) fn replace(&mut self, i: usize, atom_type: AtomType) {
         self.types[i] = atom_type;
     }
+
+    /// Keeps only the types of `list`, in its order.
+    pub(crate) fn keep(&mut self, list: &[usize]) {
+        self.types = list.iter().map(|i| self.types[*i].clone()).collect();
+        self.index = self.types.iter().enumerate().map(|(i, t)| (t.name.clone(), i)).collect();
+    }
 }
 
 /// The names of the types in bonded interactions (`PreprocessingBondAtomType`).

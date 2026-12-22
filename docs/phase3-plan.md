@@ -9,7 +9,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 
 | Need | State |
 |---|---|
-| Run input (topology, coordinates, parameters) | `gmx-io::tpr` reads GROMACS-written files, T0. `grompp` is not ported, so inputs are prepared by the pinned GROMACS. That is enough for an engine; it is not enough for Phase 2's own gate |
+| Run input (topology, coordinates, parameters) | `gmx-io::tpr` reads GROMACS-written files, T0. Since 2026-12-22 `gmx grompp` prepares inputs, too, byte for byte as the pinned GROMACS does; pulling, AWH and enforced rotation are open |
 | Trajectory output and comparison | XTC, TRR, GRO read and write, T0 |
 | Energy file, checkpoint | files read and written; energy bookkeeping open (unit 3-12) |
 | PBC, RNG, units | `gmx-core`, T0 |
@@ -24,7 +24,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-6 | done |
 | 3-10 | done, T0, for one thread: SETTLE, SHAKE, LINCS, virtual sites, and the constraints of a whole system together (`constr.cpp`) |
 | 3-11 | done, T0, for one thread: leap-frog, velocity Verlet, SD, BD, all of temperature and pressure coupling, kinetic energy, COM removal, box deformation, virial |
-| 3-7 | pair search done (exact pair set); Verlet buffer and lists for perturbed atoms open |
+| 3-7 | pair search done (exact pair set); size of the Verlet buffer done, T0 (used by `grompp`, not yet by `mdrun`); lists for perturbed atoms open |
 | 3-8 | done, T0, for unperturbed atoms. Gate G3b holds for water and argon. A peptide in vacuum exceeds the 1e-5 of T1 by the rounding explained in F-41; 3-14 has to calibrate it |
 | 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. P3M and walls are not ported |
 | 3-12 | done, T0: energy files, checkpoints, energy bookkeeping and output |
@@ -102,5 +102,6 @@ any dynamics exist.
 - Pair search is not a function-by-function port in a first pass: what must equal is the
   set of interacting pairs and the buffer, not the cluster layout. The cluster layout
   matters for Phase 4 (SIMD kernels) and is ported then.
-- Without `grompp` (2d), every input comes from the pinned GROMACS. The Phase 2 gate
-  stays open while Phase 3 proceeds.
+- The reference inputs still come from the pinned GROMACS. `grompp` is ported, but the
+  Phase 2 gate also needs `pdb2gmx`, `solvate` and `genion`, and stays open while Phase 3
+  proceeds.

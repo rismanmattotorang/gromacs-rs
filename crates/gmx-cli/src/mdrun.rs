@@ -112,7 +112,7 @@ const OPTIONS: [Opt; 27] = [
     Opt { name: "tunepme", kind: Kind::Switch(false), help: "not done" },
 ];
 
-const VERSION: &str = concat!("gromacs-rs ", env!("CARGO_PKG_VERSION"));
+pub(crate) const VERSION: &str = concat!("gromacs-rs ", env!("CARGO_PKG_VERSION"));
 
 /// Bytes at the end of a file that its checksum covers.
 const CHECKSUM_BYTES: u64 = 1 << 20;
@@ -125,7 +125,7 @@ fn mismatch(m: impl Into<String>) -> GmxError {
     GmxError::InconsistentInput(m.into())
 }
 
-fn failed(what: &str, path: &Path) -> impl FnOnce(std::io::Error) -> GmxError {
+pub(crate) fn failed(what: &str, path: &Path) -> impl FnOnce(std::io::Error) -> GmxError {
     let path = path.display().to_string();
     let what = what.to_owned();
     move |e| GmxError::FileIo(format!("cannot {what} {path}: {e}"))
@@ -208,7 +208,7 @@ fn is_numbered(name: &str) -> bool {
 }
 
 /// Gives an existing file another name, `#name.1#` and so on (`make_backup`).
-fn back_up(path: &Path, messages: &mut dyn Write) -> GmxResult<()> {
+pub(crate) fn back_up(path: &Path, messages: &mut dyn Write) -> GmxResult<()> {
     // A number that cannot be read counts as 0, a negative one, too.
     let most = std::env::var("GMX_MAXBACKUP").map_or(99, |v| v.trim().parse::<u32>().unwrap_or(0));
     if most == 0 || !path.exists() {

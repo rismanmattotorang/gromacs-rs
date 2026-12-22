@@ -38,12 +38,13 @@
 //! Nosé-Hoover chains and the isotropic MTTK barostat, integrated by a Trotter
 //! decomposition with the velocity Verlet integrators.
 
+use gmx_core::math::det;
 use gmx_core::units::{BOLTZ, PRESFAC};
 use gmx_core::{GmxResult, Matrix3, RVec};
 
 use super::pressure::PressureOptions;
 use super::temperature::{TemperatureGroup, check_groups};
-use super::{bad, calc_pres, det, trace};
+use super::{bad, calc_pres, trace};
 use crate::{PressureCoupling, TemperatureCoupling, do_per_step};
 
 /// Suzuki-Yoshida weights of order 5, also the number of inner steps.

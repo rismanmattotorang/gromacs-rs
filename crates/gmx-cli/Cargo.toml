@@ -19,6 +19,7 @@ path = "src/main.rs"
 gmx-core.workspace = true
 gmx-integrate.workspace = true
 gmx-io.workspace = true
+gmx-prep.workspace = true
 gmx-topology.workspace = true
 
 # See docs/adr/0006.

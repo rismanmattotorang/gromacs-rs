@@ -2,29 +2,47 @@
 //! Preparation of simulations (layer L3, SPECS §5.2): what the GROMACS module
 //! `gmxpreprocess` does.
 //!
+//! * [`grompp`] — making a run input file, with all that follows.
 //! * [`cpp`] — the preprocessor of topology files.
 //! * [`topology`] — reading topology files and the force fields they include.
 //! * [`directives`] — the sections of topology files.
 //! * [`mdp`] — files with run parameters.
 //! * [`run_parameters`] — the run parameters in them.
+//! * [`parameter_checks`] and [`system_checks`] — whether they make sense, alone and with the
+//!   system.
+//! * [`groups`], [`interaction_types`], [`virtual_sites`], [`correction_maps`],
+//!   [`mass_repartitioning`], [`velocities`] — the parts of the run input.
+//! * [`estimates`] — grids for long-range interactions, and what a run costs.
 //! * [`types`] — atom types, interactions and molecule types while a topology is read.
 //! * [`warnings`] — notes, warnings and errors on input files.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod bonds_to_constraints;
+pub mod correction_maps;
 pub mod cpp;
 pub mod directives;
+pub mod estimates;
 mod exclusions;
 mod force_field;
+pub mod grompp;
+pub mod groups;
+pub mod interaction_types;
+pub mod mass_repartitioning;
 pub mod mdp;
 mod mdp_modules;
 mod molecule;
+mod morse;
 pub mod parameter_checks;
+mod reference_positions;
 pub mod run_parameters;
 mod scan;
+mod structure;
+pub mod system_checks;
 pub mod topology;
 pub mod types;
+pub mod velocities;
+pub mod virtual_sites;
 pub mod warnings;
 
 pub use bonds_to_constraints::BondConstraints;

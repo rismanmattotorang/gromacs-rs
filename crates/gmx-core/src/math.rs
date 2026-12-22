@@ -58,6 +58,14 @@ pub fn dot(a: RVec, b: RVec) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// Determinant (`det`), in the operand order of upstream.
+#[must_use]
+pub fn det(a: &Matrix3) -> f32 {
+    a[0][0] * (a[1][1] * a[2][2] - a[2][1] * a[1][2])
+        - a[1][0] * (a[0][1] * a[2][2] - a[2][1] * a[0][2])
+        + a[2][0] * (a[0][1] * a[1][2] - a[1][1] * a[0][2])
+}
+
 /// Squared norm (`norm2`), summed left to right.
 #[inline]
 #[must_use]

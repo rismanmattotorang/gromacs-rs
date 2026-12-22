@@ -361,7 +361,18 @@ impl Intervals {
     }
 }
 
-/// `computeGlobalCommunicationPeriod`; the coupling periods are zero without coupling.
+/// How often energies are summed over all atoms, when they are calculated every `calc_energy`
+/// steps (`computeGlobalCommunicationPeriod`).
+///
+/// # Errors
+/// `InvalidInput` if nothing says how often.
+pub fn global_communication_period(ir: &InputRec, calc_energy: i32) -> GmxResult<i64> {
+    let coupled = |is_coupled: bool, n: i32| if is_coupled { i64::from(n) } else { 0 };
+    let temperature = coupled(ir.etc != 0, ir.nsttcouple);
+    global_period(i64::from(calc_energy), temperature, coupled(ir.epc != 0, ir.nstpcouple))
+}
+
+/// The same with the coupling periods, which are zero without coupling.
 fn global_period(calc_energy: i64, temperature: i64, pressure: i64) -> GmxResult<i64> {
     const MAXIMUM: i64 = 200;
     if calc_energy == 0 && temperature == 0 && pressure != 0 {
@@ -483,7 +494,11 @@ fn com_mode(ir: &InputRec) -> GmxResult<ComRemovalMode> {
     })
 }
 
-fn pressure_options(ir: &InputRec) -> GmxResult<PressureOptions> {
+/// The pressure coupling of a run.
+///
+/// # Errors
+/// `InvalidInput` for an algorithm or geometry that is not known.
+pub fn pressure_options(ir: &InputRec) -> GmxResult<PressureOptions> {
     Ok(PressureOptions {
         pcoupl: pressure_coupling(ir.epc)?,
         kind: match ir.epct {

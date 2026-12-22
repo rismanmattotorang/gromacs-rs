@@ -204,6 +204,7 @@ fn do_iparams(e: &mut Encoder, ftype: F, p: &IParams) -> GmxResult<()> {
         IParams::Settle { doh, dhh } => e.reals(&[doh, dhh]),
         IParams::VirtualSite { a, b, c, .. } => {
             let n = match ftype {
+                F::VirtualSite1 => 0,
                 F::VirtualSite2 | F::VirtualSite2FixedDistance => 1,
                 F::VirtualSite3
                 | F::VirtualSite3FixedDistance

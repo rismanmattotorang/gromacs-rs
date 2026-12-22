@@ -4,8 +4,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod grompp;
 pub mod mdrun;
 pub mod options;
+pub mod select;
 
 use std::io::Write;
 
@@ -16,6 +18,7 @@ pub const USAGE: &str = "\
 usage: gmx <command> [options]
 
 commands:
+  grompp   make a run input file
   mdrun    run a simulation of molecular dynamics
   help     show this text
 
@@ -28,6 +31,7 @@ commands:
 /// `InvalidInput` for an unknown command, and those of the command.
 pub fn run(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     match args.first().map(String::as_str) {
+        Some("grompp") => grompp::command(&args[1..], messages),
         Some("mdrun") => mdrun::command(&args[1..], messages),
         None | Some("help" | "-h" | "-help" | "--help") => options::say(messages, USAGE),
         Some(other) => {

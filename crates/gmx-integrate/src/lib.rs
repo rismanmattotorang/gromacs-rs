@@ -10,6 +10,7 @@
 //! * [`dynamics`] — the loop over the steps of a run;
 //! * [`forces`] — all forces of a step, energies and virial;
 //! * [`deform`] — continuous deformation of the box;
+//! * [`verlet_buffer`] — the cut-off of the pair list for a tolerance of the energy drift;
 //! * [`virial`] — the virial from positions and forces.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -23,6 +24,7 @@ pub mod forces;
 pub mod kinetic;
 pub mod leapfrog;
 pub mod update;
+pub mod verlet_buffer;
 pub mod virial;
 
 pub use leapfrog::{

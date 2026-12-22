@@ -51,6 +51,7 @@
 use std::path::Path;
 
 use gmx_core::{GmxError, GmxResult};
+use gmx_io::kvt::KvtValue;
 use gmx_io::tpr::modules::{SwapGroup, SwapParams};
 use gmx_io::tpr::{ExpandedVals, FepVals, InputRec, MtsLevel, NUM_FEP_COMPONENTS, SimTempVals};
 
@@ -240,6 +241,8 @@ pub struct GroupNames {
     pub freezedim: String,
     pub user1_grps: String,
     pub user2_grps: String,
+    pub energy_grps: String,
+    pub compressed_x_grps: String,
 }
 
 /// What a parameter file says.
@@ -335,6 +338,12 @@ pub fn read(
     r.free_energy();
     r.non_equilibrium_and_tempering();
     r.ir.params = read_modules(&mut r.mdp, r.w)?;
+    let list = |name| match r.ir.params.get_path(&["output-control", name]) {
+        Some(KvtValue::String(names)) => names.clone(),
+        _ => String::new(),
+    };
+    r.groups.energy_grps = list("energy-groups");
+    r.groups.compressed_x_grps = list("compressed-x-groups");
     r.swapping()?;
     r.user_defined();
     let text = r.mdp.text(r.w)? + &modules_text(&r.ir.params);
