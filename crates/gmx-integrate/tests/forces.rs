@@ -200,8 +200,7 @@ fn what_is_not_ported_is_refused() {
         let module = KvtObject { properties: vec![(module.into(), KvtValue::Object(active))] };
         ir.params.properties = vec![("applied-forces".into(), KvtValue::Object(module))];
     }
-    let changes: [fn(&mut InputRec); 18] = [
-        |ir| ir.efep = 1,
+    let changes: [fn(&mut InputRec); 17] = [
         |ir| ir.use_mts = true,
         |ir| ir.nwall = 1,
         |ir| ir.pull = true,

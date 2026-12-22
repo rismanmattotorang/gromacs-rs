@@ -126,11 +126,41 @@ fn files_are_those_of_upstream() {
     assert_eq!(files, ["md.log", "traj.trr", "traj_comp.xtc", "ener.edr"]);
 }
 
+/// `dhdl.xvg` has the header and the times of upstream; its numbers are compared in `runs.rs`.
+#[test]
+fn free_energy_goes_to_a_file() {
+    const NAME: &str = "fep-restraints";
+    let dir = Scratch::new("dhdl");
+    dir.mdrun(NAME, "").unwrap();
+    let ours = dir.log("dhdl.xvg");
+    assert!(ours.starts_with("# Created by "), "{ours}");
+    let theirs = std::fs::read_to_string(input(&format!("{NAME}.xvg"))).unwrap();
+    let ours: Vec<&str> = ours.lines().filter(|l| !l.starts_with('#')).collect();
+    let theirs: Vec<&str> = theirs.lines().collect();
+    assert_eq!(ours.len(), theirs.len());
+    for (a, b) in ours.iter().zip(&theirs) {
+        if b.starts_with('@') {
+            assert_eq!(a, b);
+        } else {
+            assert_eq!(a.split(' ').next(), b.split(' ').next());
+        }
+    }
+    let end = Checkpoint::read(&dir.path("state.cpt")).unwrap();
+    assert!(end.output_files.iter().any(|f| f.name == "dhdl.xvg"));
+    // The name can be another one, and there is no file when the energy file has the data.
+    let dir = Scratch::new("dhdl-name");
+    dir.mdrun(NAME, "-nsteps 1 -dhdl other").unwrap();
+    assert!(dir.path("other.xvg").exists() && !dir.path("dhdl.xvg").exists());
+    let dir = Scratch::new("dhdl-none");
+    dir.mdrun("fep-posres", "-nsteps 1").unwrap();
+    assert!(!dir.path("dhdl.xvg").exists());
+}
+
 /// A run that ended after a checkpoint goes on from there, and its files are those of the
 /// run without interruption, whatever had been written after the checkpoint.
 #[test]
 fn an_appended_run_gives_the_same_files() {
-    for name in ["mdrun-files", "md-nosehoover", "vv-nosehoover", "sd"] {
+    for name in ["mdrun-files", "md-nosehoover", "vv-nosehoover", "sd", "cpt-fep"] {
         let dir = Scratch::new(&format!("append-{name}"));
         dir.mdrun(name, "-deffnm run -cpt 0 -cpnum").unwrap();
         let files: Vec<String> = dir.names().into_iter().filter(|n| !n.ends_with("cpt")).collect();

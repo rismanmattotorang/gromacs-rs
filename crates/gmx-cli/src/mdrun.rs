@@ -61,8 +61,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use gmx_core::pbc::PbcType;
 use gmx_core::{GmxError, GmxResult, RVec};
 use gmx_integrate::dynamics::{
-    Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice, TrajectoryFrame,
+    Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice,
+    TrajectoryFrame, writes_dhdl_file,
 };
+use gmx_integrate::energy::dhdl::dhdl_header;
 use gmx_io::cpt::{Checkpoint, OutputFile};
 use gmx_io::edr::{self, EdrFrame};
 use gmx_io::gro::{self, GroAtom};
@@ -72,13 +74,14 @@ use gmx_io::tpr::{self, InputRec};
 use gmx_io::trr::{self, TrrFrame, TrrVecs};
 use gmx_io::xdr::XdrWriter;
 use gmx_io::xtc;
+use gmx_io::xvg::XvgFormat;
 use gmx_topology::Mtop;
 use gmx_topology::mtop::AtomGroupType;
 use gmx_topology::whole::make_molecules_whole;
 
 use crate::options::{Kind, Opt, Options, help, say};
 
-const OPTIONS: [Opt; 27] = [
+const OPTIONS: [Opt; 28] = [
     Opt { name: "s", kind: Kind::Value(Some("topol.tpr")), help: "run input" },
     Opt { name: "cpi", kind: Kind::OptionalValue("state.cpt"), help: "checkpoint to go on from" },
     Opt { name: "o", kind: Kind::Value(Some("traj.trr")), help: "trajectory" },
@@ -86,6 +89,7 @@ const OPTIONS: [Opt; 27] = [
     Opt { name: "cpo", kind: Kind::Value(Some("state.cpt")), help: "checkpoint" },
     Opt { name: "c", kind: Kind::Value(Some("confout.gro")), help: "final structure" },
     Opt { name: "e", kind: Kind::Value(Some("ener.edr")), help: "energies" },
+    Opt { name: "dhdl", kind: Kind::Value(Some("dhdl.xvg")), help: "dH/dlambda and energies" },
     Opt { name: "g", kind: Kind::Value(Some("md.log")), help: "log" },
     Opt { name: "deffnm", kind: Kind::Value(None), help: "name for all files not given" },
     Opt { name: "nsteps", kind: Kind::Value(Some("-2")), help: "steps, -1: no end, -2: input" },
@@ -142,6 +146,7 @@ struct Names {
     compressed: PathBuf,
     structure: PathBuf,
     energies: PathBuf,
+    free_energy: PathBuf,
     log: PathBuf,
 }
 
@@ -179,6 +184,7 @@ impl Names {
             compressed: name("x", "xtc")?,
             structure: name("c", "gro")?,
             energies: name("e", "edr")?,
+            free_energy: name("dhdl", "xvg")?,
             log: name("g", "log")?,
         })
     }
@@ -190,6 +196,7 @@ impl Names {
             &mut self.compressed,
             &mut self.structure,
             &mut self.energies,
+            &mut self.free_energy,
             &mut self.log,
         ] {
             let extension = path.extension().unwrap_or_default().to_owned();
@@ -380,6 +387,7 @@ struct Files<'a> {
     trajectory: Option<Output>,
     compressed: Option<Output>,
     energies: Output,
+    free_energy: Option<Output>,
     precision: f32,
     /// Atoms in the compressed trajectory, if not all.
     compressed_atoms: Option<Vec<usize>>,
@@ -391,7 +399,7 @@ impl Files<'_> {
     fn outputs(&mut self) -> impl Iterator<Item = &mut Output> {
         [Some(&mut self.log), self.trajectory.as_mut(), self.compressed.as_mut()]
             .into_iter()
-            .chain([Some(&mut self.energies)])
+            .chain([Some(&mut self.energies), self.free_energy.as_mut()])
             .flatten()
     }
 }
@@ -433,7 +441,7 @@ impl DynamicsOutput for Files<'_> {
                 // The format has 32 bits for it.
                 step: frame.step as i32,
                 time: frame.time,
-                lambda: 0.0,
+                lambda: f64::from(frame.lambda),
                 box_: Some(frame.box_.map(|v| v.map(f64::from))),
                 x: single(frame.x),
                 v: single(frame.v),
@@ -448,6 +456,10 @@ impl DynamicsOutput for Files<'_> {
         edr::write_frame(&mut w, frame, false)?;
         self.energies.write(w.as_bytes())?;
         self.energies.flush()
+    }
+
+    fn free_energy(&mut self, line: &str) -> GmxResult<()> {
+        self.free_energy.as_mut().map_or(Ok(()), |out| out.write(line.as_bytes()))
     }
 
     fn log(&mut self, text: &str) -> GmxResult<()> {
@@ -540,7 +552,8 @@ fn starting_point(options: &Options, names: &Names) -> GmxResult<Option<(Checkpo
         return Ok(Some((checkpoint, false)));
     }
     let files = &checkpoint.output_files;
-    let own = [&names.log, &names.trajectory, &names.compressed, &names.energies];
+    let own =
+        [&names.log, &names.trajectory, &names.compressed, &names.energies, &names.free_energy];
     let missing: Vec<&str> = files
         .iter()
         .map(|f| f.name.as_str())
@@ -690,7 +703,9 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         None => Dynamics::new(&ir, &mtop, &input.state, dynamics_options, &mut ())?,
     };
 
+    let with_dhdl = writes_dhdl_file(run_input);
     let (log, trajectory, compressed, energies);
+    let mut free_energy;
     if append {
         let known = start.iter().flat_map(|(c, _)| &c.output_files);
         let mut open: Vec<Output> = known.map(Output::open).collect::<GmxResult<_>>()?;
@@ -713,6 +728,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         };
         trajectory = trajectory_file(&names.trajectory, with_trajectory)?;
         compressed = trajectory_file(&names.compressed, with_compressed)?;
+        free_energy = trajectory_file(&names.free_energy, with_dhdl)?;
     } else {
         let mut create = |path: &Path| Output::create(path, messages);
         log = create(&names.log)?;
@@ -720,6 +736,11 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         trajectory = with_trajectory.then(|| create(&names.trajectory)).transpose()?;
         compressed = with_compressed.then(|| create(&names.compressed)).transpose()?;
         energies = create(&names.energies)?;
+        free_energy = with_dhdl.then(|| create(&names.free_energy)).transpose()?;
+    }
+    if let Some(out) = free_energy.as_mut().filter(|_| !append) {
+        let comment = format!("Created by {VERSION}\n");
+        out.write(dhdl_header(run_input, false, &comment, XvgFormat::Xmgrace)?.as_bytes())?;
     }
     let compressed_group = AtomGroupType::CompressedPositionOutput;
     let in_group: Vec<usize> = (0..input.state.x.as_ref().map_or(0, Vec::len))
@@ -738,6 +759,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         trajectory,
         compressed,
         energies,
+        free_energy,
         precision,
         compressed_atoms: (!all).then_some(in_group),
         limits,

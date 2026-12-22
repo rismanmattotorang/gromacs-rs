@@ -16,12 +16,15 @@ use gmx_integrate::energy::{
     EnergyOutput, EnergyOutputOptions, ExtendedOutput, KineticOutput, RestraintOutput, StepOutput,
     log_header,
 };
+use gmx_integrate::lambda::current_lambdas;
 use gmx_io::cpt::EnergyHistory;
 use gmx_io::kvt::KvtValue;
 use gmx_io::tpr::{FepVals, InputRec, SimTempVals, Tpr};
 use gmx_io::xvg::XvgFormat;
 use gmx_io::{XdrWriter, edr};
-use gmx_oracle::energy::{self as oracle, EnerdataInput, EnergySettings, EnergyStep, what};
+use gmx_oracle::energy::{
+    self as oracle, EnerdataInput, EnergySettings, EnergyStep, LambdaPath, what,
+};
 use gmx_testkit::{Gen, refdata};
 
 /// The tests share the files.
@@ -550,4 +553,36 @@ fn sums_over_energies_are_identical() {
         put("reset", &data);
         assert_same_text(&text, &oracle::enerdata_sums(&input).unwrap(), &format!("case {case}"));
     }
+}
+
+/// λ of a step, with and without states and with slow growth past both ends.
+#[test]
+fn lambdas_of_a_step_are_identical() {
+    let mut g = Gen::new(0x1a3b);
+    let mut same = 0;
+    for round in 0..20_000 {
+        let n = g.pick(&[0, 1, 2, 5, 20]);
+        let all_lambda: Vec<Vec<f64>> =
+            (0..7).map(|_| (0..n).map(|_| g.pick(&[0.0, 0.1, 0.35, 0.8, 1.0])).collect()).collect();
+        let some_state = |g: &mut Gen| if n > 0 { g.int(-1, n - 1) as i32 } else { -1 };
+        let init_fep_state = some_state(&mut g);
+        let init_lambda = if init_fep_state < 0 { g.pick(&[0.0, 0.3, 1.0]) } else { -1.0 };
+        let delta_lambda = g.pick(&[0.0, 1e-5, 0.013, -0.02]);
+        let state = some_state(&mut g);
+        let step = g.pick(&[0, 1, 7, 49, 12_345, 1 << 40]);
+        let fep = FepVals {
+            init_fep_state,
+            init_lambda_without_states: init_lambda,
+            delta_lambda,
+            n_lambda: n as i32,
+            all_lambda: all_lambda.clone().try_into().unwrap(),
+            ..FepVals::default()
+        };
+        let path = LambdaPath { delta_lambda, init_fep_state, init_lambda, all_lambda };
+        let ours = current_lambdas(step, &fep, state).unwrap();
+        let theirs = oracle::current_lambdas(step, &path, state).unwrap();
+        assert_eq!(ours.map(f32::to_bits), theirs.map(f32::to_bits), "round {round}: {path:?}");
+        same += 7;
+    }
+    println!("lambdas: {same} values identical");
 }

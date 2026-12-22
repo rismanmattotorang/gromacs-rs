@@ -260,6 +260,22 @@ impl ListedSetup<'_> {
         Ok(())
     }
 
+    /// Energy and dV/dλ of the position restraints at another λ (`posres_wrapper_lambda`).
+    ///
+    /// # Errors
+    /// As [`Self::calculate`].
+    pub fn position_restraints_at(
+        &self,
+        x: &[RVec],
+        frame: &RestraintFrame,
+        lambda: f32,
+    ) -> GmxResult<(f32, f32)> {
+        let (list, iparams) = (&self.top.il[F::PositionRestraints], &self.top.iparams_posres);
+        let mut dvdl = 0.0;
+        let energy = position_restraints(&list.iatoms, iparams, x, None, frame, lambda, &mut dvdl)?;
+        Ok((energy, dvdl))
+    }
+
     fn restraints(
         &self,
         x: &[RVec],

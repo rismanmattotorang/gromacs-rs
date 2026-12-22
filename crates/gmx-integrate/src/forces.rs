@@ -49,16 +49,18 @@
 //! of all pairs within the cut-off in every step. Positions and energies written to files keep
 //! their steps: the renewal does not move atoms into the box.
 //!
-//! Not ported, and refused by [`ForceCalculator::new`]: free-energy perturbation, multiple
-//! time steps, walls, pulling, AWH, enforced rotation, P3M, a finite permittivity at the
-//! surface (it needs whole molecules), boxes that are not periodic in all dimensions,
-//! shells, test-particle insertion, density-guided simulation, QM/MM, Colvars and neural
+//! With free-energy perturbation dV/dλ and the energies at foreign λ are computed together
+//! with the energies.
+//!
+//! Not ported, and refused by [`ForceCalculator::new`]: multiple time steps, walls,
+//! pulling, AWH, enforced rotation, P3M, a finite permittivity at the surface (it needs
+//! whole molecules), boxes that are not periodic in all dimensions, shells, test-particle insertion, density-guided simulation, QM/MM, Colvars and neural
 //! network potentials. Essential dynamics and interactive MD are options of `mdrun`.
 
 use gmx_bonded::distance_restraints::{
     DistanceHistory, DistanceRestraintSettings, DistanceRestraints,
 };
-use gmx_bonded::listed::{ListedOutput, ListedSetup, coupling};
+use gmx_bonded::listed::{ListedOutput, ListedSetup};
 use gmx_bonded::orientation_restraints::{
     OrientationHistory, OrientationRestraintSettings, OrientationRestraints,
 };
@@ -77,21 +79,32 @@ use gmx_nbnxm::constants::{
 use gmx_nbnxm::dispersion::{DispersionCorrection, DispersionCorrectionType, DispersionSettings};
 use gmx_nbnxm::kernel_ref::{KernelAtoms, KernelOutput, LjParameters, PairList, ReferenceKernel};
 use gmx_nbnxm::pairlist::{SearchAtoms, atom_pair_list};
+use gmx_nbnxm::perturbed::PerturbedList;
 use gmx_nbnxm::{EwaldTables, InteractionConstants};
 use gmx_pme::ewald::{
-    DipoleSettings, Geometry, charge_correction, dipole_correction, ewald_reciprocal,
+    DipoleSettings, Geometry, charge_correction_perturbed, dipole_correction,
+    dipole_correction_perturbed, ewald_reciprocal, ewald_reciprocal_perturbed,
 };
 use gmx_pme::pme::{Pme, lj_coefficients};
+use gmx_pme::solve::MeshOutput;
 use gmx_topology::mtop::AtomGroupType;
 use gmx_topology::whole::MoleculeGraph;
 use gmx_topology::{
     FfParams, IParams, InteractionFunction as F, LocalTopology, Mtop, ParticleType,
 };
 
-use crate::energy::data::{EnergyData, PairEnergy};
+use crate::energy::data::{EnergyData, LambdaComponent, PairEnergy};
 use crate::energy::integrator;
+use crate::lambda::{Lambdas, initial_lambdas};
 use crate::leapfrog::bad;
 use crate::virial::calc_vir;
+
+mod free_energy;
+use free_energy::Perturbation;
+
+const COULOMB: usize = LambdaComponent::Coulomb as usize;
+const VDW: usize = LambdaComponent::VanDerWaals as usize;
+const RESTRAINT: usize = LambdaComponent::Restraint as usize;
 
 /// What a step needs besides the forces (`StepWorkload`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -100,7 +113,7 @@ pub struct ForceStep {
     pub search: bool,
     /// Compute the virial.
     pub virial: bool,
-    /// Compute the energies.
+    /// Compute the energies, and with free-energy perturbation what depends on λ.
     pub energy: bool,
 }
 
@@ -148,6 +161,8 @@ enum LongRange {
 #[derive(Debug, Clone)]
 struct SearchedPairs {
     list: PairList,
+    /// The pairs with a perturbed atom, which are not in `list`.
+    perturbed: PerturbedList,
     /// The positions and the box of the search.
     x: Vec<RVec>,
     b: Matrix3,
@@ -232,6 +247,9 @@ pub struct ForceCalculator {
     /// shifts that do so, which stay the same from one pair search to the next.
     graph: Option<MoleculeGraph>,
     whole_shifts: Vec<IVec>,
+    perturbation: Option<Perturbation>,
+    /// Zeros without a perturbation.
+    lambda: Lambdas,
 }
 
 pub(crate) fn unsupported(what: &str) -> GmxError {
@@ -253,7 +271,6 @@ fn check_list_radius(rlist: f32, constants: &InteractionConstants) -> GmxResult<
 fn check_supported(ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
     let params = &ir.params;
     for (used, what) in [
-        (ir.efep != 0, "free-energy perturbation of the forces"),
         (ir.use_mts, "a multiple time step"),
         (ir.nwall != 0, "an interaction with walls"),
         (ir.pull, "pulling"),
@@ -300,6 +317,22 @@ fn electric_field(params: &KvtObject) -> Option<[FieldComponent; 3]> {
     field.iter().any(|c| c.amplitude != 0.0).then_some(field)
 }
 
+/// Root of C6, and sigma of each atom, for Lennard-Jones PME.
+fn lj_grid(atom_type: &[u32], mtop: &Mtop) -> GmxResult<(Vec<f32>, Vec<f32>)> {
+    let num_types = usize::try_from(mtop.ffparams.atnr).unwrap_or(0);
+    let mut out = (Vec::new(), Vec::new());
+    for &t in atom_type {
+        let own = mtop.ffparams.iparams.get(t as usize * (num_types + 1));
+        let Some(IParams::Lj { c6, c12 }) = own else {
+            return Err(bad("an atom type without Lennard-Jones parameters"));
+        };
+        let (c6, sigma) = lj_coefficients(*c6, *c12);
+        out.0.push(c6);
+        out.1.push(sigma);
+    }
+    Ok(out)
+}
+
 fn add(to: &mut [RVec], from: &[RVec]) {
     for (to, from) in to.iter_mut().zip(from) {
         for d in 0..3 {
@@ -340,7 +373,8 @@ impl ForceCalculator {
                 return Err(unsupported(what));
             }
         }
-        let top = LocalTopology::generate(mtop, false)?;
+        let has_perturbation = ir.efep != 0;
+        let top = LocalTopology::generate(mtop, has_perturbation)?;
         let orientation_restraints = OrientationRestraints::new(
             mtop,
             OrientationRestraintSettings {
@@ -398,18 +432,8 @@ impl ForceCalculator {
         } else {
             LjPmeCombination::Geometric
         };
-        let mut lj_grid = (Vec::new(), Vec::new());
-        if lj_pme {
-            for &t in &atom_type {
-                let own = mtop.ffparams.iparams.get(t as usize * (num_types + 1));
-                let Some(IParams::Lj { c6, c12 }) = own else {
-                    return Err(bad("an atom type without Lennard-Jones parameters"));
-                };
-                let (c6, sigma) = lj_coefficients(*c6, *c12);
-                lj_grid.0.push(c6);
-                lj_grid.1.push(sigma);
-            }
-        }
+        let lj_grid = if lj_pme { lj_grid(&atom_type, mtop)? } else { Default::default() };
+        let perturbation = Perturbation::new(ir, mtop, &top, &constants, lj_rule, ewald || lj_pme)?;
         let grid = [ir.nkx, ir.nky, ir.nkz].map(|n| usize::try_from(n).unwrap_or(0));
         let long_range = if ir.coulombtype == 4 {
             if lj_pme {
@@ -442,7 +466,7 @@ impl ForceCalculator {
             let settings = DispersionSettings {
                 kind,
                 pme_rule: lj_rule,
-                perturbed: false,
+                perturbed: has_perturbation,
                 test_particle: false,
             };
             Some(DispersionCorrection::new(mtop, &settings, &constants.vdw)?)
@@ -456,7 +480,7 @@ impl ForceCalculator {
             num_energy_groups,
             has_lj,
             has_charge: charge.iter().map(|&q| q != 0.0).collect(),
-            tables: EwaldTables::new(&constants, ir.rlist, ir.tabext, false)?,
+            tables: EwaldTables::new(&constants, ir.rlist, ir.tabext, has_perturbation)?,
             lj: LjParameters::new(nbfp, lj_pme.then_some(lj_rule))?,
             constants,
             rlist: ir.rlist,
@@ -481,6 +505,12 @@ impl ForceCalculator {
             orientation_restraints,
             graph,
             whole_shifts: Vec::new(),
+            perturbation,
+            lambda: if has_perturbation {
+                initial_lambdas(&ir.fepvals)?
+            } else {
+                Lambdas::default()
+            },
             top,
             ffparams: mtop.ffparams.clone(),
             charge,
@@ -544,6 +574,20 @@ impl ForceCalculator {
             }
         }
         Ok(())
+    }
+
+    /// Number of foreign λ, for [`EnergyData::new`].
+    #[must_use]
+    pub fn num_foreign_lambda(&self) -> usize {
+        self.perturbation.as_ref().map_or(0, Perturbation::num_foreign)
+    }
+
+    /// Sets λ for the next steps; at the start they are those of the run input. Without
+    /// free-energy perturbation they have no effect.
+    pub fn set_lambda(&mut self, lambda: &Lambdas) {
+        if self.perturbation.is_some() {
+            self.lambda = *lambda;
+        }
     }
 
     /// Number of energy groups.
@@ -633,6 +677,9 @@ impl ForceCalculator {
         if x.len() != n || energies.num_groups != self.num_energy_groups {
             return Err(bad("forces: another number of atoms or energy groups"));
         }
+        if energies.foreign.num_lambda() != self.num_foreign_lambda() {
+            return Err(bad("forces: another number of foreign lambda"));
+        }
         energies.reset();
         if step.search {
             self.search(b, x, v)?;
@@ -643,9 +690,10 @@ impl ForceCalculator {
         out.virial = [[0.0; 3]; 3];
         let whole = self.graph.as_ref().map(|g| g.shifted(&self.whole_shifts, b, x));
         let whole = whole.as_deref().unwrap_or(x);
-        out.dipole = self.dipole(whole);
+        let dipoles = self.dipoles(whole);
+        out.dipole = self.mixed_dipole(&dipoles);
         // The forces whose virial comes from the shift forces, and the others.
-        let mut nonbonded = self.short_range(step, b, x)?;
+        let mut nonbonded = self.short_range(step, b, x, energies)?;
         let mut fshift = nonbonded.fshift;
         out.f = std::mem::take(&mut nonbonded.f);
         add_group_energies(energies, PairEnergy::CoulombShortRange, &nonbonded.coulomb);
@@ -660,19 +708,19 @@ impl ForceCalculator {
         if let Some(restraints) = &mut self.distance_restraints {
             restraints.prepare(&self.top, x, Some(&pbc))?;
         }
-        self.listed_forces(step, b, x, &pbc)?;
+        self.listed_forces(step, b, x, &pbc, energies)?;
         add(&mut out.f, &self.listed.f);
         add(&mut fshift, &self.listed.fshift);
-        for (term, e) in energies.term.iter_mut().zip(&self.listed.term) {
-            *term += e;
-        }
-        for (pair, e) in [
-            (PairEnergy::Coulomb14, &self.listed.coulomb_14),
-            (PairEnergy::LennardJones14, &self.listed.vdw_14),
-            (PairEnergy::CoulombShortRange, &self.listed.coulomb_nb),
-            (PairEnergy::LennardJonesShortRange, &self.listed.vdw_nb),
-        ] {
-            add_group_energies(energies, pair, e);
+        add_listed_energies(energies, &self.listed);
+        if step.energy {
+            for (sum, dvdl) in energies.dvdl_nonlinear.iter_mut().zip(&self.listed.dvdl) {
+                *sum += f64::from(*dvdl);
+            }
+            if step.virial {
+                // Upstream loses it in steps without a virial (F-36).
+                energies.dvdl_nonlinear[RESTRAINT] +=
+                    f64::from(self.listed.dvdl_position_restraints);
+            }
         }
 
         let apart = step.virial && self.separate_virial;
@@ -685,13 +733,15 @@ impl ForceCalculator {
         }
         {
             let f = if apart { &mut direct } else { &mut out.f };
-            self.long_range_forces(step, b, x, out.dipole, f, &mut direct_virial, energies)?;
+            self.long_range_forces(step, b, x, &dipoles, f, &mut direct_virial, energies)?;
             self.apply_field(t, f);
         }
         if let Some(dispersion) = self.dispersion.as_ref().filter(|_| step.energy || step.virial) {
-            let correction = dispersion.calculate(b, 0.0)?;
+            let correction = dispersion.calculate(b, self.lambda[VDW])?;
             if step.energy {
                 energies.term[F::DispersionCorrection.index()] = correction.energy;
+                energies.term[F::DVvanderWaalsdLambda.index()] += correction.dvdl;
+                energies.dvdl_linear[VDW] += f64::from(correction.dvdl);
             }
             if step.virial {
                 for d in 0..3 {
@@ -718,7 +768,7 @@ impl ForceCalculator {
             add(&mut out.f, &direct);
         }
         if step.energy {
-            energies.sum_potential(&[0.0; coupling::COUNT], None)?;
+            energies.sum_potential(&self.lambda, self.perturbation.as_ref().map(|p| &p.fep))?;
         }
         Ok(())
     }
@@ -740,23 +790,47 @@ impl ForceCalculator {
             has_charge: &self.has_charge,
             exclusions: &self.top.excls,
         };
-        let list = atom_pair_list(&x, PbcType::Xyz, b, self.rlist, &atoms)?;
-        self.pairs = Some(SearchedPairs { list, x, b: *b, shifts });
+        let mut list = atom_pair_list(&x, PbcType::Xyz, b, self.rlist, &atoms)?;
+        let perturbed = match &self.perturbation {
+            Some(p) => p.take_pairs(&mut list, &self.energy_group, self.num_energy_groups)?,
+            None => PerturbedList::default(),
+        };
+        self.pairs = Some(SearchedPairs { list, perturbed, x, b: *b, shifts });
         Ok(())
     }
 
-    /// `calc_mu`.
-    fn dipole(&self, x: &[RVec]) -> RVec {
-        let mut mu = [0.0_f64; 3];
-        for (x, q) in x.iter().zip(&self.charge) {
-            for d in 0..3 {
-                mu[d] += f64::from(q * x[d]);
+    /// The dipoles of both states (`calc_mu`).
+    fn dipoles(&self, x: &[RVec]) -> [RVec; 2] {
+        let of = |charge: &[f32]| {
+            let mut mu = [0.0_f64; 3];
+            for (x, q) in x.iter().zip(charge) {
+                for d in 0..3 {
+                    mu[d] += f64::from(q * x[d]);
+                }
             }
-        }
-        mu.map(|m| (m * ENM2DEBYE) as f32)
+            mu.map(|m| (m * ENM2DEBYE) as f32)
+        };
+        let a = of(&self.charge);
+        [a, self.perturbation.as_ref().filter(|p| p.charges).map_or(a, |p| of(&p.charge))]
     }
 
-    fn short_range(&self, step: ForceStep, b: &Matrix3, x: &[RVec]) -> GmxResult<KernelOutput> {
+    /// The dipole at the current λ (`reduceAndUpdateMuTot`).
+    fn mixed_dipole(&self, [a, b]: &[RVec; 2]) -> RVec {
+        if self.perturbation.is_none() {
+            return *a;
+        }
+        let lambda = f64::from(self.lambda[COULOMB]);
+        let b_part = |d: usize| f64::from(self.lambda[COULOMB] * b[d]);
+        std::array::from_fn(|d| ((1.0 - lambda) * f64::from(a[d]) + b_part(d)) as f32)
+    }
+
+    fn short_range(
+        &self,
+        step: ForceStep,
+        b: &Matrix3,
+        x: &[RVec],
+        energies: &mut EnergyData,
+    ) -> GmxResult<KernelOutput> {
         let pairs = self.pairs.as_ref().ok_or_else(|| {
             GmxError::InconsistentInput("the first step needs a pair search".to_owned())
         })?;
@@ -775,6 +849,21 @@ impl ForceCalculator {
             step.energy || step.virial,
             &mut out,
         )?;
+        if let Some(p) = &self.perturbation {
+            p.short_range(
+                &pairs.perturbed,
+                &self.constants,
+                &self.lj,
+                atoms.x,
+                &self.charge,
+                &self.atom_type,
+                &calc_shifts(b),
+                &self.lambda,
+                step,
+                &mut out,
+                energies,
+            )?;
+        }
         // The virial of the forces is taken at the positions without shifts.
         for (f, s) in out.f.iter().zip(&pairs.shifts) {
             let to = &mut out.fshift[ivec_to_shift_index(*s) as usize];
@@ -789,6 +878,7 @@ impl ForceCalculator {
         b: &Matrix3,
         x: &[RVec],
         pbc: &Pbc,
+        energies: &mut EnergyData,
     ) -> GmxResult<()> {
         let flavor = match step {
             ForceStep { virial: true, .. } => Flavor::ForcesAndVirialAndEnergy,
@@ -804,7 +894,7 @@ impl ForceCalculator {
             com_b: &self.restraint_com[1],
             com_group: &[],
         };
-        ListedSetup {
+        let setup = ListedSetup {
             ffparams: &self.ffparams,
             top: &self.top,
             charge: &self.charge,
@@ -813,18 +903,16 @@ impl ForceCalculator {
             pair_table: Some(&self.pair_table),
             tables: &self.bonded_tables,
             epsfac: self.constants.coulomb.epsfac,
-            perturbation: None,
+            perturbation: self.perturbation.as_ref().map(Perturbation::listed),
             distance_restraints: self.distance_restraints.as_ref(),
             orientation_restraints: self.orientation_restraints.as_ref(),
+        };
+        let lambda = &self.lambda;
+        setup.calculate(x, Some(pbc), Some(&frame), lambda, flavor, &mut self.listed)?;
+        if let Some(p) = self.perturbation.as_ref().filter(|_| step.energy) {
+            p.listed_at_points(&setup, x, pbc, &frame, lambda, energies)?;
         }
-        .calculate(
-            x,
-            Some(pbc),
-            Some(&frame),
-            &[0.0; coupling::COUNT],
-            flavor,
-            &mut self.listed,
-        )
+        Ok(())
     }
 
     /// `CpuPpLongRangeNonbondeds::calculate`.
@@ -834,7 +922,7 @@ impl ForceCalculator {
         step: ForceStep,
         b: &Matrix3,
         x: &[RVec],
-        dipole: RVec,
+        dipoles: &[RVec; 2],
         f: &mut [RVec],
         virial: &mut Matrix3,
         energies: &mut EnergyData,
@@ -853,61 +941,98 @@ impl ForceCalculator {
             m
         };
         let (mut correction, mut mesh, mut mesh_lj) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let mut dvdl = [0.0_f32; 2];
+        let state_b = self.perturbation.as_ref();
+        let charge_b = state_b.map_or(&self.charge[..], |p| &p.charge);
+        let charge_sums = [self.charge_sum, state_b.map_or(self.charge_sum, |p| p.charge_sum)];
+        let (lambda_q, lambda_lj) = (self.lambda[COULOMB], self.lambda[VDW]);
+        // Without perturbed charges there is one state for them, and the same for the types.
+        let charges: &[&[f32]] = &[&self.charge, charge_b];
+        let charges = &charges[..if state_b.is_some_and(|p| p.charges) { 2 } else { 1 }];
         if coulomb.type_ == CoulombType::Ewald {
             if let Some(settings) = &self.surface {
-                let (energy, v) = dipole_correction(
-                    x,
-                    &self.charge,
-                    self.charge_sum,
-                    dipole,
-                    b,
-                    settings,
-                    1.0,
-                    f,
-                )?;
+                let (energy, slope, v) = if let [a, state_b] = charges {
+                    let charge = [*a, *state_b];
+                    dipole_correction_perturbed(
+                        x,
+                        charge,
+                        charge_sums,
+                        *dipoles,
+                        lambda_q,
+                        b,
+                        settings,
+                        f,
+                    )?
+                } else {
+                    let sum = self.charge_sum;
+                    let (energy, v) =
+                        dipole_correction(x, &self.charge, sum, dipoles[0], b, settings, f)?;
+                    (energy, 0.0, v)
+                };
                 correction += energy;
+                dvdl[0] += slope;
                 add_virial(diagonal(v));
             }
-            let (energy, v) =
-                charge_correction(self.charge_sum, b, coulomb.ewald_coeff, self.epsilon_r)?;
+            let beta = coulomb.ewald_coeff;
+            let (energy, slope, v) =
+                charge_correction_perturbed(charge_sums, lambda_q, b, beta, self.epsilon_r)?;
             correction += energy;
+            dvdl[0] += slope;
             add_virial(diagonal([v; 3]));
         }
         match long_range {
             LongRange::Ewald(kmax) => {
-                let beta = coulomb.ewald_coeff;
-                let (energy, v) =
-                    ewald_reciprocal(x, &self.charge, b, *kmax, beta, self.epsilon_r, f)?;
+                let (beta, eps) = (coulomb.ewald_coeff, self.epsilon_r);
+                let (energy, slope, v) = if state_b.is_some() {
+                    let charge = [&self.charge[..], charge_b];
+                    ewald_reciprocal_perturbed(x, charge, lambda_q, b, *kmax, beta, eps, f)?
+                } else {
+                    let (energy, v) = ewald_reciprocal(x, &self.charge, b, *kmax, beta, eps, f)?;
+                    (energy, 0.0, v)
+                };
                 mesh = energy;
+                dvdl[0] += slope;
                 add_virial(v.map(|row| row.map(f64::from)));
             }
             LongRange::Pme(pme) => {
                 let atoms = pme.place(x, b)?;
                 if coulomb.type_ == CoulombType::Ewald {
                     let (beta, eps) = (coulomb.ewald_coeff, self.epsilon_r);
-                    let out = pme.coulomb(&atoms, &self.charge, beta, eps, wanted, 1.0, f)?;
-                    if let Some(out) = out {
-                        mesh = out.energy as f32;
-                        add_virial(out.virial);
+                    let mut states = MeshStates::new(charges.len(), lambda_q, wanted);
+                    while let Some((state, scale)) = states.next_state() {
+                        let q = charges[state];
+                        states.add(pme.coulomb(&atoms, q, beta, eps, wanted, scale, f)?);
                     }
+                    mesh = states.energy();
+                    dvdl[0] += states.dvdl();
+                    add_virial(states.virial);
                 }
                 if vdw.type_ == VdwType::Pme {
-                    let ((c6, sigma), beta) = (&self.lj_grid, vdw.ewald_coeff);
-                    let out = match self.lj_rule {
-                        LjPmeCombination::Geometric => {
-                            pme.lennard_jones_geometric(&atoms, c6, beta, wanted, 1.0, f)?
-                        }
-                        LjPmeCombination::LorentzBerthelot => pme.lennard_jones_lorentz_berthelot(
-                            &atoms, c6, sigma, beta, wanted, 1.0, f,
-                        )?,
-                    };
-                    if let Some(out) = out {
-                        mesh_lj = out.energy as f32;
-                        add_virial(out.virial);
+                    let beta = vdw.ewald_coeff;
+                    let of_b = state_b.filter(|p| p.types).map(|p| &p.lj_grid);
+                    let parameters = [Some(&self.lj_grid), of_b];
+                    let num_states = parameters.iter().flatten().count();
+                    let mut states = MeshStates::new(num_states, lambda_lj, wanted);
+                    while let Some((state, scale)) = states.next_state() {
+                        let Some((c6, sigma)) = parameters[state] else { break };
+                        states.add(match self.lj_rule {
+                            LjPmeCombination::Geometric => {
+                                pme.lennard_jones_geometric(&atoms, c6, beta, wanted, scale, f)?
+                            }
+                            LjPmeCombination::LorentzBerthelot => pme
+                                .lennard_jones_lorentz_berthelot(
+                                    &atoms, c6, sigma, beta, wanted, scale, f,
+                                )?,
+                        });
                     }
+                    mesh_lj = states.energy();
+                    dvdl[1] += states.dvdl();
+                    add_virial(states.virial);
                 }
             }
         }
+        energies.dvdl_linear[COULOMB] += f64::from(dvdl[0]);
+        energies.dvdl_linear[VDW] += f64::from(dvdl[1]);
         energies.term[F::CoulombReciprocalSpace.index()] = mesh + correction;
         energies.term[F::LennardJonesReciprocalSpace.index()] = mesh_lj;
         Ok(())
@@ -924,6 +1049,75 @@ impl ForceCalculator {
                 }
             }
         }
+    }
+}
+
+/// The results of the grid for one or both states (`gmx_pme_do`).
+struct MeshStates {
+    scales: Vec<f32>,
+    lambda: f32,
+    wanted: bool,
+    next: usize,
+    energies: [f32; 2],
+    /// At the current λ.
+    virial: [[f64; 3]; 3],
+}
+
+impl MeshStates {
+    fn new(num_states: usize, lambda: f32, wanted: bool) -> Self {
+        let scales = if num_states > 1 { vec![1.0 - lambda, lambda] } else { vec![1.0] };
+        Self { scales, lambda, wanted, next: 0, energies: [0.0; 2], virial: [[0.0; 3]; 3] }
+    }
+
+    /// The next state to compute, and the weight of its forces. One without weight is needed
+    /// for dV/dλ only.
+    fn next_state(&mut self) -> Option<(usize, f32)> {
+        while let Some(&scale) = self.scales.get(self.next) {
+            self.next += 1;
+            if scale != 0.0 || self.wanted {
+                return Some((self.next - 1, scale));
+            }
+        }
+        None
+    }
+
+    /// Takes the results of the state that was returned last.
+    fn add(&mut self, out: Option<MeshOutput>) {
+        let Some(out) = out else { return };
+        let state = self.next - 1;
+        self.energies[state] = out.energy as f32;
+        let scale = f64::from(self.scales[state]);
+        for (sum, v) in self.virial.iter_mut().flatten().zip(out.virial.iter().flatten()) {
+            *sum += scale * v;
+        }
+    }
+
+    fn energy(&self) -> f32 {
+        let [a, b] = self.energies;
+        if self.scales.len() == 1 {
+            return a;
+        }
+        let weight = 1.0 - f64::from(self.lambda);
+        (weight * f64::from(a) + f64::from(self.lambda * b)) as f32
+    }
+
+    fn dvdl(&self) -> f32 {
+        if self.scales.len() == 1 { 0.0 } else { self.energies[1] - self.energies[0] }
+    }
+}
+
+/// Adds the energies of the listed interactions.
+fn add_listed_energies(energies: &mut EnergyData, listed: &ListedOutput) {
+    for (term, e) in energies.term.iter_mut().zip(&listed.term) {
+        *term += e;
+    }
+    for (pair, e) in [
+        (PairEnergy::Coulomb14, &listed.coulomb_14),
+        (PairEnergy::LennardJones14, &listed.vdw_14),
+        (PairEnergy::CoulombShortRange, &listed.coulomb_nb),
+        (PairEnergy::LennardJonesShortRange, &listed.vdw_nb),
+    ] {
+        add_group_energies(energies, pair, e);
     }
 }
 

@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include <algorithm>
+#include <exception>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,6 +24,7 @@
 #include "gromacs/mdlib/constr.h"
 #include "gromacs/mdlib/enerdata_utils.h"
 #include "gromacs/mdlib/energyoutput.h"
+#include "gromacs/mdlib/freeenergyparameters.h"
 #include "gromacs/mdlib/makeconstraints.h"
 #include "gromacs/mdrunutility/handlerestart.h"
 #include "gromacs/mdrunutility/mdmodulesnotifiers.h"
@@ -426,6 +429,37 @@ int gmxo_enerdata_sums(int           numGroups,
             text << e;
         }
         return give(text.s, out, cap);
+    }
+    catch (const std::exception&)
+    {
+        return -1;
+    }
+}
+
+// The lambdas of a step. `all_lambda` has the numLambda values of each of the 7 components.
+int gmxo_current_lambdas(int64_t       step,
+                         double        delta_lambda,
+                         int           init_fep_state,
+                         double        init_lambda,
+                         int           state,
+                         int           numLambda,
+                         const double* all_lambda,
+                         float*        out)
+{
+    try
+    {
+        t_lambda fep;
+        fep.delta_lambda               = delta_lambda;
+        fep.init_fep_state             = init_fep_state;
+        fep.init_lambda_without_states = init_lambda;
+        fep.n_lambda                   = numLambda;
+        for (int i = 0; i < 7; i++)
+        {
+            fep.all_lambda[i].assign(all_lambda + i * numLambda, all_lambda + (i + 1) * numLambda);
+        }
+        const auto lambdas = gmx::currentLambdas(step, fep, state);
+        std::copy(lambdas.begin(), lambdas.end(), out);
+        return 0;
     }
     catch (const std::exception&)
     {

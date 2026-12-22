@@ -8,7 +8,7 @@
 
 use gmx_core::units::ENM2DEBYE;
 use gmx_core::{Matrix3, RVec};
-use gmx_oracle::pme::{self as oracle, MeshKind, PmeInput};
+use gmx_oracle::pme::{self as oracle, EwaldPerturbation, MeshKind, PmeInput};
 use gmx_pme::ewald::{self, DipoleSettings, Geometry};
 use gmx_pme::fft::{Complex, Fft3d};
 use gmx_pme::grid::{self, Splines, UnitCell};
@@ -307,7 +307,7 @@ fn plain_ewald_and_corrections_are_identical() {
         let qsum = g.pick(&[qsum, 0.0, 9e-5, 2e-4, -5e-3]);
         let mut f = vec![[0.0; 3]; s.x.len()];
         let (e, v) =
-            ewald::dipole_correction(&s.x, &s.q, qsum, mu, &s.b, &settings, 1.0, &mut f).unwrap();
+            ewald::dipole_correction(&s.x, &s.q, qsum, mu, &s.b, &settings, &mut f).unwrap();
         let (e2, v2, f2) =
             oracle::ewald_dipole(&input, slab, settings.epsilon_surface, qsum, mu).unwrap();
         assert_eq!(e.to_bits(), e2.to_bits(), "round {round} {settings:?}");
@@ -316,6 +316,63 @@ fn plain_ewald_and_corrections_are_identical() {
         values += 16 + 6 * f.len();
     }
     println!("plain Ewald and corrections: {values} values identical");
+}
+
+/// The same with two states, bit for bit.
+#[test]
+fn perturbed_ewald_is_identical() {
+    let mut g = Gen::new(0x3904);
+    let mut values = 0;
+    for round in 0..300 {
+        let mut s = System::random(&mut g, &[4]);
+        s.b = boxes::rectangular(g.f32(1.0, 5.0), g.f32(1.0, 5.0), g.f32(1.0, 5.0));
+        s.grid = std::array::from_fn(|_| g.int(1, 7) as usize);
+        let epsilon_r = g.pick(&[1.0_f32, 2.5]);
+        let charge_b: Vec<f32> =
+            s.q.iter().map(|&q| if g.chance(0.5) { q } else { g.f32(-1.0, 1.0) }).collect();
+        let lambda = g.pick(&[0.0, 0.25, 0.7, 1.0]);
+        let charge = [&s.q[..], &charge_b];
+        let slab = g.chance(0.7);
+        let dipole = charge.map(|q| {
+            std::array::from_fn(|d| {
+                let m: f64 = s.x.iter().zip(q).map(|(x, q)| f64::from(x[d] * q)).sum();
+                (m * ENM2DEBYE) as f32
+            })
+        });
+        let sum = |q: &[f32]| q.iter().map(|&q| f64::from(q)).sum::<f64>();
+        let qsum = charge.map(|q| g.pick(&[sum(q), 0.0, 9e-5, 2e-4]));
+        let epsilon_surface = g.pick(&[0.0, 1.0, 78.0]);
+        let perturbation =
+            EwaldPerturbation { charge_b: &charge_b, lambda, qsum, dipole, slab, epsilon_surface };
+        let input = PmeInput { epsilon_r, ..s.input() };
+        let ([sum, net, surface], [f, f_surface]) =
+            oracle::ewald_perturbed(&input, &perturbation).unwrap();
+        let n = s.x.len();
+        let mut ours = vec![[0.0; 3]; n];
+        let (e, dvdl, v) = ewald::ewald_reciprocal_perturbed(
+            &s.x, charge, lambda, &s.b, s.grid, s.beta, epsilon_r, &mut ours,
+        )
+        .unwrap();
+        assert_eq!(bits(&[e, 0.0 + dvdl]), bits(&[sum.0, sum.1]), "round {round}");
+        assert_eq!(bits(&v.concat()), bits(&sum.2.concat()), "round {round}");
+        assert_eq!(bits(&ours.concat()), bits(&f.concat()), "round {round}");
+        let (e, dvdl, v) =
+            ewald::charge_correction_perturbed(qsum, lambda, &s.b, s.beta, epsilon_r).unwrap();
+        // Upstream adds dV/dλ to zero, which has no sign then.
+        assert_eq!(bits(&[e, 0.0 + dvdl, v]), bits(&[net.0, net.1, net.2[0][0]]), "round {round}");
+        let geometry = if slab { Geometry::ThreeDC } else { Geometry::ThreeD };
+        let settings = DipoleSettings { geometry, epsilon_r, epsilon_surface };
+        let mut ours = vec![[0.0; 3]; n];
+        let (e, dvdl, v) = ewald::dipole_correction_perturbed(
+            &s.x, charge, qsum, dipole, lambda, &s.b, &settings, &mut ours,
+        )
+        .unwrap();
+        assert_eq!((e, dvdl), (surface.0, surface.1), "round {round} {settings:?}");
+        assert_eq!(v, std::array::from_fn(|d| surface.2[d][d]), "round {round} {settings:?}");
+        assert_eq!(ours, f_surface, "round {round} {settings:?}");
+        values += 19 + 6 * n;
+    }
+    println!("perturbed Ewald and corrections: {values} values identical");
 }
 
 /// GROMACS adds the energy of the whole grid in single precision. On the 104³ points of

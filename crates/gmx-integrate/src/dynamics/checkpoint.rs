@@ -98,6 +98,10 @@ impl<'a> Continuation<'a> {
             ir.nsteps = left;
         }
         ir.init_step = header.step;
+        if ir.efep != 0 {
+            ir.fepvals.init_fep_state =
+                checkpoint.state.fep_state.unwrap_or(ir.fepvals.init_fep_state);
+        }
         ir.simulation_part = header.simulation_part.saturating_add(1);
         Ok(Self { ir, checkpoint, append })
     }
@@ -274,6 +278,7 @@ impl<'a> Dynamics<'a> {
         let distances = self.forces.distance_restraints().and_then(DistanceRestraints::history);
         let orientations =
             self.forces.orientation_restraints().and_then(OrientationRestraints::history);
+        let perturbed = self.ir.efep != 0;
         State {
             box_: Some(*box_),
             box_rel: matrix(options.preserves_shape(), box_rel),
@@ -295,6 +300,8 @@ impl<'a> Dynamics<'a> {
             disre_rm3tav: distances.map(|h| h.rm3tav.clone()),
             orire_init: orientations.map(|h| h.init_factor),
             orire_dtav: orientations.map(|h| h.tensors.clone()),
+            lambda: perturbed.then_some(s.lambda),
+            fep_state: perturbed.then_some(s.fep_state),
             ..State::default()
         }
     }

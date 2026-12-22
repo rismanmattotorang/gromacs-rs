@@ -1,0 +1,21 @@
+@    title "dH/d\xl\f{} and \xD\f{}H"
+@    xaxis  label "Time (ps)"
+@    yaxis  label "dH/d\xl\f{} and \xD\f{}H (kJ/mol [\xl\f{}]\S-1\N)"
+@TYPE xy
+@ subtitle "T = 298 (K) \xl\f{} state 7: (coul-lambda, vdw-lambda) = (0.8000, 1.0000)"
+@ view 0.15, 0.15, 0.75, 0.85
+@ legend on
+@ legend box on
+@ legend loctype view
+@ legend 0.78, 0.8
+@ legend length 2
+@ s0 legend "dH/d\xl\f{} coul-lambda = 0.8000"
+@ s1 legend "dH/d\xl\f{} vdw-lambda = 1.0000"
+@ s2 legend "\xD\f{}H \xl\f{} to (0.4000, 1.0000)"
+@ s3 legend "\xD\f{}H \xl\f{} to (0.8000, 1.0000)"
+@ s4 legend "\xD\f{}H \xl\f{} to (1.0000, 1.0000)"
+0.0000 -77.842438 29.703882 31.136938 0.0000000 -15.568391
+0.0050 -79.707413 34.501923 31.882989 0.0000000 -15.941405
+0.0100 -85.398727 36.613144 34.159463 0.0000000 -17.079855
+0.0150 -91.071838 34.180195 36.428790 0.0000000 -18.214305
+0.0200 -94.104752 30.360334 37.641872 0.0000000 -18.820970

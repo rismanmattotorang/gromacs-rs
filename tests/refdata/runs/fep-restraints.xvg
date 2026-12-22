@@ -1,0 +1,25 @@
+@    title "dH/d\xl\f{} and \xD\f{}H"
+@    xaxis  label "Time (ps)"
+@    yaxis  label "dH/d\xl\f{} and \xD\f{}H (kJ/mol [\xl\f{}]\S-1\N)"
+@TYPE xy
+@ subtitle "T = 298 (K) \xl\f{} state 5: restraint-lambda = 0.6000"
+@ view 0.15, 0.15, 0.75, 0.85
+@ legend on
+@ legend box on
+@ legend loctype view
+@ legend 0.78, 0.8
+@ legend length 2
+@ s0 legend "Total Energy (kJ/mol)"
+@ s1 legend "dH/d\xl\f{} restraint-lambda = 0.6000"
+@ s2 legend "\xD\f{}H \xl\f{} to 0.0000"
+@ s3 legend "\xD\f{}H \xl\f{} to 0.0500"
+@ s4 legend "\xD\f{}H \xl\f{} to 0.1000"
+@ s5 legend "\xD\f{}H \xl\f{} to 0.2000"
+@ s6 legend "\xD\f{}H \xl\f{} to 0.4000"
+@ s7 legend "\xD\f{}H \xl\f{} to 0.6000"
+@ s8 legend "\xD\f{}H \xl\f{} to 1.0000"
+0.0000 -977.13458 206.51497 -123.90898 -113.58323 -103.25748 -82.605988 -41.302994 0.0000000 82.605988
+0.0050 -977.20325 189.68987 -113.81393 -104.32943 -94.844940 -75.875954 -37.937981 0.0000000 75.875923
+0.0100 -977.10535 147.50281 -88.501701 -81.126560 -73.751419 -59.001137 -29.500576 0.0000000 59.001106
+0.0150 -976.93427 116.39284 -69.835709 -64.016067 -58.196424 -46.557142 -23.278572 0.0000000 46.557129
+0.0200 -976.72443 113.29313 -67.975883 -62.311227 -56.646570 -45.317257 -22.658630 0.0000000 45.317245

@@ -295,4 +295,84 @@ int gmxo_ewald_dipole(int          slab,
     });
 }
 
+/*! do_ewald, ewald_charge_correction and ewald_LRcorrection of two states at lambda. qsum2:
+     *  net charges for the corrections. mu6: dipoles. results: energy, dV/dlambda and nine
+     *  elements of the virial of each, in this order. f3: forces of the sum, dipole_f3: those
+     *  of ewald_LRcorrection. */
+    int gmxo_ewald_perturbed(const int*    k3,
+                             int           slab,
+                             int           n,
+                             const float*  box9,
+                             float         beta,
+                             float         epsilon_r,
+                             float         epsilon_surface,
+                             float         lambda,
+                             const double* qsum2,
+                             const float*  mu6,
+                             const float*  x3,
+                             const float*  q_a,
+                             const float*  q_b,
+                             float*        results,
+                             float*        f3,
+                             float*        dipole_f3)
+    {
+        return guarded(
+                [&]
+                {
+                    t_inputrec ir;
+                    ir.nkx = k3[0];
+                    ir.nky = k3[1];
+                    ir.nkz = k3[2];
+                    gmx_ewald_tab_t table(ir, nullptr);
+                    std::vector<gmx::RVec> x(n), f(n, gmx::RVec{ 0, 0, 0 }), g(n, gmx::RVec{ 0, 0, 0 });
+                    std::memcpy(x.data(), x3, sizeof(float) * 3 * n);
+                    matrix box, vir[3] = { { { 0 } }, { { 0 } }, { { 0 } } };
+                    std::memcpy(box, box9, sizeof(box));
+                    real         energy[3] = { 0, 0, 0 };
+                    real         dvdl[3]   = { 0, 0, 0 };
+                    const auto   qA        = gmx::constArrayRefFromArray(q_a, n);
+                    const auto   qB        = gmx::constArrayRefFromArray(q_b, n);
+                    const auto   yes       = FreeEnergyPerturbationType::Yes;
+                    const double qsums[2]  = { qsum2[0], qsum2[1] };
+                    energy[0]              = do_ewald(
+                            false, 1, epsilon_r, yes, x, f, qA, qB, box, nullptr, n, vir[0], beta, lambda, &dvdl[0], &table);
+                    energy[1] = ewald_charge_correction(
+                            nullptr, epsilon_r, beta, qsums, lambda, box, &dvdl[1], vir[1]);
+                    const gmx::RVec mus[2] = { { mu6[0], mu6[1], mu6[2] }, { mu6[3], mu6[4], mu6[5] } };
+                    const gmx::MpiComm   comm{ gmx::MpiComm::SingleRank{} };
+                    gmx::ForceWithVirial out(g, true);
+                    const auto geometry = slab ? EwaldGeometry::ThreeDC : EwaldGeometry::ThreeD;
+                    ewald_LRcorrection(n,
+                                       comm,
+                                       1,
+                                       0,
+                                       epsilon_r,
+                                       qsums,
+                                       geometry,
+                                       epsilon_surface,
+                                       false,
+                                       1,
+                                       qA,
+                                       qB,
+                                       true,
+                                       x,
+                                       box,
+                                       mus,
+                                       &out,
+                                       &energy[2],
+                                       lambda,
+                                       &dvdl[2]);
+                    std::memcpy(vir[2], out.getVirial(), sizeof(matrix));
+                    for (int i = 0; i < 3; i++)
+                    {
+                        results[11 * i]     = energy[i];
+                        results[11 * i + 1] = dvdl[i];
+                        std::memcpy(results + 11 * i + 2, vir[i], sizeof(matrix));
+                    }
+                    std::memcpy(f3, f.data(), sizeof(float) * 3 * n);
+                    std::memcpy(dipole_f3, g.data(), sizeof(float) * 3 * n);
+                    return 0;
+                });
+    }
+
 } // extern "C"

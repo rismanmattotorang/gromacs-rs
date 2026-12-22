@@ -196,4 +196,65 @@ make cpt-nmr          nmr "integrator=md;$NMR;$TAU;disre-weighting=conservative"
 make cpt-vv-nmr       nmr "integrator=md-vv;$NMR;$TAU"
 HALF=""
 
+# Free-energy perturbation, with the systems of the tests of GROMACS.
+# name system "lines that replace those of the system"
+fep() {
+    if [ ! -d "fep-$2" ]; then
+        cp -R "$ROOT/vendors/gromacs/src/testutils/simulationdatabase/freeenergy/$2" "fep-$2"
+        mv "fep-$2/conf.gro" "fep-$2/fep.gro"
+        mv "fep-$2/topol.top" "fep-$2/fep.top"
+    fi
+    DB="$WORK/fep-$2"
+    # The names in the files have either kind of dash.
+    COMMON=$(sed 's/;.*//; /^ *$/d' "$DB/grompp.mdp" \
+        | awk -F= '{ gsub(/[ \t]/, "", $1); gsub("_", "-", $1); sub(/^[ \t]*/, "", $2); printf "%s=%s;", tolower($1), $2 }')
+    case "$3" in *separate-dhdl-file=no*) MORE="" ;; *) MORE="xvg" ;; esac
+    make "$1" fep "verlet-buffer-tolerance=-1;rlist=1.05;rcoulomb=0.9;rcoulomb-switch=0.89;rvdw=0.9;separate-dhdl-file=yes;$3"
+    # The comments tell of the time and the directory.
+    [ -z "$MORE" ] || [ ! -f "$OUT/$1.xvg" ] || sed -i.bak '/^#/d' "$OUT/$1.xvg"
+    rm -f "$OUT/$1.xvg.bak"
+    MORE=""
+}
+fep fep-cmap          cmap-perturbation "separate-dhdl-file=no"
+fep fep-intramol      coulandvdwintramol "nstdhdl=5"
+fep fep-coul          coulandvdwsequential_coul "nstdhdl=5"
+fep fep-vdw           coulandvdwsequential_vdw "nstdhdl=5"
+fep fep-together      coulandvdwtogether "nstdhdl=5"
+fep fep-counter-charge coulandvdwtogether-decouple-counter-charge "nstdhdl=5"
+fep fep-net-charge    coulandvdwtogether-net-charge "nstdhdl=5"
+fep fep-relative      relative ""
+fep fep-posres        relative-position-restraints "separate-dhdl-file=no"
+fep fep-restraints    restraints "nstdhdl=5;dhdl-print-energy=total"
+fep fep-a-to-b        transformAtoB ""
+fep fep-vdw-alone     vdwalone ""
+fep fep-sd            transformAtoB "separate-dhdl-file=no;dh-hist-size=20;integrator=sd;tau-t=1;tcoupl=no;pcoupl=c-rescale;tau-p=1;ref-p=1;compressibility=4.5e-5;nstdhdl=5;nstcalcenergy=5;nstenergy=5"
+fep fep-vv            transformAtoB "integrator=md-vv;tcoupl=v-rescale;nstdhdl=5"
+# The same molecule in water with harmonic bonds.
+cp -R "$ROOT/vendors/gromacs/src/testutils/simulationdatabase/freeenergy/transformAtoB" fep-flexible
+mv fep-flexible/conf.gro fep-flexible/fep.gro
+awk '/settles/ { print "[ bonds ]\n1 2 1 0.1 345000\n1 3 1 0.1 345000\n[ angles ]\n2 1 3 1 109.47 383"; skip = 1; next }
+    /^\[/ { skip = 0 } !skip' fep-flexible/topol.top > fep-flexible/fep.top
+fep fep-vv-mttk       flexible "integrator=md-vv;tcoupl=nose-hoover;constraints=none;dt=0.0005;pcoupl=mttk;tau-p=1;ref-p=1;compressibility=4.5e-5;nstdhdl=5"
+fep fep-slow-growth   transformAtoB "init-lambda-state=1;delta-lambda=0.02;constraint-algorithm=shake;nstdhdl=5"
+fep fep-slow-lincs    relative "delta-lambda=0.005;nstdhdl=5"
+fep fep-gapsys        coulandvdwtogether "sc-function=gapsys;sc-alpha=0.7;sc-coul=yes;nstdhdl=5"
+fep fep-linear        relative "sc-alpha=0;coulomb-type=reaction-field;epsilon-rf=78;vdw-modifier=potential-shift;dispcorr=no"
+fep fep-ljpme         vdwalone "vdw-type=pme;vdw-modifier=potential-shift;lj-pme-comb-rule=geometric"
+# The same molecule with constraints that have another length in state B.
+cp -R "$ROOT/vendors/gromacs/src/testutils/simulationdatabase/freeenergy/transformAtoB" fep-lengths
+mv fep-lengths/conf.gro fep-lengths/fep.gro
+awk '/^\[/ { bonds = /bonds/ } bonds && /^ +1 +[234] +1/ { $0 = $0 " 0.109 284512 0.115 250000" }
+    bonds && /^ +7 +[89] +1/ { $0 = $0 " 0.101 363171 0.095 363171" } { print }' \
+    fep-lengths/topol.top > fep-lengths/fep.top
+fep fep-lengths-md    lengths "init-lambda-state=1;bonded-lambdas=0 0.1 0.3 0.6 1;sc-coul=yes;nstdhdl=5"
+fep fep-lengths-sd    lengths "init-lambda-state=2;integrator=sd;tcoupl=no;tau-t=1;delta-lambda=0.01;nstdhdl=5"
+fep fep-lengths-shake lengths "init-lambda-state=1;constraint-algorithm=shake;delta-lambda=0.02;nstdhdl=5"
+fep fep-lengths-vv    lengths "init-lambda-state=1;integrator=md-vv;tcoupl=v-rescale;delta-lambda=0.01;nstdhdl=5"
+fep fep-bd            flexible "integrator=bd;tcoupl=no;tau-t=0.02;bd-fric=0;dt=0.00005;init-lambda-state=1;delta-lambda=0.02;nstdhdl=5"
+fep fep-frozen        flexible "init-lambda-state=1;delta-lambda=0.02;freezegrps=Protein;freezedim=Y N Y;comm-mode=none;dt=0.0005;constraints=none;nstdhdl=5"
+fep fep-slab          coulandvdwtogether-net-charge "ewald-geometry=3dc;nstdhdl=5"
+HALF=10
+fep cpt-fep           transformAtoB "init-lambda-state=1;delta-lambda=0.02;nstdhdl=5"
+HALF=""
+
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

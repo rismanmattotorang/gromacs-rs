@@ -52,7 +52,8 @@ reference kernel (`gmx-nbnxm`, with a pair search whose pair set is exact), PME 
 plain Ewald sum (`gmx-pme`; transform and solver T1, the rest bit-exact), SETTLE,
 SHAKE, LINCS and virtual sites (`gmx-constraints`), the integrators (leap-frog, velocity
 Verlet, SD, BD), temperature and pressure coupling, removal of centre-of-mass motion,
-energy output and the step loop with checkpoints (`gmx-integrate`), and `gmx mdrun` on one
+energy output and the step loop with checkpoints and free-energy perturbation
+(`gmx-integrate`), and `gmx mdrun` on one
 thread (`gmx-cli`). Of 2d `gmx grompp` exists (`gmx-prep`, byte-identical
 run input files; without pulling, AWH and enforced rotation), `gmx editconf`,
 `gmx solvate`, `gmx insert-molecules`, `gmx genion` and `gmx pdb2gmx`. `docs/parity.md` says what exists; `docs/phase3-plan.md` is the

@@ -37,8 +37,9 @@
 //! Tolerance class **T0** against GROMACS on the same machine: energies are single-precision
 //! sums over wave vectors and atoms, as upstream.
 //!
-//! One call treats one set of charges. For a free-energy perturbation the caller calls once
-//! per state and combines the results. The z scaling of the box with walls is not ported.
+//! [`charge_correction`] treats one set of charges; for a free-energy perturbation the caller
+//! combines the results of both states. The other two have functions of their own for that.
+//! The z scaling of the box with walls is not ported.
 
 use gmx_core::units::{DEBYE2ENM, ONE_4PI_EPS0};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
@@ -93,7 +94,43 @@ pub fn ewald_reciprocal(
     epsilon_r: f32,
     f: &mut [RVec],
 ) -> GmxResult<(f32, Matrix3)> {
-    check_atoms(x, charge, f)?;
+    let (energy, _, virial) =
+        reciprocal_of_states(x, &[charge], 0.0, b, kmax, ewald_coefficient, epsilon_r, f)?;
+    Ok((energy, virial))
+}
+
+/// [`ewald_reciprocal`] of the charges `charge` of the end states at `lambda`. Returns
+/// energy, dV/dλ and virial.
+///
+/// # Errors
+/// As [`ewald_reciprocal`].
+#[allow(clippy::too_many_arguments)]
+pub fn ewald_reciprocal_perturbed(
+    x: &[RVec],
+    charge: [&[f32]; 2],
+    lambda: f32,
+    b: &Matrix3,
+    kmax: [usize; 3],
+    ewald_coefficient: f32,
+    epsilon_r: f32,
+    f: &mut [RVec],
+) -> GmxResult<(f32, f32, Matrix3)> {
+    reciprocal_of_states(x, &charge, lambda, b, kmax, ewald_coefficient, epsilon_r, f)
+}
+
+/// `do_ewald` for one state with `lambda` zero, or for two.
+#[allow(clippy::too_many_arguments)]
+fn reciprocal_of_states(
+    x: &[RVec],
+    states: &[&[f32]],
+    lambda: f32,
+    b: &Matrix3,
+    kmax: [usize; 3],
+    ewald_coefficient: f32,
+    epsilon_r: f32,
+    f: &mut [RVec],
+) -> GmxResult<(f32, f32, Matrix3)> {
+    states.iter().try_for_each(|charge| check_atoms(x, charge, f))?;
     let size = diagonal(b)?;
     if (0..3).any(|i| (0..3).any(|j| i != j && b[i][j] != 0.0)) {
         return Err(invalid("the plain Ewald sum needs a rectangular box".to_owned()));
@@ -134,48 +171,58 @@ pub fn ewald_reciprocal(
         [re, if k < 0 { -im } else { im }]
     };
 
-    let mut energy = 0.0_f32;
+    let mut energies = [0.0_f32; 2];
     let mut vir = Matrix3::default();
     let mut tab_xy: Vec<C32> = vec![[0.0; 2]; x.len()];
     let mut tab_qxyz = tab_xy.clone();
     let [kx, ky, kz] = kmax.map(|k| k as i64);
-    let (mut low_y, mut low_z) = (0, 1);
-    for ix in 0..=kx {
-        let mx = ix as f32 * lll[0];
-        for iy in low_y..=ky {
-            let my = iy as f32 * lll[1];
-            for (a, t) in tab_xy.iter_mut().enumerate() {
-                *t = cmul(wave(ix, a, 0), wave(iy, a, 1));
-            }
-            for iz in low_z..=kz {
-                let mz = iz as f32 * lll[2];
-                let m2 = mx * mx + my * my + mz * mz;
-                let ak = (m2 * factor).exp() / m2;
-                let akv = (2.0 * f64::from(ak) * (1.0 / f64::from(m2) - f64::from(factor))) as f32;
-                let (mut cs, mut ss) = (0.0_f32, 0.0_f32);
-                for (a, t) in tab_qxyz.iter_mut().enumerate() {
-                    *t = cmul(tab_xy[a], wave(iz, a, 2)).map(|v| charge[a] * v);
-                    cs += t[0];
-                    ss += t[1];
+    for ((&charge, scale), energy) in states.iter().zip([1.0 - lambda, lambda]).zip(&mut energies) {
+        let (mut low_y, mut low_z) = (0, 1);
+        for ix in 0..=kx {
+            let mx = ix as f32 * lll[0];
+            for iy in low_y..=ky {
+                let my = iy as f32 * lll[1];
+                for (a, t) in tab_xy.iter_mut().enumerate() {
+                    *t = cmul(wave(ix, a, 0), wave(iy, a, 1));
                 }
-                energy += ak * (cs * cs + ss * ss);
-                let t = akv * (cs * cs + ss * ss);
-                let m = [mx, my, mz];
-                for i in 0..3 {
-                    for j in i..3 {
-                        vir[i][j] -= t * m[i] * m[j];
+                for iz in low_z..=kz {
+                    let mz = iz as f32 * lll[2];
+                    let m2 = mx * mx + my * my + mz * mz;
+                    let ak = (m2 * factor).exp() / m2;
+                    let akv =
+                        (2.0 * f64::from(ak) * (1.0 / f64::from(m2) - f64::from(factor))) as f32;
+                    let (mut cs, mut ss) = (0.0_f32, 0.0_f32);
+                    for (a, t) in tab_qxyz.iter_mut().enumerate() {
+                        *t = cmul(tab_xy[a], wave(iz, a, 2)).map(|v| charge[a] * v);
+                        cs += t[0];
+                        ss += t[1];
+                    }
+                    *energy += ak * (cs * cs + ss * ss);
+                    let t = scale * akv * (cs * cs + ss * ss);
+                    let m = [mx, my, mz];
+                    for i in 0..3 {
+                        for j in i..3 {
+                            vir[i][j] -= t * m[i] * m[j];
+                        }
+                    }
+                    for (f, t) in f.iter_mut().zip(&tab_qxyz) {
+                        let s = scale * ak * (cs * t[1] - ss * t[0]);
+                        for d in 0..3 {
+                            f[d] += s * m[d] * 2.0 * scale_recip;
+                        }
                     }
                 }
-                for (f, t) in f.iter_mut().zip(&tab_qxyz) {
-                    let s = ak * (cs * t[1] - ss * t[0]);
-                    for d in 0..3 {
-                        f[d] += s * m[d] * 2.0 * scale_recip;
-                    }
-                }
+                low_z = -kz;
             }
-            low_z = -kz;
+            low_y = -ky;
         }
-        low_y = -ky;
+    }
+    let [first, second] = energies;
+    let (mut energy, mut dvdl) = (first, 0.0);
+    if states.len() > 1 {
+        let weight = 1.0 - f64::from(lambda);
+        energy = (weight * f64::from(first) + f64::from(lambda * second)) as f32;
+        dvdl = scale_recip * (second - first);
     }
     for i in 0..3 {
         for j in i..3 {
@@ -184,7 +231,7 @@ pub fn ewald_reciprocal(
             vir[j][i] = vir[i][j];
         }
     }
-    Ok((energy * scale_recip, vir))
+    Ok((energy * scale_recip, dvdl, vir))
 }
 
 fn positive(v: f32) -> bool {
@@ -203,10 +250,30 @@ pub fn charge_correction(
     ewald_coefficient: f32,
     epsilon_r: f32,
 ) -> GmxResult<(f32, f32)> {
+    let (energy, _, virial) =
+        charge_correction_perturbed([charge_sum; 2], 0.0, b, ewald_coefficient, epsilon_r)?;
+    Ok((energy, virial))
+}
+
+/// [`charge_correction`] of the net charges of the end states at `lambda`. Returns energy,
+/// dV/dλ and each diagonal element of the virial.
+///
+/// # Errors
+/// As [`charge_correction`].
+pub fn charge_correction_perturbed(
+    charge_sum: [f64; 2],
+    lambda: f32,
+    b: &Matrix3,
+    ewald_coefficient: f32,
+    epsilon_r: f32,
+) -> GmxResult<(f32, f32, f32)> {
     let d = diagonal(b)?;
-    if !positive(ewald_coefficient) || !positive(epsilon_r) || !charge_sum.is_finite() {
+    if !positive(ewald_coefficient)
+        || !positive(epsilon_r)
+        || !charge_sum.iter().all(|q| q.is_finite())
+    {
         return Err(invalid(format!(
-            "correction for a net charge of {charge_sum}, Ewald coefficient \
+            "correction for net charges of {charge_sum:?}, Ewald coefficient \
              {ewald_coefficient}, permittivity {epsilon_r}"
         )));
     }
@@ -215,8 +282,9 @@ pub fn charge_correction(
     let fac = (PI * ONE_4PI_EPS0
         / (f64::from(epsilon_r) * 2.0 * f64::from(vol) * f64::from(vol) * f64::from(square)))
         as f32;
-    let vc = (charge_sum * charge_sum) as f32 * fac;
-    Ok((-vol * vc, vc))
+    let [a, b] = charge_sum.map(|q| (q * q) as f32);
+    let vc = (a * (1.0 - lambda) + b * lambda) * fac;
+    Ok((-vol * vc, -vol * (b - a) * fac, vc))
 }
 
 /// Shape of the infinite sample that the sum over images stands for (`EwaldGeometry`).
@@ -240,16 +308,105 @@ pub struct DipoleSettings {
     pub epsilon_surface: f32,
 }
 
+/// The dipole correction of one state (`dipcorr`, `chargecorr`).
+#[derive(Debug, Clone, Copy, Default)]
+struct SurfaceField {
+    coefficient: f32,
+    /// Minus the force on a unit charge.
+    force: RVec,
+    /// The force on a unit charge per distance along z, of a net charge.
+    charge_factor: f32,
+}
+
+impl SurfaceField {
+    fn new(settings: &DipoleSettings, mu: RVec, charge_sum: f64, volume: f32) -> Self {
+        let one_4pi_eps = (ONE_4PI_EPS0 / f64::from(settings.epsilon_r)) as f32;
+        match settings.geometry {
+            Geometry::ThreeD if settings.epsilon_surface == 0.0 => Self::default(),
+            Geometry::ThreeD => {
+                let c = (2.0 * PI * ONE_4PI_EPS0
+                    / f64::from((2.0 * settings.epsilon_surface + settings.epsilon_r) * volume))
+                    as f32;
+                Self { coefficient: c, force: mu.map(|m| 2.0 * c * m), charge_factor: 0.0 }
+            }
+            Geometry::ThreeDC => {
+                let c = (2.0 * PI * f64::from(one_4pi_eps) / f64::from(volume)) as f32;
+                let factor = (f64::from(2.0 * c) * charge_sum) as f32;
+                Self {
+                    coefficient: c,
+                    force: [0.0, 0.0, 2.0 * c * mu[2]],
+                    // Not for a net charge that is near zero.
+                    charge_factor: if charge_sum.abs() > 1e-4 { factor } else { 0.0 },
+                }
+            }
+        }
+    }
+
+    /// Energy and diagonal of the virial, the latter times `weight`.
+    #[allow(clippy::too_many_arguments)]
+    fn energy(
+        &self,
+        geometry: Geometry,
+        mu: RVec,
+        charge_sum: f64,
+        x: &[RVec],
+        charge: &[f32],
+        b: &Matrix3,
+        weight: f32,
+    ) -> (f32, RVec) {
+        let c = self.coefficient;
+        let energy = match geometry {
+            Geometry::ThreeD => c * (mu[0] * mu[0] + mu[1] * mu[1] + mu[2] * mu[2]),
+            Geometry::ThreeDC => {
+                let mut energy = c * mu[2] * mu[2];
+                if self.charge_factor != 0.0 {
+                    let mut sum = 0.0_f32;
+                    for (q, x) in charge.iter().zip(x) {
+                        sum += q * x[2] * x[2];
+                    }
+                    let spread = charge_sum * f64::from(b[2][2]) * f64::from(b[2][2]) / 12.0;
+                    energy = (f64::from(energy)
+                        - f64::from(c) * charge_sum * (f64::from(sum) + spread))
+                        as f32;
+                }
+                energy
+            }
+        };
+        let per_volume = weight / (b[0][0] * b[1][1] * b[2][2]);
+        let virial = std::array::from_fn(|d| {
+            let v = -per_volume * energy;
+            match geometry {
+                Geometry::ThreeD => v + per_volume * 2.0 * c * (mu[d] * mu[d]),
+                Geometry::ThreeDC if d == 2 => v + per_volume * 2.0 * energy,
+                Geometry::ThreeDC => v,
+            }
+        });
+        (energy, virial)
+    }
+}
+
+fn check_dipole_settings(settings: &DipoleSettings) -> GmxResult<()> {
+    let surface = settings.epsilon_surface;
+    if positive(settings.epsilon_r) && surface.is_finite() && surface >= 0.0 {
+        return Ok(());
+    }
+    Err(invalid(format!("dipole correction with {settings:?}")))
+}
+
+fn from_debye(dipole: RVec) -> RVec {
+    dipole.map(|v| (f64::from(v) * DEBYE2ENM) as f32)
+}
+
 /// Correction for the dipole of the unit cell at the surface of the sample, and for the net
-/// charge of a slab (`ewald_LRcorrection`). `dipole` is in debye. Adds the forces, times
-/// `scale`, to `f`; returns the energy and the diagonal of the virial, not scaled.
+/// charge of a slab (`ewald_LRcorrection`). `dipole` is in debye. Adds the forces to `f`;
+/// returns the energy and the diagonal of the virial.
 ///
 /// The virial is that of upstream, which has `1/volume` where ½ belongs and leaves out the
 /// off-diagonal elements that [`Geometry::ThreeD`] has (F-47).
 ///
 /// # Errors
-/// `InvalidInput` for a box without volume or a permittivity that makes no sense, `InconsistentInput` when the arrays differ in
-/// length.
+/// `InvalidInput` for a box without volume or a permittivity that makes no sense,
+/// `InconsistentInput` when the arrays differ in length.
 #[allow(clippy::too_many_arguments)]
 pub fn dipole_correction(
     x: &[RVec],
@@ -258,77 +415,76 @@ pub fn dipole_correction(
     dipole: RVec,
     b: &Matrix3,
     settings: &DipoleSettings,
-    scale: f32,
     f: &mut [RVec],
 ) -> GmxResult<(f32, RVec)> {
     check_atoms(x, charge, f)?;
     let size = diagonal(b)?;
-    if !positive(settings.epsilon_r)
-        || !settings.epsilon_surface.is_finite()
-        || settings.epsilon_surface < 0.0
-    {
-        return Err(invalid(format!("dipole correction with {settings:?}")));
+    check_dipole_settings(settings)?;
+    let mu = from_debye(dipole);
+    let field = SurfaceField::new(settings, mu, charge_sum, size[0] * size[1] * size[2]);
+    if field.coefficient == 0.0 {
+        return Ok((0.0, [0.0; 3]));
     }
-    let mu = dipole.map(|v| (f64::from(v) * DEBYE2ENM) as f32);
-    let volume = size[0] * size[1] * size[2];
-    let one_4pi_eps = (ONE_4PI_EPS0 / f64::from(settings.epsilon_r)) as f32;
-    let mut charge_factor = 0.0_f32;
-    let mut force = [0.0_f32; 3];
-    let coefficient = match settings.geometry {
-        Geometry::ThreeD => {
-            if settings.epsilon_surface == 0.0 {
-                return Ok((0.0, [0.0; 3]));
-            }
-            let c = (2.0 * PI * ONE_4PI_EPS0
-                / f64::from((2.0 * settings.epsilon_surface + settings.epsilon_r) * volume))
-                as f32;
-            force = mu.map(|m| 2.0 * c * m);
-            c
-        }
-        Geometry::ThreeDC => {
-            let c = (2.0 * PI * f64::from(one_4pi_eps) / f64::from(volume)) as f32;
-            force[2] = 2.0 * c * mu[2];
-            if charge_sum.abs() > 1e-4 {
-                charge_factor = (f64::from(2.0 * c) * charge_sum) as f32;
-            }
-            c
-        }
-    };
     for ((f, q), x) in f.iter_mut().zip(charge).zip(x) {
         for d in 0..3 {
-            f[d] -= scale * force[d] * q;
+            f[d] -= field.force[d] * q;
         }
-        if charge_factor != 0.0 {
-            f[2] += scale * charge_factor * q * x[2];
-        }
-    }
-    let mut energy;
-    match settings.geometry {
-        Geometry::ThreeD => {
-            energy = coefficient * (mu[0] * mu[0] + mu[1] * mu[1] + mu[2] * mu[2]);
-        }
-        Geometry::ThreeDC => {
-            energy = coefficient * mu[2] * mu[2];
-            if charge_factor != 0.0 {
-                let mut sum = 0.0_f32;
-                for (q, x) in charge.iter().zip(x) {
-                    sum += q * x[2] * x[2];
-                }
-                let spread = charge_sum * f64::from(b[2][2]) * f64::from(b[2][2]) / 12.0;
-                energy = (f64::from(energy)
-                    - f64::from(coefficient) * charge_sum * (f64::from(sum) + spread))
-                    as f32;
-            }
+        if field.charge_factor != 0.0 {
+            f[2] += field.charge_factor * q * x[2];
         }
     }
-    let per_volume = 1.0 / volume;
-    let virial = std::array::from_fn(|d| {
-        let v = -per_volume * energy;
-        match settings.geometry {
-            Geometry::ThreeD => v + per_volume * 2.0 * coefficient * (mu[d] * mu[d]),
-            Geometry::ThreeDC if d == 2 => v + per_volume * 2.0 * energy,
-            Geometry::ThreeDC => v,
+    Ok(field.energy(settings.geometry, mu, charge_sum, x, charge, b, 1.0))
+}
+
+/// [`dipole_correction`] of the end states at `lambda`. Returns energy, dV/dλ and the
+/// diagonal of the virial.
+///
+/// With a net charge in state B the forces are not those of the energy: upstream leaves out
+/// the charge of the atom in the term for the net charge of that state (F-49).
+///
+/// # Errors
+/// As [`dipole_correction`].
+#[allow(clippy::too_many_arguments)]
+pub fn dipole_correction_perturbed(
+    x: &[RVec],
+    charge: [&[f32]; 2],
+    charge_sum: [f64; 2],
+    dipole: [RVec; 2],
+    lambda: f32,
+    b: &Matrix3,
+    settings: &DipoleSettings,
+    f: &mut [RVec],
+) -> GmxResult<(f32, f32, RVec)> {
+    charge.iter().try_for_each(|charge| check_atoms(x, charge, f))?;
+    let size = diagonal(b)?;
+    check_dipole_settings(settings)?;
+    let volume = size[0] * size[1] * size[2];
+    let mu = dipole.map(from_debye);
+    let fields: [_; 2] =
+        std::array::from_fn(|s| SurfaceField::new(settings, mu[s], charge_sum[s], volume));
+    let [a, b_field] = &fields;
+    if a.coefficient == 0.0 {
+        return Ok((0.0, 0.0, [0.0; 3]));
+    }
+    let weights = [1.0 - lambda, lambda];
+    let has_charge = a.charge_factor != 0.0 || b_field.charge_factor != 0.0;
+    for (i, (f, x)) in f.iter_mut().zip(x).enumerate() {
+        let (qa, qb) = (charge[0][i], charge[1][i]);
+        for d in 0..3 {
+            f[d] -= weights[0] * a.force[d] * qa + weights[1] * b_field.force[d] * qb;
         }
+        if has_charge {
+            f[2] += (weights[0] * a.charge_factor * qa + weights[1] * b_field.charge_factor) * x[2];
+        }
+    }
+    let states: [_; 2] = std::array::from_fn(|s| {
+        let field = &fields[s];
+        field.energy(settings.geometry, mu[s], charge_sum[s], x, charge[s], b, weights[s])
     });
-    Ok((energy, virial))
+    let [(energy_a, virial_a), (energy_b, virial_b)] = states;
+    Ok((
+        weights[0] * energy_a + weights[1] * energy_b,
+        energy_b - energy_a,
+        std::array::from_fn(|d| virial_a[d] + virial_b[d]),
+    ))
 }

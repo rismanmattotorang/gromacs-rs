@@ -818,13 +818,31 @@ tests = ["crates/gmx-integrate/tests/runs.rs"]
 note = "Runs that go on from checkpoints of gmx mdrun, and of the port. F-79, F-80. Not ported: the comparison of versions and binaries, checkpoints of the modular simulator. Not benchmarked"
 
 [[item]]
+rust = "crates/gmx-integrate/src/lambda.rs"
+upstream = ["src/gromacs/mdlib/freeenergyparameters.cpp", "src/gromacs/mdtypes/state.cpp"]
+symbols = ["currentLambdas", "lambdasAtState", "currentGlobalLambda", "interpolatedLambdas", "initialize_lambdas"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/free_energy.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
+note = "A state that does not exist is an error; upstream returns values that were never set"
+
+[[item]]
+rust = "crates/gmx-integrate/src/forces/free_energy.rs"
+upstream = ["src/gromacs/nbnxm/freeenergydispatch.cpp", "src/gromacs/nbnxm/exclusionchecker.cpp", "src/gromacs/mdtypes/interaction_const.cpp", "src/gromacs/listed_forces/listed_forces.cpp"]
+symbols = ["FreeEnergyDispatch::dispatchFreeEnergyCpuKernels", "dispatchFreeEnergyKernel", "ExclusionChecker::check", "SoftCoreParameters::SoftCoreParameters", "ListedForces::calculate (foreign lambdas)"]
+tolerance = "T1"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/free_energy.rs", "crates/gmx-integrate/tests/runs.rs"]
+note = "One thread. Not benchmarked"
+
+[[item]]
 rust = "crates/gmx-integrate/src/dynamics.rs"
 upstream = ["src/gromacs/mdrun/md.cpp", "src/gromacs/mdlib/update_vv.cpp", "src/gromacs/mdlib/md_support.cpp", "src/gromacs/mdtypes/mdatoms.cpp", "src/gromacs/mdlib/trajectory_writing.cpp"]
 symbols = ["LegacySimulator::do_md", "integrateVVFirstStep", "integrateVVSecondStep", "compute_globals", "computeGlobalCommunicationPeriod", "MDAtoms::reinitialize", "do_md_trajectory_writing"]
 tolerance = "T3"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/runs.rs"]
-note = "one rank, legacy simulator. Runs of 20 steps against gmx mdrun of the oracle. Not ported: multiple time steps, free energy, expanded ensemble, replica exchange, pull, AWH, IMD, ion swapping, shells, PME tuning, essential dynamics, signals. Not benchmarked"
+note = "one rank, legacy simulator. Runs of 20 steps against gmx mdrun of the oracle. Not ported: multiple time steps, expanded ensemble, replica exchange, pull, AWH, IMD, ion swapping, shells, PME tuning, essential dynamics, signals. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-cli/src/mdrun.rs"
@@ -841,8 +859,8 @@ upstream = ["src/gromacs/mdlib/sim_util.cpp", "src/gromacs/mdlib/force.cpp", "sr
 symbols = ["do_force", "doPairSearch", "calc_virial", "postProcessForceWithShiftForces", "postProcessForces", "CpuPpLongRangeNonbondeds::calculate", "init_forcerec", "calc_mu", "checkPotentialEnergyValidity", "averageKineticEnergyEstimate", "ElectricField::calculateForces"]
 tolerance = "T1"
 status = "verified"
-tests = ["crates/gmx-integrate/tests/forces.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Not ported and refused: free-energy perturbation, multiple time steps, walls, pull, AWH, rotation, P3M, epsilon-surface other than 0, tabulated bonded interactions, shells, test-particle insertion, boxes not periodic in all dimensions, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
+tests = ["crates/gmx-integrate/tests/forces.rs", "crates/gmx-integrate/tests/free_energy.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
+note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Free-energy perturbation is in forces/free_energy.rs. Not ported and refused: multiple time steps, walls, pull, AWH, rotation, P3M, epsilon-surface other than 0, tabulated bonded interactions, shells, test-particle insertion, boxes not periodic in all dimensions, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-prep/src/cpp.rs"

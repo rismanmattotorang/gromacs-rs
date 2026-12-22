@@ -137,6 +137,17 @@ unsafe extern "C" {
         cap: c_int,
     ) -> c_int;
     #[allow(clippy::too_many_arguments)]
+    fn gmxo_current_lambdas(
+        step: i64,
+        delta_lambda: f64,
+        init_fep_state: c_int,
+        init_lambda: f64,
+        state: c_int,
+        num_lambda: c_int,
+        all_lambda: *const f64,
+        out: *mut f32,
+    ) -> c_int;
+    #[allow(clippy::too_many_arguments)]
     fn gmxo_enerdata_sums(
         num_groups: c_int,
         num_lambda: c_int,
@@ -287,4 +298,51 @@ pub fn enerdata_sums(input: &EnerdataInput) -> GmxResult<String> {
             )
         }
     })
+}
+
+/// What `currentLambdas` takes from the input of a run.
+#[derive(Debug, Clone, Default)]
+#[allow(missing_docs)]
+pub struct LambdaPath {
+    pub delta_lambda: f64,
+    /// The λ state at the start, or -1.
+    pub init_fep_state: i32,
+    /// λ at the start, or -1.
+    pub init_lambda: f64,
+    /// λ of the states for each of the 7 components.
+    pub all_lambda: Vec<Vec<f64>>,
+}
+
+/// `currentLambdas`: λ of each component in a step, with `state` the current λ state or -1.
+///
+/// # Errors
+/// [`gmx_core::GmxError::Api`] if the lists do not have the right length, there is no such
+/// state, or GROMACS throws.
+pub fn current_lambdas(step: i64, path: &LambdaPath, state: i32) -> GmxResult<[f32; 7]> {
+    let n = path.all_lambda.first().map_or(0, Vec::len);
+    let missing = |state: i32| usize::try_from(state).is_ok_and(|state| state >= n);
+    if path.all_lambda.len() != 7
+        || path.all_lambda.iter().any(|l| l.len() != n)
+        || missing(state)
+        || missing(path.init_fep_state)
+    {
+        return Err(api("lists of the wrong length"));
+    }
+    let all_lambda = path.all_lambda.concat();
+    let mut out = [0.0; 7];
+    let _guard = serial();
+    // SAFETY: `all_lambda` has 7 times `n` values and `out` has 7.
+    let status = unsafe {
+        gmxo_current_lambdas(
+            step,
+            path.delta_lambda,
+            path.init_fep_state,
+            path.init_lambda,
+            state,
+            n as c_int,
+            all_lambda.as_ptr(),
+            out.as_mut_ptr(),
+        )
+    };
+    if status == 0 { Ok(out) } else { Err(api("currentLambdas failed")) }
 }

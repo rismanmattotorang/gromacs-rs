@@ -41,8 +41,8 @@
 //! all of them. What a run writes goes to a [`DynamicsOutput`]; files are left to the caller.
 //!
 //! One rank computes everything, without domain decomposition: atoms stay in the order of
-//! the topology. What [`ForceCalculator`] refuses is refused here too, as are λ dynamics,
-//! simulated tempering, expanded ensembles, exchanging ions and interactive dynamics.
+//! the topology. What [`ForceCalculator`] refuses is refused here too, as are simulated
+//! tempering, expanded ensembles, exchanging ions and interactive dynamics.
 //!
 //! Pairs of atoms that come into the cut-off between two searches are not missed, see
 //! [`crate::forces`].
@@ -63,7 +63,7 @@ use gmx_io::edr::{EdrFrame, EnergyName};
 use gmx_io::tpr::{InputRec, TprState};
 use gmx_topology::mtop::AtomGroupType;
 use gmx_topology::whole::make_molecules_whole;
-use gmx_topology::{InteractionFunction as F, Mtop};
+use gmx_topology::{Atom, InteractionFunction as F, Mtop};
 
 use crate::com::{ComRemoval, ComRemovalMode, ComWarning, com_dimensions};
 use crate::coupling::pressure::{
@@ -80,7 +80,7 @@ use crate::coupling::trotter::{
 };
 use crate::coupling::{CoupledState, calc_pres, npt_energy, trace};
 use crate::deform::BoxDeformation;
-use crate::energy::data::EnergyData;
+use crate::energy::data::{EnergyData, LambdaComponent};
 use crate::energy::{
     EnergyOutput, EnergyOutputOptions, ExtendedOutput, KineticOutput, OrientationOutput,
     RestraintOutput, StepOutput, has_conserved_energy, integrator, log_annealing, log_header,
@@ -88,9 +88,10 @@ use crate::energy::{
 };
 use crate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy, unsupported};
 use crate::kinetic::{
-    FlowProfile, KineticEnergy, KineticInput, compute_kinetic_energy, correct_for_flow_momentum,
-    sum_ekin,
+    FlowProfile, KineticEnergy, KineticInput, PerturbedMasses, compute_kinetic_energy,
+    correct_for_flow_momentum, sum_ekin,
 };
+use crate::lambda::{Lambdas, current_lambdas, initial_lambdas};
 use crate::leapfrog::bad;
 use crate::update::{
     BdStep, BoxVelocity, SdStage, SdStep, UpdateAtoms, finish_update, have_partially_frozen_groups,
@@ -104,6 +105,8 @@ use crate::{
 mod checkpoint;
 pub use checkpoint::Continuation;
 
+const MASS: usize = LambdaComponent::Mass as usize;
+const BONDED: usize = LambdaComponent::Bonded as usize;
 const ZERO: Matrix3 = [[0.0; 3]; 3];
 /// Inverse mass of atoms that are frozen in all dimensions, so that constraints do not
 /// divide by zero (`ALMOST_ZERO`).
@@ -126,6 +129,8 @@ pub struct TrajectoryFrame<'a> {
     pub v: Option<&'a [RVec]>,
     /// Forces.
     pub f: Option<&'a [RVec]>,
+    /// The general component of λ.
+    pub lambda: f32,
     /// Positions of all atoms for the compressed trajectory.
     pub x_compressed: Option<&'a [RVec]>,
 }
@@ -158,6 +163,13 @@ pub trait DynamicsOutput {
     /// # Errors
     /// Ends the run.
     fn energies(&mut self, frame: &EdrFrame) -> GmxResult<()> {
+        Ok(())
+    }
+    /// A line of `dhdl.xvg`, if [`writes_dhdl_file`] says that the run has one.
+    ///
+    /// # Errors
+    /// Ends the run.
+    fn free_energy(&mut self, line: &str) -> GmxResult<()> {
         Ok(())
     }
     /// Text for the log file.
@@ -215,9 +227,32 @@ pub struct DynamicsState {
     pub constraint_virial_previous: Matrix3,
     /// Virial of the forces in the last step, for MTTK coupling (`fvir_prev`).
     pub force_virial_previous: Matrix3,
+    /// The λ of each component; zeros without free-energy perturbation.
+    pub lambda: Lambdas,
+    /// The λ state, negative if the run has none.
+    pub fep_state: i32,
 }
 
-/// Properties of the atoms that do not change (`MDAtoms`).
+/// Masses that depend on λ.
+#[derive(Debug, Clone, Default)]
+struct MassPerturbation {
+    perturbed: Vec<bool>,
+    /// Masses of the end states.
+    masses: [Vec<f32>; 2],
+    totals: [f32; 2],
+}
+
+/// Whether a run writes `dhdl.xvg` (`init_mdoutf`).
+#[must_use]
+pub fn writes_dhdl_file(ir: &InputRec) -> bool {
+    const SEPARATE: i32 = 0;
+    ir.efep != 0
+        && ir.fepvals.nstdhdl > 0
+        && ir.fepvals.separate_dhdl_file == SEPARATE
+        && integrator::is_dynamics(ir.e_i)
+}
+
+/// Properties of the atoms (`MDAtoms`).
 #[derive(Debug, Clone, Default)]
 struct Atoms {
     mass: Vec<f32>,
@@ -231,6 +266,8 @@ struct Atoms {
     acceleration: Vec<u16>,
     com: Vec<u16>,
     accelerations: Vec<RVec>,
+    /// Set when masses depend on λ.
+    perturbation: Option<MassPerturbation>,
 }
 
 /// Group numbers of the atoms, or nothing when all are in the first.
@@ -240,12 +277,12 @@ fn groups_of(mtop: &Mtop, kind: AtomGroupType, n: usize) -> Vec<u16> {
 }
 
 /// The mass of the system, with the rounding of upstream.
-fn total_mass(mtop: &Mtop) -> f32 {
+fn total_mass(mtop: &Mtop, mass: fn(&Atom) -> f32) -> f32 {
     let mut total = 0.0_f64;
     for block in &mtop.molblock {
         let kind = usize::try_from(block.type_).ok().and_then(|t| mtop.moltype.get(t));
         for atom in kind.iter().flat_map(|k| &k.atoms.atom) {
-            total += f64::from(block.nmol as f32 * atom.m);
+            total += f64::from(block.nmol as f32 * mass(atom));
         }
     }
     total as f32
@@ -265,7 +302,7 @@ impl Atoms {
             accelerations.push([0.0; 3]);
         }
         let mut atoms = Self {
-            total_mass: total_mass(mtop),
+            total_mass: total_mass(mtop, |a| a.m),
             freeze_dims,
             freeze: groups_of(mtop, AtomGroupType::Freeze, n),
             temperature: groups_of(mtop, AtomGroupType::TemperatureCoupling, n),
@@ -282,20 +319,7 @@ impl Atoms {
             return Err(bad("an atom in a group without parameters"));
         }
         for (i, &m) in physical.iter().enumerate() {
-            let mass = if ir.e_i != integrator::BD {
-                m
-            } else if ir.bd_fric > 0.0 {
-                // Velocities are displacements over a step; with this mass their kinetic
-                // energy gives the temperature.
-                (0.5 * f64::from(ir.bd_fric) * ir.delta_t) as f32
-            } else {
-                let group = atoms.temperature.get(i).map_or(0, |&g| usize::from(g));
-                let Some(&tau) = ir.opts.tau_t.get(group) else {
-                    return Err(bad("no temperature group"));
-                };
-                let factor = (ir.delta_t / f64::from(tau)) as f32;
-                (0.5 * f64::from(m) * f64::from(factor)) as f32
-            };
+            let mass = atoms.effective_mass(ir, i, m)?;
             let inverse = if mass == 0.0 { 0.0 } else { (1.0 / f64::from(mass)) as f32 };
             let frozen = atoms.freeze_dims[atoms.freeze.get(i).map_or(0, |&g| usize::from(g))];
             let all_frozen = mass != 0.0 && frozen == [true; 3];
@@ -303,7 +327,62 @@ impl Atoms {
             atoms.inv_mass.push(if all_frozen { ALMOST_ZERO } else { inverse });
             atoms.inv_mass_per_dim.push(frozen.map(|f| if f { 0.0 } else { inverse }));
         }
+        let is_perturbed = |a: &Atom| a.m_b != a.m || a.q_b != a.q || a.type_b != a.type_;
+        if ir.efep != 0 && mtop.atoms().any(|a| a.atom.m_b != a.atom.m) {
+            let mass_b = mtop.atoms().enumerate();
+            let mass_b = mass_b.map(|(i, a)| atoms.effective_mass(ir, i, a.atom.m_b));
+            atoms.perturbation = Some(MassPerturbation {
+                perturbed: mtop.atoms().map(|a| is_perturbed(a.atom)).collect(),
+                masses: [atoms.mass.clone(), mass_b.collect::<GmxResult<_>>()?],
+                totals: [atoms.total_mass, total_mass(mtop, |a| a.m_b)],
+            });
+        }
         Ok(atoms)
+    }
+
+    /// The mass that an atom of mass `m` has for the integrator.
+    fn effective_mass(&self, ir: &InputRec, atom: usize, m: f32) -> GmxResult<f32> {
+        if ir.e_i != integrator::BD {
+            return Ok(m);
+        }
+        if ir.bd_fric > 0.0 {
+            // Velocities are displacements over a step; with this mass their kinetic
+            // energy gives the temperature.
+            return Ok((0.5 * f64::from(ir.bd_fric) * ir.delta_t) as f32);
+        }
+        let group = self.temperature.get(atom).map_or(0, |&g| usize::from(g));
+        let tau = ir.opts.tau_t.get(group).ok_or_else(|| bad("no temperature group"))?;
+        let factor = (ir.delta_t / f64::from(*tau)) as f32;
+        Ok((0.5 * f64::from(m) * f64::from(factor)) as f32)
+    }
+
+    /// Sets the masses for the λ of the masses (`updateForMassLambda`). Returns whether any
+    /// depend on it.
+    fn set_mass_lambda(&mut self, lambda: f32) -> bool {
+        let Some(p) = &self.perturbation else { return false };
+        let weight = 1.0 - lambda;
+        for (i, _) in p.perturbed.iter().enumerate().filter(|(_, p)| **p) {
+            let mass = weight * p.masses[0][i] + lambda * p.masses[1][i];
+            self.mass[i] = mass;
+            let frozen = self.freeze_dims[self.freeze.get(i).map_or(0, |&g| usize::from(g))];
+            // An atom without mass in state A stays without in all others, as upstream.
+            if p.masses[0][i] == 0.0 || frozen == [true; 3] {
+                continue;
+            }
+            let inverse = (1.0 / f64::from(mass)) as f32;
+            self.inv_mass[i] = inverse;
+            self.inv_mass_per_dim[i] = frozen.map(|f| if f { 0.0 } else { inverse });
+        }
+        self.total_mass = weight * p.totals[0] + lambda * p.totals[1];
+        true
+    }
+
+    fn perturbed_masses(&self) -> Option<PerturbedMasses<'_>> {
+        self.perturbation.as_ref().map(|p| PerturbedMasses {
+            perturbed: &p.perturbed,
+            mass_a: &p.masses[0],
+            mass_b: &p.masses[1],
+        })
     }
 
     fn freeze(&self) -> Freeze<'_> {
@@ -481,6 +560,8 @@ pub struct Dynamics<'a> {
     /// The kinetic energies of the start are those of the checkpoint (`hasReadEkinState`).
     kinetic_energies_read: bool,
     history: EnergyHistory,
+    /// dH/dλ of the constraints in this step.
+    dhdl_constraint: f32,
 }
 
 fn com_mode(ir: &InputRec) -> GmxResult<ComRemovalMode> {
@@ -539,8 +620,8 @@ fn constraint_settings(ir: &InputRec, options: &DynamicsOptions) -> GmxResult<Co
         shake_tol: ir.shake_tol,
         shake_sor: ir.shake_sor,
         flexible_step_size: ir.fc_stepsize,
-        fep: false,
-        delta_lambda: 0.0,
+        fep: ir.efep != 0,
+        delta_lambda: ir.fepvals.delta_lambda,
         freeze: ir.opts.n_freeze.iter().map(|f| f.map(|d| d != 0)).collect(),
         max_warn: options.max_constraint_warnings,
     })
@@ -601,7 +682,11 @@ impl<'a> Dynamics<'a> {
         check_supported(ir)?;
         let Some(x) = start.x.clone() else { return Err(bad("a run needs positions")) };
         let forces = ForceCalculator::new(ir, mtop, &x)?;
-        let atoms = Atoms::new(ir, mtop)?;
+        let mut atoms = Atoms::new(ir, mtop)?;
+        let has_perturbation = ir.efep != 0;
+        let lambda =
+            if has_perturbation { initial_lambdas(&ir.fepvals)? } else { Lambdas::default() };
+        atoms.set_mass_lambda(lambda[MASS]);
         let n = atoms.mass.len();
         let v = start.v.clone().unwrap_or_else(|| vec![[0.0; 3]; n]);
         if x.len() != n || v.len() != n {
@@ -654,11 +739,13 @@ impl<'a> Dynamics<'a> {
             pressure_previous: ZERO,
             constraint_virial_previous: ZERO,
             force_virial_previous: ZERO,
+            lambda,
+            fep_state: if has_perturbation { ir.fepvals.init_fep_state } else { 0 },
         };
         let mut constraints = Constraints::new(mtop, constraint_settings(ir, &options)?)?;
         if let Some(c) = &mut constraints {
             let (top, freeze) = (forces.topology(), &atoms.freeze);
-            c.set_atoms(mtop, top, &atoms.mass, &atoms.inv_mass, 0.0, freeze)?;
+            c.set_atoms(mtop, top, &atoms.mass, &atoms.inv_mass, lambda[BONDED], freeze)?;
         }
         if constraints.is_some() && tcoupl == TemperatureCoupling::Andersen {
             return Err(unsupported("the Andersen thermostat with constraints"));
@@ -673,6 +760,8 @@ impl<'a> Dynamics<'a> {
             mtop.groups.groups[com_kind as usize].len(),
             &(0..n).map(|i| u16::from(mtop.groups.group_of(com_kind, i))).collect::<Vec<_>>(),
         )?;
+        let output_options =
+            EnergyOutputOptions { dhdl_file: writes_dhdl_file(ir), ..Default::default() };
         Ok(Self {
             ir,
             mtop,
@@ -682,7 +771,7 @@ impl<'a> Dynamics<'a> {
             pressure_options,
             com,
             com_mode,
-            output: EnergyOutput::new(mtop, ir, &EnergyOutputOptions::default())?,
+            output: EnergyOutput::new(mtop, ir, &output_options)?,
             deform: (ir.deform != ZERO).then_some(BoxDeformation {
                 dt: ir.delta_t,
                 initial_step: ir.init_step,
@@ -697,7 +786,7 @@ impl<'a> Dynamics<'a> {
             old_ekin_uncorrected: false,
             last_kinetic_step: i64::MIN,
             vcos: 0.0,
-            energies: EnergyData::new(forces.num_energy_groups(), 0),
+            energies: EnergyData::new(forces.num_energy_groups(), forces.num_foreign_lambda()),
             step_forces: StepForces::default(),
             constraint_virial: ZERO,
             total_virial: ZERO,
@@ -712,6 +801,7 @@ impl<'a> Dynamics<'a> {
             resumed: false,
             kinetic_energies_read: false,
             history: EnergyHistory::default(),
+            dhdl_constraint: 0.0,
             state,
             atoms,
             forces,
@@ -722,6 +812,9 @@ impl<'a> Dynamics<'a> {
     /// What is done before the first step.
     fn start(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
         let ir = self.ir;
+        if ir.efep != 0 {
+            out.log(&log_lambdas(&self.state.lambda, true))?;
+        }
         if !ir.continuation && !ir.periodic_mols {
             let state = &mut self.state;
             let deformation = self.deform.as_ref().map(|_| (&ir.deform, &mut state.v[..]));
@@ -739,7 +832,8 @@ impl<'a> Dynamics<'a> {
         if let Some(c) = self.constraints.as_mut().filter(|_| !ir.continuation) {
             let state = &mut self.state;
             let b = &state.barostat.box_;
-            for report in c.constrain_start(self.mtop, b, &mut state.x, &mut state.v, 0.0)? {
+            let lambda = state.lambda[BONDED];
+            for report in c.constrain_start(self.mtop, b, &mut state.x, &mut state.v, lambda)? {
                 tell(&report, self.step, out);
             }
         }
@@ -875,7 +969,7 @@ impl<'a> Dynamics<'a> {
             let input = KineticInput {
                 mass: &self.atoms.mass,
                 tc_groups: &self.atoms.temperature,
-                perturbation: None,
+                perturbation: self.atoms.perturbed_masses(),
                 flow,
                 box_: &state.barostat.box_,
                 x: &state.x,
@@ -904,7 +998,9 @@ impl<'a> Dynamics<'a> {
                 // Only when a run is interrupted.
                 self.groups.iter_mut().for_each(|g| g.ekinh_old = g.ekinh);
             }
-            let (t, _) = sum_ekin(&mut self.groups, &mut self.kinetic, full_step, what.scaled);
+            let (t, dekindl) =
+                sum_ekin(&mut self.groups, &mut self.kinetic, full_step, what.scaled);
+            self.energies.dvdl_linear[MASS] = f64::from(dekindl);
             self.energies.term[F::Temperature.index()] = t;
             self.energies.term[F::KineticEnergy.index()] = trace(&self.kinetic.ekin);
             self.last_kinetic_step = step;
@@ -1035,6 +1131,7 @@ impl<'a> Dynamics<'a> {
         let first = self.steps_done == 0;
         let t = ir.init_t + step as f64 * ir.delta_t;
         let plan = self.plan(step, stop);
+        self.set_lambda(step)?;
         let search = first || (ir.nstlist > 0 && step % i64::from(ir.nstlist) == 0);
         if self.is_annealing() {
             self.anneal(t as f32)?;
@@ -1118,6 +1215,7 @@ impl<'a> Dynamics<'a> {
             }
         } else {
             self.update_positions(step, &plan, out)?;
+            self.add_constraint_dhdl(1.0);
             // The kinetic energy at full step is the average of two half steps.
             let half_step_needed =
                 do_per_step(step + 1, self.intervals.global) || self.steps_done + 1 == ir.nsteps;
@@ -1137,6 +1235,9 @@ impl<'a> Dynamics<'a> {
                 }
             }
         }
+        if !self.is_velocity_verlet() {
+            self.sum_kinetic_lambda()?;
+        }
         self.couple_pressure(step, out)?;
         self.finish_energies(step, t, &plan, &last_box, out)?;
 
@@ -1147,6 +1248,39 @@ impl<'a> Dynamics<'a> {
         self.step += 1;
         self.steps_done += 1;
         Ok(!plan.last)
+    }
+
+    /// Sets λ of a step and what depends on it.
+    fn set_lambda(&mut self, step: i64) -> GmxResult<()> {
+        const SLOW_GROWTH: i32 = 3;
+        let ir = self.ir;
+        if ir.efep == 0 {
+            return Ok(());
+        }
+        let state = &mut self.state;
+        state.lambda = current_lambdas(step, &ir.fepvals, state.fep_state)?;
+        self.forces.set_lambda(&state.lambda);
+        if ir.efep == SLOW_GROWTH
+            && self.atoms.set_mass_lambda(state.lambda[MASS])
+            && let Some(c) = &mut self.constraints
+        {
+            c.set_inverse_masses(&self.atoms.inv_mass)?;
+        }
+        Ok(())
+    }
+
+    /// Adds dH/dλ of the constraints in this step, times `factor`, to the energies.
+    fn add_constraint_dhdl(&mut self, factor: f32) {
+        let dhdl = std::mem::take(&mut self.dhdl_constraint);
+        self.energies.term[F::DHdLambdaConstraint.index()] += factor * dhdl;
+    }
+
+    /// Adds the kinetic part of dH/dλ and of the energies at other λ.
+    fn sum_kinetic_lambda(&mut self) -> GmxResult<()> {
+        if self.ir.efep == 0 {
+            return Ok(());
+        }
+        self.energies.sum_kinetic_lambda(&self.state.lambda, &self.ir.fepvals)
     }
 
     fn has_dynamic_box(&self) -> bool {
@@ -1193,6 +1327,7 @@ impl<'a> Dynamics<'a> {
             x: x.then_some(&state.x[..]),
             v: v.then_some(&state.v[..]),
             f: f.then_some(&self.step_forces.f[..]),
+            lambda: state.lambda[0],
             x_compressed: compressed.then_some(&state.x[..]),
         })
     }
@@ -1272,7 +1407,7 @@ impl<'a> Dynamics<'a> {
         let report = c.apply_to_derivative(
             self.mtop,
             ConstraintVariable::Velocities,
-            constraint_step(plan, 1.0),
+            constraint_step(plan, 1.0, state.lambda[BONDED]),
             &state.barostat.box_,
             &state.x,
             &mut state.v,
@@ -1294,16 +1429,18 @@ impl<'a> Dynamics<'a> {
     ) -> GmxResult<()> {
         let Some(c) = &mut self.constraints else { return Ok(()) };
         let state = &mut self.state;
+        let mut dhdl = 0.0;
         let report = c.apply_to_positions(
             self.mtop,
-            constraint_step(plan, scaling),
+            constraint_step(plan, scaling, state.lambda[BONDED]),
             &state.barostat.box_,
             &state.x,
             &mut self.xprime,
             Some(&mut state.v),
-            None,
+            Some(&mut dhdl),
             virial.then_some(&mut self.constraint_virial),
         )?;
+        self.dhdl_constraint += dhdl;
         tell(&report, step, out);
         Ok(())
     }
@@ -1440,7 +1577,7 @@ impl<'a> Dynamics<'a> {
         if !matches!(self.ir.e_disp_corr, 1 | 3) {
             self.conserved -= self.energies.term[F::DispersionCorrection.index()];
         }
-        Ok(())
+        self.sum_kinetic_lambda()
     }
 
     fn verlet_first_update(
@@ -1505,6 +1642,8 @@ impl<'a> Dynamics<'a> {
         let before = average.then(|| self.state.x.clone());
         self.verlet_positions()?;
         self.constrain_positions(step, plan, 1.0, plan.virial, out)?;
+        // Half of the force of the constraints acts on the velocities before.
+        self.add_constraint_dhdl(2.0);
         let constrained = self.constraints.is_some();
         finish_update(&self.atoms.freeze(), constrained, &self.xprime, &mut self.state.x)?;
         if let Some(x) = before {
@@ -1619,7 +1758,7 @@ impl<'a> Dynamics<'a> {
                     nose_hoover_xi: &state.nose_hoover.xi,
                     nose_hoover_vxi: &state.nose_hoover.vxi,
                 },
-                fep_state: 0,
+                fep_state: state.fep_state,
                 virial: &self.total_virial,
                 pressure: &self.pressure,
                 kinetic: Some(KineticOutput {
@@ -1630,7 +1769,11 @@ impl<'a> Dynamics<'a> {
                 dipole: self.step_forces.dipole,
                 constraint_rmsd: self.constraints.as_ref().map_or(0.0, Constraints::rmsd),
             };
-            self.output.add_step(&data, ir, plan.calc_energy_step, false)?;
+            let dhdl = ir.efep != 0 && do_per_step(step, i64::from(ir.fepvals.nstdhdl));
+            let line = self.output.add_step(&data, ir, plan.calc_energy_step, dhdl)?;
+            if let Some(line) = line {
+                out.free_energy(&line)?;
+            }
         } else {
             self.output.record_step_without_energies();
         }
@@ -1659,20 +1802,31 @@ impl<'a> Dynamics<'a> {
                 out.energies(&frame)?;
             }
         }
+        if plan.log && ir.efep != 0 && ir.fepvals.delta_lambda != 0.0 {
+            out.log(&log_lambdas(&self.state.lambda, false))?;
+        }
         Ok(())
     }
+}
+
+/// The λ of all components for the log (`printLambdaStateToLog`).
+fn log_lambdas(lambda: &Lambdas, initial: bool) -> String {
+    let when = if initial { "Initial" } else { "Current" };
+    let values: String = lambda.iter().map(|l| format!("{l:10.4} ")).collect();
+    let end = if initial { "" } else { "\n" };
+    format!("{when} vector of lambda components:[ {values}]\n{end}")
 }
 
 fn sum(a: &Matrix3, b: &Matrix3) -> Matrix3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
 }
 
-fn constraint_step(plan: &Plan, scaling: f32) -> ConstraintStep {
+fn constraint_step(plan: &Plan, scaling: f32, lambda: f32) -> ConstraintStep {
     ConstraintStep {
         compute_rmsd: plan.log || plan.energy_output,
         delta_step: 1,
         step_scaling: scaling,
-        lambda: 0.0,
+        lambda,
     }
 }
 

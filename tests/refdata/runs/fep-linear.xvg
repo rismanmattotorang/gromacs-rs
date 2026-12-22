@@ -1,0 +1,23 @@
+@    title "dH/d\xl\f{} and \xD\f{}H"
+@    xaxis  label "Time (ps)"
+@    yaxis  label "dH/d\xl\f{} and \xD\f{}H (kJ/mol [\xl\f{}]\S-1\N)"
+@TYPE xy
+@ subtitle "T = 298 (K) \xl\f{} state 12: (fep-lambda, coul-lambda, vdw-lambda, bonded-lambda) = (0.0000, 1.0000, 0.6000, 0.6000)"
+@ view 0.15, 0.15, 0.75, 0.85
+@ legend on
+@ legend box on
+@ legend loctype view
+@ legend 0.78, 0.8
+@ legend length 2
+@ s0 legend "dH/d\xl\f{} fep-lambda = 0.0000"
+@ s1 legend "dH/d\xl\f{} coul-lambda = 1.0000"
+@ s2 legend "dH/d\xl\f{} vdw-lambda = 0.6000"
+@ s3 legend "dH/d\xl\f{} bonded-lambda = 0.6000"
+@ s4 legend "\xD\f{}H \xl\f{} to (0.0000, 1.0000, 0.5000, 0.5000)"
+@ s5 legend "\xD\f{}H \xl\f{} to (0.0000, 1.0000, 0.6000, 0.6000)"
+@ s6 legend "\xD\f{}H \xl\f{} to (0.0000, 1.0000, 0.6500, 0.6500)"
+0.0000 0.37940869 129.27382 -2.0780673 46.032852 -4.0819772 0.0000000 2.2776048
+0.0050 1.2798384 126.58313 -2.2836699 6.2136955 -0.12994078 0.0000000 0.26375056
+0.0100 0.81063795 121.74557 -2.1124027 -19.911270 2.4151885 0.0000000 -1.0465109
+0.0150 1.1021609 117.52574 -1.6625464 -5.9732256 1.0057562 0.0000000 -0.31976877
+0.0200 0.079425335 113.12974 -1.2949179 23.793455 -1.9722417 0.0000000 1.1958091

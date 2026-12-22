@@ -212,27 +212,77 @@ fn scale_and_accumulation() {
     assert!((water.energy * 80.0 / out.energy - 1.0).abs() < 1e-6);
 }
 
-/// The corrections scale their forces too, that of a charged slab included, and return the
-/// energy as it is.
+/// With two states the results are those of the states with their weights, and dV/dλ is the
+/// slope of the energy. Only the force on a net charge in state B is not (F-49).
 #[test]
-fn corrections_scale_forces_only() {
+fn two_states_are_mixed() {
     let mut g = Gen::new(0x3916);
     let b = boxes::rectangular(2.5, 2.0, 3.0);
-    let (x, mut q) = system(&mut g, 12, &b);
-    q[0] += 1.0;
-    for (geometry, epsilon_surface) in [(Geometry::ThreeD, 1.0), (Geometry::ThreeDC, 0.0)] {
-        let settings = DipoleSettings { geometry, epsilon_r: 1.0, epsilon_surface };
-        let run = |scale: f32| {
+    let (x, qa) = system(&mut g, 12, &b);
+    let mut qb = qa.clone();
+    qb[2] *= 0.3;
+    qb[3] += 0.7 * qa[2];
+    let close = |a: f32, b: f32, size: f32| assert!((a - b).abs() < 1e-5 * size, "{a} {b}");
+    for lambda in [0.0_f32, 0.3, 1.0] {
+        let mix = |a: f32, b: f32| (1.0 - lambda) * a + lambda * b;
+        let one = |q: &[f32]| {
             let mut f = vec![[0.0; 3]; 12];
-            let m = dipole(&x, &q);
-            let out = ewald::dipole_correction(&x, &q, 1.0, m, &b, &settings, scale, &mut f);
-            (out.unwrap(), f)
+            let (e, v) = ewald::ewald_reciprocal(&x, q, &b, [8; 3], 3.0, 1.5, &mut f).unwrap();
+            (e, v, f)
         };
-        let ((whole, f), (part, f2)) = (run(1.0), run(0.3));
-        assert_eq!(whole, part);
-        for (a, b) in f2.iter().flatten().zip(f.iter().flatten()) {
-            assert!((a - 0.3 * b).abs() < 1e-4 * (1.0 + b.abs()), "{geometry:?}: {a} {b}");
+        let ((ea, va, fa), (eb, vb, fb)) = (one(&qa), one(&qb));
+        let mut f = vec![[0.0; 3]; 12];
+        let (e, dvdl, v) =
+            ewald::ewald_reciprocal_perturbed(&x, [&qa, &qb], lambda, &b, [8; 3], 3.0, 1.5, &mut f)
+                .unwrap();
+        close(e, mix(ea, eb), ea);
+        close(dvdl, eb - ea, ea);
+        for ((v, a), b) in v.iter().flatten().zip(va.iter().flatten()).zip(vb.iter().flatten()) {
+            close(*v, mix(*a, *b), ea);
         }
+        for ((f, a), b) in f.iter().flatten().zip(fa.iter().flatten()).zip(fb.iter().flatten()) {
+            close(*f, mix(*a, *b), 1e3);
+        }
+        for (geometry, epsilon_surface) in [(Geometry::ThreeD, 1.0), (Geometry::ThreeDC, 0.0)] {
+            let settings = DipoleSettings { geometry, epsilon_r: 1.0, epsilon_surface };
+            for sums in [[0.0, 0.0], [0.5, 0.0]] {
+                let one = |q: &[f32], sum: f64| {
+                    let mut f = vec![[0.0; 3]; 12];
+                    let m = dipole(&x, q);
+                    let out = ewald::dipole_correction(&x, q, sum, m, &b, &settings, &mut f);
+                    let (e, v) = out.unwrap();
+                    (e, v, f)
+                };
+                let ((ea, va, fa), (eb, vb, fb)) = (one(&qa, sums[0]), one(&qb, sums[1]));
+                let mut f = vec![[0.0; 3]; 12];
+                let m = [dipole(&x, &qa), dipole(&x, &qb)];
+                let (e, dvdl, v) = ewald::dipole_correction_perturbed(
+                    &x,
+                    [&qa, &qb],
+                    sums,
+                    m,
+                    lambda,
+                    &b,
+                    &settings,
+                    &mut f,
+                )
+                .unwrap();
+                let size = ea.abs() + eb.abs();
+                close(e, mix(ea, eb), size);
+                close(dvdl, eb - ea, size);
+                (0..3).for_each(|d| close(v[d], mix(va[d], vb[d]), size));
+                for ((f, a), b) in f.iter().zip(&fa).zip(&fb) {
+                    (0..3).for_each(|d| close(f[d], mix(a[d], b[d]), 1e3));
+                }
+            }
+        }
+        let one = |sum| ewald::charge_correction(sum, &b, 3.0, 1.5).unwrap();
+        let ((ea, va), (eb, vb)) = (one(1.0), one(-2.0));
+        let (e, dvdl, v) =
+            ewald::charge_correction_perturbed([1.0, -2.0], lambda, &b, 3.0, 1.5).unwrap();
+        close(e, mix(ea, eb), eb.abs());
+        close(dvdl, eb - ea, eb.abs());
+        close(v, mix(va, vb), vb.abs());
     }
 }
 
@@ -256,8 +306,7 @@ fn dipole_correction_derivatives() {
         let run = |x: &[RVec], b: &Matrix3| {
             let mut f = vec![[0.0; 3]; 12];
             let (e, v) =
-                ewald::dipole_correction(x, &q, 0.0, dipole(x, &q), b, &settings, 1.0, &mut f)
-                    .unwrap();
+                ewald::dipole_correction(x, &q, 0.0, dipole(x, &q), b, &settings, &mut f).unwrap();
             (f64::from(e), v, f)
         };
         let (energy, virial, f) = run(&x, &b);
@@ -362,8 +411,7 @@ fn bad_input_is_refused() {
         for geometry in [Geometry::ThreeD, Geometry::ThreeDC] {
             let s = DipoleSettings { geometry, epsilon_r, epsilon_surface };
             let mut f = [[0.0; 3]; 2];
-            let out =
-                ewald::dipole_correction(&x, &[1.0, -1.0], 0.0, [1.0; 3], &b, &s, 1.0, &mut f);
+            let out = ewald::dipole_correction(&x, &[1.0, -1.0], 0.0, [1.0; 3], &b, &s, &mut f);
             assert!(out.is_err(), "{s:?}");
         }
     }

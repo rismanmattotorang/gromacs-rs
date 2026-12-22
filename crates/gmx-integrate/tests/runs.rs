@@ -9,7 +9,7 @@ use gmx_integrate::dynamics::{
     Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice, TrajectoryFrame,
 };
 use gmx_io::cpt::Checkpoint;
-use gmx_io::edr::{Block, EdrFrame, SubBlock};
+use gmx_io::edr::{Block, EdrFrame, SubBlock, block_id};
 use gmx_io::tpr::{InputRec, TprState};
 use gmx_io::{edr, tpr, trr};
 use gmx_testkit::refdata;
@@ -23,6 +23,8 @@ struct Record {
     f: Vec<Vec<RVec>>,
     boxes: Vec<Matrix3>,
     log: String,
+    /// The lines of `dhdl.xvg`.
+    free_energy: String,
     notices: Vec<(i64, Notice)>,
     /// Steps in which a checkpoint is wanted, and what came.
     at: Vec<i64>,
@@ -43,6 +45,10 @@ impl DynamicsOutput for Record {
     }
     fn log(&mut self, text: &str) -> GmxResult<()> {
         self.log += text;
+        Ok(())
+    }
+    fn free_energy(&mut self, line: &str) -> GmxResult<()> {
+        self.free_energy += line;
         Ok(())
     }
     fn wants_checkpoint(&mut self, step: i64, _: bool) -> bool {
@@ -86,14 +92,32 @@ fn compare(name: &str, energy: f64, position: f64, velocity: f64) -> Record {
     compare_run(dynamics, out, name, &state.box_, [energy, position, velocity])
 }
 
-/// The blocks about distance and orientation restraints.
-fn compare_blocks(ours: &[Block], theirs: &[Block], what: &str) {
+/// The blocks about distance and orientation restraints, and those with differences and
+/// derivatives of the energy to λ, which are differences of energies up to `energy`.
+fn compare_blocks(ours: &[Block], theirs: &[Block], energy: f64, what: &str) {
+    let close = |a: &[f64], b: &[f64]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= energy)
+    };
     assert_eq!(ours.len(), theirs.len(), "{what}");
     for (a, b) in ours.iter().zip(theirs) {
         assert_eq!((a.id, a.sub.len()), (b.id, b.sub.len()), "{what}");
+        let id = a.id;
         for (a, b) in a.sub.iter().zip(&b.sub) {
-            let (SubBlock::Float(a), SubBlock::Float(b)) = (a, b) else {
-                panic!("{what}: {a:?} {b:?}")
+            let (a, b) = match (a, b) {
+                (SubBlock::Float(a), SubBlock::Float(b)) if id == block_id::DH_RAW => {
+                    let [a, b] = [a, b].map(|v| v.iter().map(|&v| v.into()).collect::<Vec<_>>());
+                    assert!(close(&a, &b), "{what}: {a:?} {b:?}");
+                    continue;
+                }
+                (SubBlock::Float(a), SubBlock::Float(b)) => (a, b),
+                (SubBlock::Double(a), SubBlock::Double(b)) => {
+                    assert!(close(a, b), "{what}: {a:?} {b:?}");
+                    continue;
+                }
+                _ => {
+                    assert_eq!(a, b, "{what}");
+                    continue;
+                }
             };
             let d = difference(a, b);
             println!("{what}: block {d:.1e}");
@@ -123,12 +147,26 @@ fn compare_run(
     let volume = f64::from(b[0][0] * b[1][1] * b[2][2]);
     // From kJ/mol to bar.
     let to_pressure = 2.0 * 16.6054 / volume;
+    let small = name.contains("nmr") || name.contains("fep");
     let bound = |unit: &str, value: f64| match unit {
         "kJ/mol" => energy * largest,
         "bar" => energy * largest * to_pressure,
         "bar nm" => 2.0 * energy * largest * to_pressure * f64::from(b[2][2]),
         // Temperatures of small groups, for one.
         _ => 5.0 * energy * value.abs() + 1e-7,
+    };
+    // The perturbed systems have 60 molecules, so that the largest energy is small. Rounding of
+    // the positions, 2e-7 nm, is a force of m * 0.2 nm/ps² in a constraint of 0.1 nm, which is
+    // 0.01 kJ/mol in the virial for a mass of 1 u. All atoms of state B have 10 u.
+    let virial_factor = |term: &str| {
+        let virial = ["Vir", "Pres", "#Surf"].iter().any(|start| term.starts_with(start));
+        match name {
+            _ if !virial => 1.0,
+            "fep-a-to-b" | "fep-sd" | "fep-vv" => 15.0,
+            _ if name.contains("fep-lengths") => 15.0,
+            _ if name.contains("fep") => 5.0,
+            _ => 1.0,
+        }
     };
     for (i, term) in names.iter().enumerate() {
         for (a, b) in out.frames.iter().zip(&want.frames) {
@@ -140,13 +178,15 @@ fn compare_run(
                 continue;
             }
             let (ours, theirs) = (a.energies[i].e, b.energies[i].e);
-            // In these small systems with boxes of 4 nm, what is left of the constraints is the
-            // rounding of the positions, 2e-7 nm, relative to a bond of 0.1 nm.
-            let limit = if term.name == "Constr. rmsd" && name.contains("nmr") {
-                bound(&term.unit, theirs).max(5e-7)
+            // In these small systems with boxes of 3 or 4 nm, what is left of the constraints is
+            // the rounding of the positions, 2e-7 nm, relative to a bond of 0.1 nm: in the
+            // perturbed ones there are only five.
+            let limit = if term.name == "Constr. rmsd" && small {
+                bound(&term.unit, theirs).max(if name.contains("fep") { 2.5e-6 } else { 5e-7 })
             } else {
                 bound(&term.unit, theirs)
             };
+            let limit = limit * virial_factor(&term.name);
             assert!(
                 (ours - theirs).abs() <= limit,
                 "{name}, step {}, {}: {ours} instead of {theirs}, bound {limit:.1e}",
@@ -155,7 +195,9 @@ fn compare_run(
             );
             if nsum > 0 {
                 let sums = (a.energies[i].esum, b.energies[i].esum);
-                let limit = f64::from(nsum) * bound(&term.unit, sums.1 / f64::from(nsum));
+                let limit = f64::from(nsum)
+                    * bound(&term.unit, sums.1 / f64::from(nsum))
+                    * virial_factor(&term.name);
                 assert!(
                     (sums.0 - sums.1).abs() <= limit,
                     "{name}, step {}, sum of {}: {sums:?}, bound {limit:.1e}",
@@ -166,13 +208,31 @@ fn compare_run(
         }
     }
     for (a, b) in out.frames.iter().zip(&want.frames) {
-        compare_blocks(&a.blocks, &b.blocks, &format!("{name}, step {}", a.step));
+        compare_blocks(&a.blocks, &b.blocks, energy * largest, &format!("{name}, step {}", a.step));
+    }
+    if path("xvg").exists() {
+        let text = std::fs::read_to_string(path("xvg")).unwrap();
+        let theirs = text.lines().filter(|l| !l.starts_with('@'));
+        assert_eq!(out.free_energy.lines().count(), theirs.clone().count(), "{name}");
+        for (a, b) in out.free_energy.lines().zip(theirs) {
+            let (a, b): (Vec<_>, Vec<_>) =
+                (a.split_whitespace().collect(), b.split_whitespace().collect());
+            assert_eq!((a.len(), a[0]), (b.len(), b[0]), "{name}");
+            for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+                let d = a.parse::<f64>().unwrap() - b.parse::<f64>().unwrap();
+                assert!(d.abs() <= energy * largest, "{name}: column {i}, {a} instead of {b}");
+            }
+        }
+    } else {
+        assert!(out.free_energy.is_empty(), "{name}");
     }
     let theirs = trr::read_file(&path("trr")).unwrap();
     assert_eq!((out.x.len(), out.v.len()), (theirs.len(), theirs.len()));
     for (frame, (x, v)) in theirs.iter().zip(out.x.iter().zip(&out.v)) {
         let x = rms(x, &frame.x.as_ref().unwrap().to_f32());
         let v = rms(v, &frame.v.as_ref().unwrap().to_f32());
+        // The same rounding, over a step of 0.001 ps.
+        let velocity = if name.starts_with("fep") { 2.0 * velocity } else { velocity };
         println!("{name}, step {}: positions {x:.1e}, velocities {v:.1e}", frame.step);
         assert!(x < position && v < velocity, "{name}: {x} {v}");
     }
@@ -210,6 +270,30 @@ runs! {
     avek_nve: "avek-nve",
     bd: "bd",
     bd_friction: "bd-friction",
+    fep_a_to_b: "fep-a-to-b",
+    fep_cmap: "fep-cmap",
+    fep_coul: "fep-coul",
+    fep_counter_charge: "fep-counter-charge",
+    fep_frozen: "fep-frozen",
+    fep_gapsys: "fep-gapsys",
+    fep_intramol: "fep-intramol",
+    fep_lengths_md: "fep-lengths-md",
+    fep_lengths_shake: "fep-lengths-shake",
+    fep_lengths_vv: "fep-lengths-vv",
+    fep_linear: "fep-linear",
+    fep_ljpme: "fep-ljpme",
+    fep_net_charge: "fep-net-charge",
+    fep_posres: "fep-posres",
+    fep_relative: "fep-relative",
+    fep_restraints: "fep-restraints",
+    fep_sd: "fep-sd",
+    fep_slab: "fep-slab",
+    fep_slow_lincs: "fep-slow-lincs",
+    fep_together: "fep-together",
+    fep_vdw: "fep-vdw",
+    fep_vdw_alone: "fep-vdw-alone",
+    fep_vv: "fep-vv",
+    fep_vv_mttk: "fep-vv-mttk",
     md_angular_solute: "md-angular-solute",
     md_annealing: "md-annealing",
     md_berendsen: "md-berendsen",
@@ -378,6 +462,7 @@ continued! {
     cpt_bd: "cpt-bd", 0.0;
     cpt_cosine: "cpt-cosine", 1e-6;
     cpt_deform: "cpt-deform", 1e-7;
+    cpt_fep: "cpt-fep", 0.0;
     cpt_md: "cpt-md", 0.0;
     cpt_nmr: "cpt-nmr", 1e-3;
     cpt_sd: "cpt-sd", 0.0;
@@ -403,6 +488,31 @@ fn md_nmr_linked() {
     let out = compare("md-nmr-linked", 5e-5, 1e-6, 1.5e-4);
     assert_eq!(out.frames.len(), 21);
     assert_eq!(out.frames.iter().filter(|f| f.energies.is_empty()).count(), 16);
+}
+
+/// λ grows with the steps, with the masses, and is in the log as `mdrun` writes it.
+#[test]
+fn fep_slow_growth() {
+    let out = compare("fep-slow-growth", 2e-5, 1e-6, 1.5e-4);
+    let line = |when: &str, lambda: &str| {
+        format!("{when} vector of lambda components:[ {}]\n", format!("    {lambda} ").repeat(7))
+    };
+    assert!(out.log.contains(&line("Initial", "0.2500")), "{}", out.log);
+    for lambda in ["0.2500", "0.6500"] {
+        assert!(out.log.contains(&(line("Current", lambda) + "\n")), "{}", out.log);
+    }
+}
+
+/// The forces of the constraints, with their rounding, are in dV/dλ when lengths change.
+#[test]
+fn fep_lengths_sd() {
+    compare("fep-lengths-sd", 5e-5, 1e-6, 1.5e-4);
+}
+
+/// Velocities are displacements over a step of 0.00005 ps.
+#[test]
+fn fep_bd() {
+    compare("fep-bd", 2e-5, 1e-6, 1.5e-3);
 }
 
 /// SHAKE stops at a tolerance, sometimes one iteration earlier or later.
@@ -476,12 +586,13 @@ fn what_is_missing_is_refused() {
         Dynamics::new(ir, mtop, state, options(), &mut ()).map(|_| ())
     };
     new(&ir, &mtop, &state).unwrap();
-    let changes: [fn(&mut InputRec); 5] = [
+    let changes: [fn(&mut InputRec); 6] = [
         // Steepest descent.
         |ir| ir.e_i = 1,
         // Velocity Verlet with the Parrinello-Rahman barostat.
         |ir| (ir.e_i, ir.epc) = (10, 2),
         |ir| ir.sim_temp = true,
+        |ir| ir.expanded = true,
         |ir| ir.e_swap_coords = 1,
         |ir| ir.imd = true,
     ];

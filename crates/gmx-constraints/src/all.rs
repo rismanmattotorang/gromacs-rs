@@ -347,6 +347,18 @@ impl Constraints {
         Ok(())
     }
 
+    /// Changes the masses, when they depend on λ. Atoms of SETTLE have no perturbed masses.
+    ///
+    /// # Errors
+    /// `InvalidInput` for another number of atoms than in [`Self::set_atoms`].
+    pub fn set_inverse_masses(&mut self, inverse_masses: &[f32]) -> GmxResult<()> {
+        if inverse_masses.len() != self.inverse_masses.len() {
+            return Err(bad("masses of another number of atoms"));
+        }
+        self.inverse_masses.copy_from_slice(inverse_masses);
+        Ok(())
+    }
+
     /// Corrects positions `xprime` that an update from `x` led to, and the velocities `v`
     /// with the displacement (`apply` for positions).
     ///

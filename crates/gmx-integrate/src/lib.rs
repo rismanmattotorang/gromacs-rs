@@ -22,6 +22,7 @@ pub mod dynamics;
 pub mod energy;
 pub mod forces;
 pub mod kinetic;
+pub mod lambda;
 pub mod leapfrog;
 pub mod update;
 pub mod verlet_buffer;

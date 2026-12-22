@@ -68,6 +68,24 @@ mod sys {
             energy_virial: *mut f32,
             f3: *mut f32,
         ) -> c_int;
+        pub(super) fn gmxo_ewald_perturbed(
+            k3: *const c_int,
+            slab: c_int,
+            n: c_int,
+            box9: *const f32,
+            beta: f32,
+            epsilon_r: f32,
+            epsilon_surface: f32,
+            lambda: f32,
+            qsum2: *const f64,
+            mu6: *const f32,
+            x3: *const f32,
+            q_a: *const f32,
+            q_b: *const f32,
+            results: *mut f32,
+            f3: *mut f32,
+            dipole_f3: *mut f32,
+        ) -> c_int;
     }
 }
 
@@ -340,4 +358,78 @@ pub fn ewald_dipole(
         return Err(api("ewald_LRcorrection failed in GROMACS"));
     }
     Ok((ev[0], [ev[1], ev[2], ev[3]], f))
+}
+
+/// What [`ewald_perturbed`] needs besides [`PmeInput`], whose charges are those of state A.
+#[derive(Debug, Clone, Copy)]
+pub struct EwaldPerturbation<'a> {
+    /// Charges in state B.
+    pub charge_b: &'a [f32],
+    /// The λ of the charges.
+    pub lambda: f32,
+    /// Net charges, for the corrections.
+    pub qsum: [f64; 2],
+    /// Dipoles (debye).
+    pub dipole: [RVec; 2],
+    /// The correction for the dipole is that of a slab.
+    pub slab: bool,
+    /// Permittivity at the surface.
+    pub epsilon_surface: f32,
+}
+
+/// Energy, dV/dλ and virial of the reciprocal sum, of the net charge and of the dipole, and
+/// the forces of the first and the last (`do_ewald`, `ewald_charge_correction`,
+/// `ewald_LRcorrection`).
+///
+/// # Errors
+/// `Api` when the input is inconsistent or GROMACS threw.
+#[allow(clippy::type_complexity)]
+pub fn ewald_perturbed(
+    input: &PmeInput<'_>,
+    p: &EwaldPerturbation<'_>,
+) -> GmxResult<([(f32, f32, Matrix3); 3], [Vec<RVec>; 2])> {
+    let _serial = serial();
+    let len = input.x.len();
+    if !box_ok(&input.box_)
+        || input.coefficient.len() != len
+        || p.charge_b.len() != len
+        || input.grid.iter().any(|&k| k == 0 || k > 64)
+    {
+        return Err(api("inconsistent Ewald input"));
+    }
+    let n = c_int::try_from(len).map_err(|_| api("too many atoms"))?;
+    let k = input.grid.map(|k| k as c_int);
+    let mut results = [0.0_f32; 33];
+    let mut f = [vec![[0.0; 3]; len], vec![[0.0; 3]; len]];
+    let [f_sum, f_dipole] = &mut f;
+    // SAFETY: arrays of n atoms, two net charges, two dipoles, 3 x 11 results; the tables
+    // have at least two waves.
+    let rc = unsafe {
+        sys::gmxo_ewald_perturbed(
+            k.as_ptr(),
+            c_int::from(p.slab),
+            n,
+            input.box_.as_ptr().cast(),
+            input.beta,
+            input.epsilon_r,
+            p.epsilon_surface,
+            p.lambda,
+            p.qsum.as_ptr(),
+            p.dipole.as_ptr().cast(),
+            input.x.as_ptr().cast(),
+            input.coefficient.as_ptr(),
+            p.charge_b.as_ptr(),
+            results.as_mut_ptr(),
+            f_sum.as_mut_ptr().cast(),
+            f_dipole.as_mut_ptr().cast(),
+        )
+    };
+    if rc != 0 {
+        return Err(api("the perturbed Ewald sum failed in GROMACS"));
+    }
+    let part = |i: usize| {
+        let r = &results[11 * i..11 * (i + 1)];
+        (r[0], r[1], matrix(&r[2..]))
+    };
+    Ok(([part(0), part(1), part(2)], f))
 }
