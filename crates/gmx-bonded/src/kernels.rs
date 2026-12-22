@@ -45,11 +45,12 @@
 //! kept. The elementary functions (`acos`, `sin`, `cos`, `exp`, `log`, `atan2`) come from
 //! the platform's C library on both sides, so equality is per machine.
 
+use crate::tab::BondedTables;
 use gmx_core::math::{cross, dot, sub};
 use gmx_core::pbc::{CENTRAL_SHIFT_INDEX, NUM_SHIFT_VECTORS, Pbc};
 use gmx_core::units::{DEG2RAD, ONE_4PI_EPS0};
 use gmx_core::{GmxError, GmxResult, RVec};
-use gmx_topology::{IParams, InteractionFunction};
+use gmx_topology::{CmapGrid, IParams, InteractionFunction};
 
 /// What a kernel computes besides forces (`BondedKernelFlavor`, without the SIMD flavour).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,37 +64,37 @@ pub enum Flavor {
 }
 
 impl Flavor {
-    const fn virial(self) -> bool {
+    pub(crate) const fn virial(self) -> bool {
         matches!(self, Self::ForcesAndVirialAndEnergy)
     }
-    const fn energy(self) -> bool {
+    pub(crate) const fn energy(self) -> bool {
         matches!(self, Self::ForcesAndVirialAndEnergy | Self::ForcesAndEnergy)
     }
 }
 
 const FLOAT_EPS: f32 = 1.192_092_9e-7;
 
-struct Ctx<'a> {
-    x: &'a [RVec],
+pub(crate) struct Ctx<'a> {
+    pub(crate) x: &'a [RVec],
     charge: &'a [f32],
-    f: &'a mut [RVec],
-    fshift: &'a mut [RVec],
-    pbc: Option<&'a Pbc>,
-    virial: bool,
+    pub(crate) f: &'a mut [RVec],
+    pub(crate) fshift: &'a mut [RVec],
+    pub(crate) pbc: Option<&'a Pbc>,
+    pub(crate) virial: bool,
     energy: bool,
-    lambda: f32,
-    dvdl: &'a mut f32,
+    pub(crate) lambda: f32,
+    pub(crate) dvdl: &'a mut f32,
     /// Set when a minimum-image shift had no shift vector (see [`Ctx::dx`]).
     bad_shift: std::cell::Cell<bool>,
 }
 
 #[inline]
-fn d(v: f32) -> f64 {
+pub(crate) fn d(v: f32) -> f64 {
     f64::from(v)
 }
 
 #[inline]
-fn invsqrt(x: f32) -> f32 {
+pub(crate) fn invsqrt(x: f32) -> f32 {
     1.0 / x.sqrt()
 }
 
@@ -104,7 +105,7 @@ fn norm(a: RVec) -> f32 {
 
 /// `1 - lambda`, written `1.0 - lambda` upstream: one double operation rounded to single.
 #[inline]
-fn one_minus(lambda: f32) -> f32 {
+pub(crate) fn one_minus(lambda: f32) -> f32 {
     (1.0_f64 - d(lambda)) as f32
 }
 
@@ -113,14 +114,14 @@ fn deg2rad(v: f32) -> f32 {
     (d(v) * DEG2RAD) as f32
 }
 
-fn bad_params(what: &str) -> GmxError {
+pub(crate) fn bad_params(what: &str) -> GmxError {
     GmxError::InvalidInput(format!("interaction parameters are not of the kind `{what}`"))
 }
 
 impl Ctx<'_> {
     /// `pbc_rvec_sub`.
     #[inline]
-    fn dx(&self, i: usize, j: usize) -> (RVec, usize) {
+    pub(crate) fn dx(&self, i: usize, j: usize) -> (RVec, usize) {
         match self.pbc {
             Some(pbc) => {
                 let (dx, s) = pbc.dx_aiuc(self.x[i], self.x[j]);
@@ -143,7 +144,7 @@ impl Ctx<'_> {
 
     /// `spreadBondForces`.
     #[inline]
-    fn spread_bond(&mut self, fbond: f32, dx: RVec, ai: usize, aj: usize, ki: usize) {
+    pub(crate) fn spread_bond(&mut self, fbond: f32, dx: RVec, ai: usize, aj: usize, ki: usize) {
         for m in 0..3 {
             let fij = fbond * dx[m];
             self.f[ai][m] += fij;
@@ -157,7 +158,14 @@ impl Ctx<'_> {
 
     /// Adds the three forces of an angle and their shift forces.
     #[inline]
-    fn spread_angle(&mut self, a: [usize; 3], t: [usize; 2], f_i: RVec, f_j: RVec, f_k: RVec) {
+    pub(crate) fn spread_angle(
+        &mut self,
+        a: [usize; 3],
+        t: [usize; 2],
+        f_i: RVec,
+        f_j: RVec,
+        f_k: RVec,
+    ) {
         for m in 0..3 {
             self.f[a[0]][m] += f_i[m];
             self.f[a[1]][m] += f_j[m];
@@ -178,7 +186,7 @@ impl Ctx<'_> {
 
     /// `bond_angle`: the angle i-j-k, its cosine, both bond vectors and their shifts.
     #[inline]
-    fn bond_angle(&self, ai: usize, aj: usize, ak: usize) -> Angle {
+    pub(crate) fn bond_angle(&self, ai: usize, aj: usize, ak: usize) -> Angle {
         let (r_ij, t1) = self.dx(ai, aj);
         let (r_kj, t2) = self.dx(ak, aj);
         let cos_theta = cos_angle(r_ij, r_kj);
@@ -187,7 +195,7 @@ impl Ctx<'_> {
 
     /// `dih_angle`.
     #[inline]
-    fn dih_angle(&self, a: [usize; 4]) -> Dihedral {
+    pub(crate) fn dih_angle(&self, a: [usize; 4]) -> Dihedral {
         let (r_ij, t1) = self.dx(a[0], a[1]);
         let (r_kj, t2) = self.dx(a[2], a[1]);
         let (r_kl, _) = self.dx(a[2], a[3]);
@@ -204,7 +212,7 @@ impl Ctx<'_> {
     }
 
     /// `do_dih_fup`.
-    fn dih_fup(&mut self, a: [usize; 4], ddphi: f32, g: &Dihedral) {
+    pub(crate) fn dih_fup(&mut self, a: [usize; 4], ddphi: f32, g: &Dihedral) {
         let iprm = dot(g.m, g.m);
         let iprn = dot(g.n, g.n);
         let nrkj2 = dot(g.r_kj, g.r_kj);
@@ -264,7 +272,7 @@ impl Ctx<'_> {
     /// The force part shared by the angle kernels that divide by the squared lengths
     /// (Urey-Bradley, quartic).
     #[inline]
-    fn angle_forces_div(&mut self, a: [usize; 3], g: &Angle, dvdt: f32) {
+    pub(crate) fn angle_forces_div(&mut self, a: [usize; 3], g: &Angle, dvdt: f32) {
         let cos_theta2 = g.cos_theta * g.cos_theta;
         if cos_theta2 < 1.0 {
             let st = dvdt * invsqrt(1.0 - cos_theta2);
@@ -287,24 +295,24 @@ impl Ctx<'_> {
     }
 }
 
-struct Angle {
-    theta: f32,
-    cos_theta: f32,
-    r_ij: RVec,
-    r_kj: RVec,
-    t1: usize,
-    t2: usize,
+pub(crate) struct Angle {
+    pub(crate) theta: f32,
+    pub(crate) cos_theta: f32,
+    pub(crate) r_ij: RVec,
+    pub(crate) r_kj: RVec,
+    pub(crate) t1: usize,
+    pub(crate) t2: usize,
 }
 
-struct Dihedral {
-    phi: f32,
-    r_ij: RVec,
-    r_kj: RVec,
-    r_kl: RVec,
-    m: RVec,
-    n: RVec,
-    t1: usize,
-    t2: usize,
+pub(crate) struct Dihedral {
+    pub(crate) phi: f32,
+    pub(crate) r_ij: RVec,
+    pub(crate) r_kj: RVec,
+    pub(crate) r_kl: RVec,
+    pub(crate) m: RVec,
+    pub(crate) n: RVec,
+    pub(crate) t1: usize,
+    pub(crate) t2: usize,
 }
 
 /// `cos_angle`: the cosine of the angle between two vectors, with double intermediates.
@@ -353,7 +361,7 @@ fn harmonic_params(p: &IParams) -> GmxResult<(f32, f32, f32, f32)> {
 }
 
 #[inline]
-fn u(i: i32) -> usize {
+pub(crate) fn u(i: i32) -> usize {
     i as usize
 }
 
@@ -1235,6 +1243,7 @@ fn kernel(ftype: InteractionFunction) -> Option<Kernel> {
         F::RestraintBonds => restraint_bonds,
         F::Angles => angles,
         F::Gromos96Angles => g96angles,
+        F::RestrictedBendingPotential => crate::restcbt::restrangles,
         F::LinearAngles => linear_angles,
         F::CrossBondBonds => cross_bond_bond,
         F::CrossBondAngles => cross_bond_angle,
@@ -1242,6 +1251,8 @@ fn kernel(ftype: InteractionFunction) -> Option<Kernel> {
         F::QuarticAngles => quartic_angles,
         F::ProperDihedrals | F::PeriodicImproperDihedrals => pdihs,
         F::RyckaertBellemansDihedrals | F::FourierDihedrals => rbdihs,
+        F::RestrictedTorsionPotential => crate::restcbt::restrdihs,
+        F::CombinedBendingTorsionPotential => crate::restcbt::cbtdihs,
         F::ImproperDihedrals => idihs,
         F::Polarization => polarize,
         F::AnharmonicPolarization => anharm_polarize,
@@ -1296,6 +1307,90 @@ pub fn calculate_simple_bond(
             ftype.info().name
         )));
     };
+    with_list(ftype, iatoms, iparams, x, charge, f, fshift, pbc, lambda, dvdlambda, flavor, |c| {
+        k(c, iatoms, iparams)
+    })
+}
+
+/// The CMAP energy correction (`cmap_dihs`) of one interaction list; `grids` are the
+/// correction maps the parameters refer to. Otherwise as [`calculate_simple_bond`].
+///
+/// # Errors
+/// As [`calculate_simple_bond`]; also for a parameter that names no usable grid, for A and
+/// B grids of different size, and for an undefined torsion angle (three atoms on a line),
+/// which upstream converts to a grid index.
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_cmap(
+    iatoms: &[i32],
+    iparams: &[IParams],
+    grids: &[CmapGrid],
+    x: &[RVec],
+    f: &mut [RVec],
+    fshift: &mut [RVec],
+    pbc: Option<&Pbc>,
+    lambda: f32,
+    dvdlambda: &mut f32,
+    flavor: Flavor,
+) -> GmxResult<f32> {
+    let ftype = InteractionFunction::DihedralEnergyCorrectionMap;
+    with_list(ftype, iatoms, iparams, x, &[], f, fshift, pbc, lambda, dvdlambda, flavor, |c| {
+        crate::cmap::cmap_dihs(c, iatoms, iparams, grids)
+    })
+}
+
+/// Tabulated bonds, angles and dihedrals (`tab_bonds`, `tab_angles`, `tab_dihs`) of one
+/// interaction list. Otherwise as [`calculate_simple_bond`].
+///
+/// # Errors
+/// As [`calculate_simple_bond`]; also [`GmxError::Range`] for a distance or angle beyond
+/// the table (a fatal error upstream) and `InvalidInput` for a missing table.
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_tabulated(
+    ftype: InteractionFunction,
+    iatoms: &[i32],
+    iparams: &[IParams],
+    tables: &BondedTables,
+    x: &[RVec],
+    f: &mut [RVec],
+    fshift: &mut [RVec],
+    pbc: Option<&Pbc>,
+    lambda: f32,
+    dvdlambda: &mut f32,
+    flavor: Flavor,
+) -> GmxResult<f32> {
+    use InteractionFunction as F;
+    let k = match ftype {
+        F::TabulatedBonds | F::TabulatedBondsNoCoupling => crate::tab::tab_bonds,
+        F::TabulatedAngles => crate::tab::tab_angles,
+        F::TabulatedDihedrals => crate::tab::tab_dihs,
+        _ => {
+            return Err(GmxError::InvalidInput(format!(
+                "{} is not a tabulated interaction",
+                ftype.info().name
+            )));
+        }
+    };
+    with_list(ftype, iatoms, iparams, x, &[], f, fshift, pbc, lambda, dvdlambda, flavor, |c| {
+        k(c, iatoms, iparams, tables)
+    })
+}
+
+/// Checks the list against the arrays, runs a kernel on it and reports an unusable shift.
+#[allow(clippy::too_many_arguments)]
+fn with_list(
+    ftype: InteractionFunction,
+    iatoms: &[i32],
+    iparams: &[IParams],
+    x: &[RVec],
+    charge: &[f32],
+    f: &mut [RVec],
+    fshift: &mut [RVec],
+    pbc: Option<&Pbc>,
+    lambda: f32,
+    dvdlambda: &mut f32,
+    flavor: Flavor,
+    run: impl FnOnce(&mut Ctx) -> GmxResult<f32>,
+) -> GmxResult<f32> {
     let stride = ftype.num_atoms() + 1;
     if !iatoms.len().is_multiple_of(stride) {
         return Err(GmxError::InvalidInput(format!(
@@ -1339,7 +1434,7 @@ pub fn calculate_simple_bond(
         dvdl: dvdlambda,
         bad_shift: std::cell::Cell::new(false),
     };
-    let energy = k(&mut ctx, iatoms, iparams)?;
+    let energy = run(&mut ctx)?;
     if ctx.bad_shift.get() {
         return Err(GmxError::InvalidInput(
             "two atoms of a bonded interaction are too many periodic images apart for a shift vector; make molecules whole first".into(),
