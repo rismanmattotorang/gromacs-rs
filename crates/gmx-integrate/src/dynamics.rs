@@ -56,6 +56,7 @@ use gmx_constraints::all::{
 };
 use gmx_core::pbc::{Pbc, PbcType, correct_box};
 use gmx_core::{GmxResult, Matrix3, RVec};
+use gmx_io::cpt::{Checkpoint, EnergyHistory};
 use gmx_io::edr::{EdrFrame, EnergyName};
 use gmx_io::tpr::{InputRec, TprState};
 use gmx_topology::mtop::AtomGroupType;
@@ -97,6 +98,9 @@ use crate::{
     Acceleration, LeapfrogStep, PressureCoupling, SimdUpdate, TemperatureCoupling, do_per_step,
     update_md,
 };
+
+mod checkpoint;
+pub use checkpoint::Continuation;
 
 const ZERO: Matrix3 = [[0.0; 3]; 3];
 /// Inverse mass of atoms that are frozen in all dimensions, so that constraints do not
@@ -161,8 +165,21 @@ pub trait DynamicsOutput {
     fn log(&mut self, text: &str) -> GmxResult<()> {
         Ok(())
     }
-    /// The state that the last step starts from: what the final structure and the checkpoint
-    /// at the end have. [`Dynamics::state`] is one update further afterwards.
+    /// Whether to write a checkpoint in this step. This is asked in steps with a search for
+    /// pairs, but for the first step, and in the `last` one.
+    fn wants_checkpoint(&mut self, step: i64, last: bool) -> bool {
+        false
+    }
+    /// A checkpoint, before any other output of its step. The names of program, version,
+    /// host, the times and the output files are empty.
+    ///
+    /// # Errors
+    /// Ends the run.
+    fn checkpoint(&mut self, checkpoint: Checkpoint) -> GmxResult<()> {
+        Ok(())
+    }
+    /// The state that the last step starts from, which is the final structure and what the
+    /// checkpoint at the end has. [`Dynamics::state`] is one update further afterwards.
     ///
     /// # Errors
     /// Ends the run.
@@ -192,6 +209,10 @@ pub struct DynamicsState {
     pub nose_hoover: NoseHooverState,
     /// Pressure at the last coupling step, for Parrinello-Rahman coupling (`pres_prev`).
     pub pressure_previous: Matrix3,
+    /// Virial of the constraints in the last step, for MTTK coupling (`svir_prev`).
+    pub constraint_virial_previous: Matrix3,
+    /// Virial of the forces in the last step, for MTTK coupling (`fvir_prev`).
+    pub force_virial_previous: Matrix3,
 }
 
 /// Properties of the atoms that do not change (`MDAtoms`).
@@ -367,6 +388,8 @@ struct Globals {
     stop_com: bool,
     /// The kinetic energy at full step includes the scaling by the thermostat.
     scaled: bool,
+    /// The kinetic energies are there already (`CGLO_READEKIN`).
+    known: bool,
 }
 
 /// What a step has to do.
@@ -440,6 +463,11 @@ pub struct Dynamics<'a> {
     xprime: Vec<RVec>,
     step: i64,
     steps_done: i64,
+    /// The run goes on from a checkpoint.
+    resumed: bool,
+    /// The kinetic energies of the start are those of the checkpoint (`hasReadEkinState`).
+    kinetic_energies_read: bool,
+    history: EnergyHistory,
 }
 
 fn com_mode(ir: &InputRec) -> GmxResult<ComRemovalMode> {
@@ -541,6 +569,18 @@ impl<'a> Dynamics<'a> {
         options: DynamicsOptions,
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<Self> {
+        let mut run = Self::prepare(ir, mtop, start, options)?;
+        run.start(out)?;
+        Ok(run)
+    }
+
+    /// The run before anything is computed.
+    fn prepare(
+        ir: &'a InputRec,
+        mtop: &'a Mtop,
+        start: &TprState,
+        options: DynamicsOptions,
+    ) -> GmxResult<Self> {
         check_supported(ir)?;
         let forces = ForceCalculator::new(ir, mtop)?;
         let atoms = Atoms::new(ir, mtop)?;
@@ -595,6 +635,8 @@ impl<'a> Dynamics<'a> {
                 ..NoseHooverState::default()
             },
             pressure_previous: ZERO,
+            constraint_virial_previous: ZERO,
+            force_virial_previous: ZERO,
         };
         let mut constraints = Constraints::new(mtop, constraint_settings(ir, &options)?)?;
         if let Some(c) = &mut constraints {
@@ -614,7 +656,7 @@ impl<'a> Dynamics<'a> {
             mtop.groups.groups[com_kind as usize].len(),
             &(0..n).map(|i| u16::from(mtop.groups.group_of(com_kind, i))).collect::<Vec<_>>(),
         )?;
-        let mut run = Self {
+        Ok(Self {
             ir,
             mtop,
             options,
@@ -650,13 +692,14 @@ impl<'a> Dynamics<'a> {
             xprime: state.x.clone(),
             step: ir.init_step,
             steps_done: 0,
+            resumed: false,
+            kinetic_energies_read: false,
+            history: EnergyHistory::default(),
             state,
             atoms,
             forces,
             constraints,
-        };
-        run.start(out)?;
-        Ok(run)
+        })
     }
 
     /// What is done before the first step.
@@ -684,8 +727,9 @@ impl<'a> Dynamics<'a> {
             }
         }
         let vv = self.is_velocity_verlet();
+        let known = self.kinetic_energies_read;
         let globals =
-            Globals { reduce: true, temperature: true, pressure: vv, ..Globals::default() };
+            Globals { reduce: true, temperature: true, pressure: vv, known, ..Globals::default() };
         let b = self.state.barostat.box_;
         if self.com_mode != ComRemovalMode::No && !ir.continuation {
             let first = Globals { stop_com: true, temperature: false, ..globals };
@@ -798,11 +842,12 @@ impl<'a> Dynamics<'a> {
     fn globals(&mut self, what: Globals, step: i64, last_box: &Matrix3) -> GmxResult<()> {
         let ir = self.ir;
         // Else from velocities at half steps.
+        let known = what.known;
         let full_step =
-            ir.e_i == integrator::VV || (ir.e_i == integrator::VV_AVEK && what.pressure);
+            ir.e_i == integrator::VV || (ir.e_i == integrator::VV_AVEK && what.pressure) || known;
         let leap_frog = matches!(ir.e_i, integrator::MD | integrator::SD);
         let state = &self.state;
-        if what.temperature {
+        if what.temperature && !known {
             let flow = if ir.cos_accel != 0.0 {
                 FlowProfile::Cosine { vcos: self.vcos }
             } else if self.deform.is_some() {
@@ -825,7 +870,7 @@ impl<'a> Dynamics<'a> {
             self.com.accumulate(&self.atoms.mass, &self.atoms.com, &state.x, &state.v)?;
         }
         if what.reduce {
-            if self.deform.is_some() && what.temperature {
+            if self.deform.is_some() && what.temperature && !known {
                 let old = self.old_ekin_uncorrected;
                 correct_for_flow_momentum(&mut self.groups, &self.kinetic, full_step, old)?;
             }
@@ -937,7 +982,7 @@ impl<'a> Dynamics<'a> {
         let (ir, at) = (self.ir, &self.intervals);
         let first = self.steps_done == 0;
         let last = stop || self.steps_done == ir.nsteps;
-        let log = do_per_step(step, at.log) || first || last;
+        let log = do_per_step(step, at.log) || (first && !self.resumed) || last;
         let energy_output = do_per_step(step, at.energy) || last;
         let calc_energy_step = do_per_step(step, at.calc_energy);
         let energy = calc_energy_step || energy_output || log;
@@ -1005,7 +1050,17 @@ impl<'a> Dynamics<'a> {
         if self.is_velocity_verlet() {
             self.verlet_first_half(step, first, &plan, out)?;
         }
+        let may_stop_here = (search || ir.nstlist == 0) && !first || plan.last && !first;
+        if may_stop_here && out.wants_checkpoint(step, plan.last) {
+            out.checkpoint(self.checkpoint(step, t)?)?;
+        }
         self.write_trajectory(step, t, out)?;
+        if first && self.resumed && self.pressure_options.pcoupl == PressureCoupling::Mttk {
+            // They come from the first half step, which is not done again. The coupling of
+            // this step does not get their sum, though (F-79).
+            self.constraint_virial = self.state.constraint_virial_previous;
+            self.step_forces.virial = self.state.force_virial_previous;
+        }
         if plan.last {
             out.last_state(step, t, &self.state)?;
         }
@@ -1057,6 +1112,7 @@ impl<'a> Dynamics<'a> {
                     pressure: plan.virial,
                     stop_com: plan.stop_com,
                     scaled: false,
+                    known: false,
                 };
                 self.globals(what, step, &last_box)?;
                 if plan.stop_com {
@@ -1353,8 +1409,29 @@ impl<'a> Dynamics<'a> {
         plan: &Plan,
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<()> {
-        let ir = self.ir;
-        let average = ir.e_i == integrator::VV_AVEK;
+        // A run that goes on from a checkpoint has done this half step already.
+        if !(first && self.resumed) {
+            self.verlet_first_update(step, first, plan, out)?;
+        }
+        self.conserved = self.coupling_energy()?;
+        if self.ir.e_i != integrator::VV_AVEK {
+            self.last_ekin = self.energies.term[F::KineticEnergy.index()];
+        }
+        // Only a correction of the pressure too is part of the potential of the system.
+        if !matches!(self.ir.e_disp_corr, 1 | 3) {
+            self.conserved -= self.energies.term[F::DispersionCorrection.index()];
+        }
+        Ok(())
+    }
+
+    fn verlet_first_update(
+        &mut self,
+        step: i64,
+        first: bool,
+        plan: &Plan,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<()> {
+        let average = self.ir.e_i == integrator::VV_AVEK;
         // The half step only gives the virial of the constraints at the start: the input
         // has the velocities of the first step already.
         let before = (first && !average).then(|| self.state.v.clone());
@@ -1371,6 +1448,7 @@ impl<'a> Dynamics<'a> {
                 pressure: true,
                 stop_com: plan.stop_com,
                 scaled: true,
+                known: false,
             };
             let b = self.state.barostat.box_;
             self.globals(what, step, &b)?;
@@ -1381,6 +1459,8 @@ impl<'a> Dynamics<'a> {
         if !first && self.trotter {
             self.total_virial = sum(&self.step_forces.virial, &self.constraint_virial);
             self.trotter_part(step, 2)?;
+            self.state.constraint_virial_previous = self.constraint_virial;
+            self.state.force_virial_previous = self.step_forces.virial;
             if self.tcoupl == TemperatureCoupling::NoseHoover && !average {
                 let (t, _) = sum_ekin(&mut self.groups, &mut self.kinetic, true, false);
                 self.energies.term[F::Temperature.index()] = t;
@@ -1389,14 +1469,6 @@ impl<'a> Dynamics<'a> {
         }
         if let Some(v) = before {
             self.state.v = v;
-        }
-        self.conserved = self.coupling_energy()?;
-        if !average {
-            self.last_ekin = self.energies.term[F::KineticEnergy.index()];
-        }
-        // Only a correction of the pressure too is part of the potential of the system.
-        if !matches!(ir.e_disp_corr, 1 | 3) {
-            self.conserved -= self.energies.term[F::DispersionCorrection.index()];
         }
         Ok(())
     }

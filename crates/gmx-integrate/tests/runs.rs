@@ -6,8 +6,9 @@
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_integrate::SimdUpdate;
 use gmx_integrate::dynamics::{
-    Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice, TrajectoryFrame,
+    Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice, TrajectoryFrame,
 };
+use gmx_io::cpt::Checkpoint;
 use gmx_io::edr::EdrFrame;
 use gmx_io::tpr::{InputRec, TprState};
 use gmx_io::{edr, tpr, trr};
@@ -23,6 +24,9 @@ struct Record {
     boxes: Vec<Matrix3>,
     log: String,
     notices: Vec<(i64, Notice)>,
+    /// Steps in which a checkpoint is wanted, and what came.
+    at: Vec<i64>,
+    checkpoints: Vec<Checkpoint>,
 }
 
 impl DynamicsOutput for Record {
@@ -39,6 +43,13 @@ impl DynamicsOutput for Record {
     }
     fn log(&mut self, text: &str) -> GmxResult<()> {
         self.log += text;
+        Ok(())
+    }
+    fn wants_checkpoint(&mut self, step: i64, _: bool) -> bool {
+        self.at.contains(&step)
+    }
+    fn checkpoint(&mut self, checkpoint: Checkpoint) -> GmxResult<()> {
+        self.checkpoints.push(checkpoint);
         Ok(())
     }
     fn notice(&mut self, step: i64, notice: Notice) {
@@ -71,7 +82,17 @@ fn options() -> DynamicsOptions {
 fn compare(name: &str, energy: f64, position: f64, velocity: f64) -> Record {
     let (ir, mtop, state) = load(name);
     let mut out = Record::default();
-    let mut dynamics = Dynamics::new(&ir, &mtop, &state, options(), &mut out).unwrap();
+    let dynamics = Dynamics::new(&ir, &mtop, &state, options(), &mut out).unwrap();
+    compare_run(dynamics, out, name, &state.box_, [energy, position, velocity])
+}
+
+fn compare_run(
+    mut dynamics: Dynamics<'_>,
+    mut out: Record,
+    name: &str,
+    b: &Matrix3,
+    [energy, position, velocity]: [f64; 3],
+) -> Record {
     let names = dynamics.energy_names().to_vec();
     dynamics.run(&mut out).unwrap();
     let path = |ext: &str| refdata::path(&format!("runs/{name}.{ext}"));
@@ -83,14 +104,13 @@ fn compare(name: &str, energy: f64, position: f64, velocity: f64) -> Record {
     let largest = kinds("kJ/mol")
         .flat_map(|(i, _)| want.frames.iter().map(move |f| f.energies[i].e.abs()))
         .fold(0.0, f64::max);
-    let b = state.box_;
     let volume = f64::from(b[0][0] * b[1][1] * b[2][2]);
     // From kJ/mol to bar.
     let to_pressure = 2.0 * 16.6054 / volume;
     let bound = |unit: &str, value: f64| match unit {
         "kJ/mol" => energy * largest,
         "bar" => energy * largest * to_pressure,
-        "bar nm" => 2.0 * energy * largest * to_pressure * f64::from(state.box_[2][2]),
+        "bar nm" => 2.0 * energy * largest * to_pressure * f64::from(b[2][2]),
         // Temperatures of small groups, for one.
         _ => 5.0 * energy * value.abs() + 1e-7,
     };
@@ -191,6 +211,142 @@ runs! {
     vv_nosehoover: "vv-nosehoover",
     vv_nve: "vv-nve",
     vv_vrescale: "vv-vrescale",
+}
+
+/// Largest difference of two lists of numbers relative to the largest of them.
+fn difference<'a, T: Copy + Into<f64> + 'a>(
+    a: impl IntoIterator<Item = &'a T>,
+    b: impl IntoIterator<Item = &'a T>,
+) -> f64 {
+    let (a, b): (Vec<f64>, Vec<f64>) =
+        (a.into_iter().map(|&v| v.into()).collect(), b.into_iter().map(|&v| v.into()).collect());
+    assert_eq!(a.len(), b.len());
+    let largest = b.iter().fold(1e-30, |m: f64, v| m.max(v.abs()));
+    a.iter().zip(&b).fold(0.0, |m: f64, (a, b)| m.max((a - b).abs())) / largest
+}
+
+/// A checkpoint of the port has what that of `mdrun` has, both go on in the same way, and a
+/// run that goes on is the run without interruption, but for `bound` (nm) in the positions.
+fn go_on(name: &str, bound: f64) {
+    let (ir, mtop, state) = load(name);
+    let file = refdata::path(&format!("runs/{name}.cpt"));
+    let theirs = Checkpoint::read(&file).unwrap();
+    assert_eq!(theirs.header.step, 10);
+
+    let mut whole = Record { at: vec![10], ..Record::default() };
+    let mut run = Dynamics::new(&ir, &mtop, &state, options(), &mut whole).unwrap();
+    run.run(&mut whole).unwrap();
+    let end = run.state().clone();
+    let [ours] = &whole.checkpoints[..] else { panic!("{name}: no checkpoint") };
+    // What the port leaves to its caller.
+    let mut header = ours.header.clone();
+    for (to, from) in [
+        (&mut header.version, &theirs.header.version),
+        (&mut header.program, &theirs.header.program),
+        (&mut header.time_stamp, &theirs.header.time_stamp),
+        (&mut header.host, &theirs.header.host),
+    ] {
+        to.clone_from(from);
+    }
+    header.build.clone_from(&theirs.header.build);
+    header.file_version = theirs.header.file_version;
+    assert_eq!(header, theirs.header, "{name}");
+    let (a, b) = (&ours.state, &theirs.state);
+    let matrix = |a: Option<Matrix3>, b: Option<Matrix3>, bound: f64, what: &str| {
+        assert_eq!(a.is_some(), b.is_some(), "{name}: {what}");
+        let d = difference(a.iter().flatten().flatten(), b.iter().flatten().flatten());
+        assert!(d < bound, "{name}: {what} {a:?} {b:?}");
+    };
+    matrix(a.box_, b.box_, 1e-6, "box");
+    matrix(a.box_rel, b.box_rel, 1e-6, "box shape");
+    matrix(a.box_velocity, b.box_velocity, 1e-4, "box velocity");
+    matrix(a.pressure_prev, b.pressure_prev, 1e-3, "pressure");
+    matrix(a.shake_virial_prev, b.shake_virial_prev, 1e-3, "constraint virial");
+    matrix(a.force_virial_prev, b.force_virial_prev, 1e-3, "force virial");
+    let list = |a: &Option<Vec<f64>>, b: &Option<Vec<f64>>, what: &str| {
+        assert_eq!(a.is_some(), b.is_some(), "{name}: {what}");
+        assert!(difference(a.iter().flatten(), b.iter().flatten()) < 3e-4, "{what} {a:?} {b:?}");
+    };
+    list(&a.nose_hoover_xi, &b.nose_hoover_xi, "xi");
+    list(&a.nose_hoover_vxi, &b.nose_hoover_vxi, "vxi");
+    list(&a.thermostat_integral, &b.thermostat_integral, "heat");
+    list(&a.barostat_xi, &b.barostat_xi, "barostat xi");
+    list(&a.barostat_vxi, &b.barostat_vxi, "barostat vxi");
+    list(&a.barostat_integral.map(|v| vec![v]), &b.barostat_integral.map(|v| vec![v]), "work");
+    let single = |v: Option<f32>| v.map(|v| vec![f64::from(v)]);
+    list(&single(a.veta), &single(b.veta), "veta");
+    list(&single(a.vol0), &single(b.vol0), "volume");
+    assert!(rms(a.x.as_ref().unwrap(), b.x.as_ref().unwrap()) < 5e-7, "{name}");
+    assert!(rms(a.v.as_ref().unwrap(), b.v.as_ref().unwrap()) < 1e-4, "{name}");
+    let (a, b) = (ours.ekin.as_ref().unwrap(), theirs.ekin.as_ref().unwrap());
+    let tensors = |a: &[Matrix3], b: &[Matrix3]| {
+        difference(a.iter().flatten().flatten(), b.iter().flatten().flatten())
+    };
+    assert!(tensors(&a.half_step, &b.half_step) < 1e-5, "{name}: {a:?} {b:?}");
+    assert!(tensors(&a.full_step, &b.full_step) < 1e-5, "{name}: {a:?} {b:?}");
+    assert!(difference(&a.scale_full_step, &b.scale_full_step) < 1e-6, "{name}");
+    assert!(difference(&a.scale_half_step, &b.scale_half_step) < 1e-6, "{name}");
+    assert!(difference(&a.velocity_scale, &b.velocity_scale) < 1e-6, "{name}");
+    assert!((a.mvcos - b.mvcos).abs() < 1e-2, "{name}: {} {}", a.mvcos, b.mvcos);
+    let (a, b) = (ours.energy_history.as_ref().unwrap(), theirs.energy_history.as_ref().unwrap());
+    assert_eq!(
+        (a.num_steps, a.num_sum, a.num_steps_sim, a.num_sum_sim),
+        (b.num_steps, b.num_sum, b.num_steps_sim, b.num_sum_sim),
+        "{name}"
+    );
+    assert!(difference(&a.sum_sim, &b.sum_sim) < 1e-4, "{name}");
+
+    // Go on from the checkpoint of `mdrun`, in new files.
+    let goes_on = Continuation::new(&ir, &theirs, false).unwrap();
+    let input = goes_on.input();
+    assert_eq!((input.init_step, input.nsteps, input.simulation_part), (10, 10, 2));
+    let mut out = Record::default();
+    let run = Dynamics::resume(&goes_on, &mtop, &state, options(), &mut out).unwrap();
+    compare_run(run, out, name, &state.box_, [2e-5, 1e-6, 1.5e-4]);
+
+    // Go on from that of the port, read from a file, in the same files.
+    let ours = Checkpoint::from_bytes(&ours.to_bytes().unwrap()).unwrap();
+    let goes_on = Continuation::new(&ir, &ours, true).unwrap();
+    let mut out = Record::default();
+    let mut run = Dynamics::resume(&goes_on, &mtop, &state, options(), &mut out).unwrap();
+    run.run(&mut out).unwrap();
+    let moved = rms(&run.state().x, &end.x);
+    assert!(moved <= bound && 100.0 * moved >= bound, "{name}: {moved}");
+    if bound > 0.0 {
+        return;
+    }
+    assert!(run.state() == &end, "{name}");
+    let rest: Vec<_> = whole.frames.iter().filter(|f| f.step >= 10).collect();
+    assert_eq!(out.frames.iter().collect::<Vec<_>>(), rest, "{name}");
+    let summary = |log: &str| log[log.find("A V E R A G E S").unwrap()..].to_owned();
+    assert_eq!(summary(&out.log), summary(&whole.log), "{name}");
+}
+
+macro_rules! continued {
+    ($($test:ident: $name:literal, $bound:literal;)*) => {
+        $(
+            #[test]
+            fn $test() {
+                go_on($name, $bound);
+            }
+        )*
+    };
+}
+
+// MTTK coupling loses a virial (F-79), the cosine profile its velocity (F-80), and the
+// deformation of the box starts anew from the box of the checkpoint, which rounds it.
+continued! {
+    cpt_avek: "cpt-avek", 0.0;
+    cpt_avek_mttk: "cpt-avek-mttk", 2e-3;
+    cpt_bd: "cpt-bd", 0.0;
+    cpt_cosine: "cpt-cosine", 1e-6;
+    cpt_deform: "cpt-deform", 1e-7;
+    cpt_md: "cpt-md", 0.0;
+    cpt_sd: "cpt-sd", 0.0;
+    cpt_solute: "cpt-solute", 0.0;
+    cpt_vv: "cpt-vv", 0.0;
+    cpt_vv_mttk: "cpt-vv-mttk", 2e-3;
+    cpt_vv_vrescale: "cpt-vv-vrescale", 0.0;
 }
 
 /// SHAKE stops at a tolerance, sometimes one iteration earlier or later.
@@ -298,6 +454,47 @@ fn what_is_missing_is_refused() {
     let short = TprState { x: Some(vec![[0.0; 3]; 3]), ..state.clone() };
     assert!(new(&ir, &mtop, &short).is_err());
     assert!(new(&ir, &mtop, &TprState { x: None, ..state }).is_err());
+}
+
+#[test]
+fn checkpoints_that_do_not_fit_are_refused() {
+    let (ir, mtop, state) = load("cpt-md");
+    let good = Checkpoint::read(&refdata::path("runs/cpt-md.cpt")).unwrap();
+    let resume = |cpt: &Checkpoint| {
+        let goes_on = Continuation::new(&ir, cpt, true)?;
+        Dynamics::resume(&goes_on, &mtop, &state, options(), &mut ()).map(|_| ())
+    };
+    resume(&good).unwrap();
+    let changes: [fn(&mut Checkpoint); 12] = [
+        |c| c.header.integrator = 3,
+        |c| c.header.step = 21,
+        |c| c.header.step = i64::MIN,
+        |c| c.header.modular_simulator = true,
+        |c| c.header.num_atoms = 1,
+        |c| c.state.nose_hoover_xi = Some(vec![0.0]),
+        |c| c.state.thermostat_integral = None,
+        |c| c.state.thermostat_integral = Some(vec![0.0; 2]),
+        |c| c.state.x = Some(vec![[0.0; 3]; 3]),
+        |c| c.ekin.as_mut().unwrap().half_step.clear(),
+        |c| c.ekin.as_mut().unwrap().velocity_scale.push(1.0),
+        |c| c.energy_history.as_mut().unwrap().sum_sim.clear(),
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut bad = good.clone();
+        change(&mut bad);
+        assert!(resume(&bad).is_err(), "change {i}");
+    }
+    // At the last step there is still that one to do; without kinetic energies they are
+    // computed.
+    let mut last = good.clone();
+    last.header.step = 20;
+    last.ekin = None;
+    let goes_on = Continuation::new(&ir, &last, false).unwrap();
+    let mut run = Dynamics::resume(&goes_on, &mtop, &state, options(), &mut ()).unwrap();
+    assert!(!run.step(false, &mut ()).unwrap());
+    // A run without end has none after a checkpoint either.
+    let endless = InputRec { nsteps: -1, ..ir.clone() };
+    assert_eq!(Continuation::new(&endless, &good, false).unwrap().input().nsteps, -1);
 }
 
 /// The energy of water with rigid molecules is conserved over 4 ps. With the same list, which

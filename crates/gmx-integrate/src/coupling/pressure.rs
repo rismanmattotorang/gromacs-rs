@@ -86,6 +86,11 @@ pub struct PressureOptions {
 }
 
 impl PressureOptions {
+    /// Whether some elements of the box keep their ratio to the xx element.
+    pub(crate) fn preserves_shape(&self) -> bool {
+        self.preserved_columns() > 0
+    }
+
     /// The number of leading columns of the box that keep their ratio to the xx element,
     /// 0 when the box shape is free (`shouldPreserveBoxShape`).
     fn preserved_columns(&self) -> usize {

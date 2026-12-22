@@ -40,13 +40,21 @@ make() {
     "$GMX" -quiet grompp -f "$name.mdp" -c "$conf" -p "$DB/$sys.top" $ndx \
         -o "$name.tpr" -po "$name.out.mdp" -maxwarn 20 -r restraints.gro > "$name.log" 2>&1 \
         || { echo "FAIL  $name"; grep -A4 -i ERROR "$name.log" || true; return 0; }
+    part=""
+    if [ -n "${HALF:-}" ]; then
+        "$GMX" -quiet mdrun -s "$name.tpr" -deffnm "$name.run" -ntmpi 1 -ntomp 1 -reprod \
+            -nsteps "$HALF" -noappend > "$name.md.log" 2>&1 \
+            || { echo "FAIL  $name"; tail -30 "$name.md.log"; return 0; }
+        cp "$name.run.cpt" "$OUT/$name.cpt"
+        part=".part0002"
+    fi
     "$GMX" -quiet mdrun -s "$name.tpr" -deffnm "$name.run" -ntmpi 1 -ntomp 1 -reprod \
-        > "$name.md.log" 2>&1 \
+        ${HALF:+-cpi "$name.run.cpt" -noappend} > "$name.md.log" 2>&1 \
         || { echo "FAIL  $name"; tail -30 "$name.md.log"; return 0; }
     cp "$name.tpr" "$OUT/$name.tpr"
-    cp "$name.run.edr" "$OUT/$name.edr"
-    cp "$name.run.trr" "$OUT/$name.trr"
-    cp "$name.run.log" "${KEEP_LOGS:-$WORK}/$name.log" 2>/dev/null || true
+    cp "$name.run$part.edr" "$OUT/$name.edr"
+    cp "$name.run$part.trr" "$OUT/$name.trr"
+    cp "$name.run$part.log" "${KEEP_LOGS:-$WORK}/$name.log" 2>/dev/null || true
     echo "ok    $name"
 }
 
@@ -124,4 +132,21 @@ printf 'integrator=steep\nnsteps=300\nrlist=0.9\nrcoulomb=0.8\nrvdw=0.8\n' > til
     > tilted.log 2>&1
 DB="$WORK/tilted"
 make md-tilted        tilted "integrator=md;deform=0 0 0 0 0 0.2;tcoupl=v-rescale;deform-init-flow=yes;nstlist=5;nsteps=25;nstxout=25;nstvout=25;nstfout=25"
+
+# Runs that go on from a checkpoint at step 10; the files are those of the second part.
+DB="$ROOT/vendors/gromacs/src/testutils/simulationdatabase"
+HALF=10
+make cpt-md           spc216 "integrator=md;tcoupl=v-rescale;pcoupl=parrinello-rahman;nsttcouple=5;nstpcouple=5;nstcalcenergy=5;nstenergy=5"
+make cpt-solute       alanine_vsite_solvated "integrator=md;$SOLUTE;$PME;tcoupl=nose-hoover;pcoupl=c-rescale;comm-grps=Protein Water"
+make cpt-cosine       spc216 "integrator=md;cos-acceleration=0.1;tcoupl=berendsen;pcoupl=berendsen"
+make cpt-deform       spc216 "integrator=md;deform=0 0 0 0.5 0 0;tcoupl=v-rescale;deform-init-flow=yes"
+make cpt-sd           spc216 "integrator=sd;tau-t=1;pcoupl=parrinello-rahman;nstpcouple=10"
+make cpt-bd           spc216 "integrator=bd;tau-t=0.02;define=-DFLEXIBLE;dt=0.00005;bd-fric=0"
+make cpt-vv           spc216 "integrator=md-vv;tcoupl=nose-hoover;nsttcouple=1;nh-chain-length=4"
+make cpt-vv-vrescale  spc216 "integrator=md-vv;tcoupl=v-rescale;pcoupl=c-rescale;nsttcouple=5;nstpcouple=5;$PME"
+make cpt-vv-mttk      spc216 "integrator=md-vv;$FLEXIBLE;tcoupl=nose-hoover;pcoupl=mttk;nsttcouple=1;nstpcouple=1;nh-chain-length=4;DispCorr=EnerPres"
+make cpt-avek         spc216 "integrator=md-vv-avek;tcoupl=nose-hoover;nsttcouple=1;nstpcouple=1;nh-chain-length=4"
+make cpt-avek-mttk    spc216 "integrator=md-vv-avek;$FLEXIBLE;tcoupl=nose-hoover;pcoupl=mttk;nsttcouple=1;nstpcouple=1;nh-chain-length=4"
+HALF=""
+
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

@@ -731,13 +731,22 @@ tests = ["crates/gmx-topology/src/whole.rs", "crates/gmx-oracle/tests/differenti
 note = "Not ported: screw boundaries, bShakeOnly, rmpbc.cpp. Not benchmarked"
 
 [[item]]
+rust = "crates/gmx-integrate/src/dynamics/checkpoint.rs"
+upstream = ["src/gromacs/mdrun/md.cpp", "src/gromacs/mdlib/md_support.cpp", "src/gromacs/mdlib/update.cpp", "src/gromacs/mdlib/trajectory_writing.cpp", "src/gromacs/fileio/checkpoint.cpp"]
+symbols = ["load_checkpoint", "read_checkpoint", "set_state_entries", "update_ekinstate", "restore_ekinstate_from_state", "EnergyData::initializeEnergyHistory"]
+tolerance = "T3"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/runs.rs"]
+note = "Runs that go on from checkpoints of gmx mdrun, and of the port. F-79, F-80. Not ported: the comparison of versions and binaries, checkpoints of the modular simulator. Not benchmarked"
+
+[[item]]
 rust = "crates/gmx-integrate/src/dynamics.rs"
 upstream = ["src/gromacs/mdrun/md.cpp", "src/gromacs/mdlib/update_vv.cpp", "src/gromacs/mdlib/md_support.cpp", "src/gromacs/mdtypes/mdatoms.cpp", "src/gromacs/mdlib/trajectory_writing.cpp"]
 symbols = ["LegacySimulator::do_md", "integrateVVFirstStep", "integrateVVSecondStep", "compute_globals", "computeGlobalCommunicationPeriod", "MDAtoms::reinitialize", "do_md_trajectory_writing"]
 tolerance = "T3"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/runs.rs"]
-note = "one rank, legacy simulator. Runs of 20 steps against gmx mdrun of the oracle. Not ported: restart from a checkpoint, multiple time steps, free energy, expanded ensemble, replica exchange, pull, AWH, IMD, ion swapping, shells, PME tuning, essential dynamics, signals. Not benchmarked"
+note = "one rank, legacy simulator. Runs of 20 steps against gmx mdrun of the oracle. Not ported: multiple time steps, free energy, expanded ensemble, replica exchange, pull, AWH, IMD, ion swapping, shells, PME tuning, essential dynamics, signals. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-integrate/src/forces.rs"
