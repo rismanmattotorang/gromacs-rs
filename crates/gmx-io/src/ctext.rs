@@ -245,7 +245,7 @@ pub fn lines(text: &[u8], size: usize) -> impl Iterator<Item = Option<&[u8]>> {
 ///
 /// Where [`strtod`] finds the longest number, this takes characters as long as they can
 /// begin one, as glibc does: `1e` and `1e+` are read completely with the value 1, and `0x`
-/// and `infi` are no numbers. `nan(…)` ends after `nan`.
+/// and `infi` are no numbers. `nan(…)` ends after `nan`. Other C libraries differ (F-46).
 #[must_use]
 pub fn scan_float(s: &[u8]) -> Option<(f64, usize)> {
     let start = skip_space(s);

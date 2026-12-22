@@ -346,15 +346,9 @@ fn g96_files_are_read_and_written_identically() {
         }
         if g.chance(0.5) {
             // Whatever `scanf` makes of the numbers after the diagonal.
-            let odd = [
-                "8e",
-                "1e+",
-                "0x",
-                "0x1p",
+            let mut odd = vec![
                 "0x1.8p1",
-                "nan(1)",
                 "inf",
-                "infi",
                 "infinity",
                 "1..2",
                 "-",
@@ -366,6 +360,10 @@ fn g96_files_are_read_and_written_identically() {
                 ".5",
                 "+6",
             ];
+            if cfg!(target_env = "gnu") {
+                // C libraries disagree on these; the port does what glibc does (F-46).
+                odd.extend(["8e", "1e+", "0x", "0x1p", "nan(1)", "infi"]);
+            }
             let mut line = "BOX\n1 2 3".to_owned();
             for _ in 0..6 {
                 line += g.pick(&[" ", "  ", "\t"]);

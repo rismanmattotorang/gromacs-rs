@@ -164,3 +164,22 @@ fn random_damage_never_panics() {
         let _ = gro::read_frames(&bad);
     }
 }
+
+/// Malformed numbers in the box are read as glibc reads them, on every platform (F-46).
+#[test]
+fn unfinished_numbers_in_the_box() {
+    let nan = f32::NAN;
+    for (line, want) in [
+        ("1 2 3 4 5 6 7 8e 9", [[1.0, 4.0, 5.0], [6.0, 2.0, 7.0], [8.0, 9.0, 3.0]]),
+        ("1 2 3 4 5 6 7 8 0x", [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]]),
+        ("1 2 0x", [[0.0; 3]; 3]),
+        ("1 2 infi 4", [[0.0; 3]; 3]),
+        ("1 2 nan(1) 4 5 6 7 8 9", [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, nan]]),
+    ] {
+        let text = format!("t\n1\n    1SOL     OW    1   0.126   1.624   1.679\n{line}\n");
+        let frame = gro::read_conf(text.as_bytes()).unwrap();
+        for (a, b) in frame.box_.iter().flatten().zip(want.iter().flatten()) {
+            assert!(a == b || (a.is_nan() && b.is_nan()), "{line}: {:?}", frame.box_);
+        }
+    }
+}

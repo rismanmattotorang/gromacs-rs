@@ -142,6 +142,21 @@ fn files_written_by_both_are_identical_and_read_back_identically() {
     assert!(total > 40, "{total}");
 }
 
+/// Numbers that end too early (`8e`, `0x`, `infi`) and `nan(1)`: C libraries disagree on
+/// what `scanf` makes of them. The port does what glibc does on every platform (F-46), so
+/// only there can the oracle be asked. `gmx-io/tests/gro.rs` has them everywhere.
+const UNFINISHED: &[&str] = if cfg!(target_env = "gnu") {
+    &[
+        "1 2 3 4 5 6 7 8e 9\n",
+        "1 2 3 4 5 6 7 8 0x\n",
+        "1 2 0x\n",
+        "1 2 nan(1) 4 5 6 7 8 9\n",
+        "1 2 infi 4\n",
+    ]
+} else {
+    &[]
+};
+
 /// Hand-made files in the variable-precision and sloppy forms the reader accepts.
 #[test]
 fn unusual_but_valid_files_are_read_identically() {
@@ -170,18 +185,15 @@ fn unusual_but_valid_files_are_read_identically() {
                 }
                 text.push('\n');
             }
-            text.push_str(g.pick(&[
+            let mut boxes = vec![
                 "   3.00000   4.00000   5.00000\n",
                 "3 4 5 0 0 1 0 2 2\n",
                 "3 4\n",
                 "not a box\n",
-                "1 2 3 4 5 6 7 8e 9\n",
-                "1 2 3 4 5 6 7 8 0x\n",
-                "1 2 0x\n",
-                "1 2 nan(1) 4 5 6 7 8 9\n",
-                "1 2 infi 4\n",
                 "1e1 2.5e0 .5 1 2\n",
-            ]));
+            ];
+            boxes.extend(UNFINISHED);
+            text.push_str(g.pick(&boxes));
             let path = scratch(&format!("p{ndec}{velocities}.gro"));
             std::fs::write(&path, &text).unwrap();
             let frame = check_file(&path);
