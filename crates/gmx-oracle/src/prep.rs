@@ -33,6 +33,16 @@ mod sys {
             out: *mut u8,
             cap: c_int,
         ) -> c_int;
+        pub(super) fn gmxo_run_parameters(
+            mdp: *const c_char,
+            mdp_out: *const c_char,
+            tpr_in: *const c_char,
+            tpr_out: *const c_char,
+            messages: *const c_char,
+            check: c_int,
+            out: *mut u8,
+            cap: c_int,
+        ) -> c_int;
     }
 }
 
@@ -153,5 +163,38 @@ pub unsafe fn preprocess(
             out,
             cap,
         )
+    })
+}
+
+/// Reads the parameter file `mdp` with `get_ir`, which writes it to `mdp_out`, and checks it
+/// with `check_ir` if `check`. What is printed goes to the file `messages`. The input record
+/// goes to `tpr_out`, with the topology and the state of the run input file `tpr_in`. The text
+/// has the messages counted, then the options for the preparation; after a fatal error it is
+/// `fatal message`.
+///
+/// # Safety
+/// GROMACS copies most values of the file to buffers of 4,096 bytes without a check, reads
+/// beyond a list of λ values that has words that are not numbers, and writes beyond the list
+/// of groups for a negative number of types of ions. `tpr_in` must be a valid file.
+///
+/// # Errors
+/// `Api` when a path has a NUL or GROMACS threw something that is no exception.
+pub unsafe fn run_parameters(
+    mdp: &Path,
+    mdp_out: &Path,
+    tpr_in: &Path,
+    tpr_out: &Path,
+    messages: &Path,
+    check: bool,
+) -> GmxResult<String> {
+    let _serial = serial();
+    let paths =
+        [c_path(mdp)?, c_path(mdp_out)?, c_path(tpr_in)?, c_path(tpr_out)?, c_path(messages)?];
+    let [mdp, mdp_out, tpr_in, tpr_out, messages] = paths.each_ref().map(|p| p.as_ptr());
+    let check = c_int::from(check);
+    // SAFETY: the paths live as long as the call, the buffer has the length passed, and the
+    // caller vouches for the files.
+    text(|out, cap| unsafe {
+        sys::gmxo_run_parameters(mdp, mdp_out, tpr_in, tpr_out, messages, check, out, cap)
     })
 }

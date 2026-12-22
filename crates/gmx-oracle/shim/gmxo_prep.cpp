@@ -20,14 +20,18 @@
 #include <string>
 #include <vector>
 
+#include "gromacs/fileio/readinp.h"
+#include "gromacs/fileio/tpxio.h"
 #include "gromacs/fileio/warninp.h"
 #include "gromacs/gmxpreprocess/gmxcpp.h"
 #include "gromacs/gmxpreprocess/gpp_atomtype.h"
 #include "gromacs/gmxpreprocess/grompp_impl.h"
 #include "gromacs/gmxpreprocess/readir.h"
 #include "gromacs/gmxpreprocess/topio.h"
+#include "gromacs/mdrun/mdmodules.h"
 #include "gromacs/mdtypes/inputrec.h"
 #include "gromacs/mdtypes/md_enums.h"
+#include "gromacs/mdtypes/state.h"
 #include "gromacs/topology/ifunc.h"
 #include "gromacs/topology/symtab.h"
 #include "gromacs/topology/topology.h"
@@ -35,6 +39,8 @@
 #include "gromacs/utility/datafilefinder.h"
 #include "gromacs/utility/fatalerror.h"
 #include "gromacs/utility/futil.h"
+#include "gromacs/utility/keyvaluetree.h"
+#include "gromacs/utility/keyvaluetreebuilder.h"
 #include "gromacs/utility/logger.h"
 #include "gromacs/utility/smalloc.h"
 
@@ -47,6 +53,31 @@ void useLibraryDirectory(const char* lib)
     setenv("GMXLIB", lib, 1);
     finder.setSearchPathFromEnv("GMXLIB");
     gmx::setLibraryFileFinder(&finder);
+}
+
+//! Puts the output control into the parameters of the modules, as `gmx_grompp` does.
+void syncOutputControl(t_inputrec* ir)
+{
+    gmx::KeyValueTreeBuilder builder;
+    for (const auto& prop : ir->params->properties())
+    {
+        if (prop.key() != "output-control")
+        {
+            builder.rootObject().addRawValue(prop.key(), gmx::KeyValueTreeValue(prop.value()));
+        }
+    }
+    auto        object = builder.rootObject().addObject("output-control");
+    const auto& output = ir->outputControl;
+    object.addValue<int>("nstlog", output.nstlog);
+    object.addValue<int>("nstxout", output.nstxout);
+    object.addValue<int>("nstvout", output.nstvout);
+    object.addValue<int>("nstfout", output.nstfout);
+    object.addValue<int>("nstenergy", output.nstenergy);
+    object.addValue<int>("nstxout-compressed", output.nstxout_compressed);
+    object.addValue<real>("x-compression-precision", output.x_compression_precision);
+    object.addValue<int>("nstcalcenergy", output.nstcalcenergy);
+    delete ir->params;
+    ir->params = new gmx::KeyValueTreeObject(builder.build());
 }
 
 int give(const std::string& s, char* out, int cap)
@@ -361,6 +392,99 @@ int gmxo_topology(const char* lib, const char* path, const char* preprocessed, c
     dup2(saved, 2);
     close(saved);
     std::filesystem::current_path(before);
+    s = std::to_string(wi.noteCount()) + " notes, " + std::to_string(wi.warningCount()) + " warnings, "
+        + std::to_string(wi.errorCount()) + " errors\n" + s;
+    return rc < 0 ? rc : give(s, out, cap);
+}
+
+} // extern "C"
+
+extern "C" {
+
+// Reads a parameter file with get_ir and writes it to `mdpOut`. The input record is written to
+// `tprOut` with the topology and state of the run input file `tprIn`. The text has the messages
+// counted, then the options for the preparation; after a fatal error it is "fatal message".
+int gmxo_run_parameters(const char* mdp,
+                        const char* mdpOut,
+                        const char* tprIn,
+                        const char* tprOut,
+                        const char* messages,
+                        int         check,
+                        char*       out,
+                        int         cap)
+{
+    std::string    s;
+    WarningHandler wi(true, 1000000);
+    int            rc = 0;
+    std::fflush(stderr);
+    const int saved = dup(2);
+    const int file  = open(messages, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    dup2(file, 2);
+    close(file);
+    gmx_set_error_handler(throwFatal);
+    std::vector<char> include(1 << 16), define(1 << 16);
+    try
+    {
+        gmx::t_gromppopts opts;
+        opts.include = include.data();
+        opts.define  = define.data();
+        gmx::MDModules modules;
+        t_inputrec     ir;
+        gmx::get_ir(mdp, mdpOut, &modules, &ir, &opts, WriteMdpHeader::no, &wi);
+        if (check != 0)
+        {
+            modules.subscribeToPreProcessingNotifications();
+            gmx::check_ir(mdp, &modules, &ir, &opts, &wi);
+            syncOutputControl(&ir);
+        }
+        s += std::string("include ") + opts.include + "\ndefine " + opts.define + "\n";
+        put(s, opts.nshake);
+        put(s, static_cast<int>(opts.bGenVel));
+        put(s, opts.tempi);
+        put(s, static_cast<int>(opts.bMadeSeed));
+        put(s, opts.bMadeSeed ? 0 : opts.seed);
+        put(s, static_cast<int>(opts.bOrire));
+        put(s, static_cast<int>(opts.bMorse));
+        put(s, static_cast<int>(opts.deformInitFlow));
+        s += "\n";
+        for (const char* type : opts.wall_atomtype)
+        {
+            s += type != nullptr ? std::string("wall ") + type + "\n" : "";
+        }
+        if (opts.couple_moltype != nullptr)
+        {
+            s += std::string("couple ") + opts.couple_moltype;
+            put(s, opts.couple_lam0);
+            put(s, opts.couple_lam1);
+            put(s, static_cast<int>(opts.bCoupleIntra));
+            s += "\n";
+        }
+        t_inputrec old;
+        t_state    state;
+        gmx_mtop_t mtop;
+        read_tpx_state(tprIn, &old, &state, &mtop);
+        if (!ir.internalParameters)
+        {
+            ir.internalParameters = std::make_unique<gmx::KeyValueTreeObject>();
+        }
+        write_tpx_state(tprOut, &ir, &state, mtop);
+    }
+    catch (const FatalError& e)
+    {
+        s = "fatal " + e.message + "\n";
+    }
+    catch (const std::exception& e)
+    {
+        s = std::string("fatal ") + e.what() + "\n";
+    }
+    catch (...)
+    {
+        rc = -1;
+    }
+    gmx::done_inputrec_strings();
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
     s = std::to_string(wi.noteCount()) + " notes, " + std::to_string(wi.warningCount()) + " warnings, "
         + std::to_string(wi.errorCount()) + " errors\n" + s;
     return rc < 0 ? rc : give(s, out, cap);

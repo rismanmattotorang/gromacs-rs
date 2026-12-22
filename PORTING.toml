@@ -874,3 +874,39 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-prep/src/scan.rs", "crates/gmx-oracle/tests/differential_prep.rs"]
 note = "also sscanf and istringstream as far as topologies need them"
+
+[[item]]
+rust = "crates/gmx-prep/src/mdp.rs"
+upstream = ["src/gromacs/fileio/readinp.cpp"]
+symbols = ["read_inpfile", "write_inpfile", "search_einp", "replace_inp_entry", "get_eint", "get_eint64", "get_ereal", "get_eeenum", "getEnum", "get_estr"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/tests/parameter_files.rs", "crates/gmx-oracle/tests/differential_mdp.rs"]
+note = "finding F-96"
+
+[[item]]
+rust = "crates/gmx-prep/src/mdp_modules.rs"
+upstream = ["src/gromacs/mdrun/mdmodules.cpp"]
+symbols = ["MDModules::initMdpTransform", "MDModules::buildMdpOutput", "MDModules::adjustInputrecBasedOnModules"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/tests/parameter_files.rs", "crates/gmx-oracle/tests/differential_mdp.rs"]
+note = "the options of the modules as a table"
+
+[[item]]
+rust = "crates/gmx-prep/src/run_parameters.rs"
+upstream = ["src/gromacs/gmxpreprocess/readir.cpp", "src/gromacs/mdtypes/multipletimestepping.cpp"]
+symbols = ["get_ir", "do_fep_params", "do_simtemp_params", "do_wall_params", "read_expandedparams", "setupMtsLevels"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-prep/tests/parameter_files.rs", "crates/gmx-oracle/tests/differential_mdp.rs"]
+note = "without pulling, AWH and enforced rotation; finding F-97"
+
+[[item]]
+rust = "crates/gmx-prep/src/parameter_checks.rs"
+upstream = ["src/gromacs/gmxpreprocess/readir.cpp", "src/gromacs/mdtypes/multipletimestepping.cpp", "src/gromacs/mdtypes/inputrec.cpp", "src/gromacs/applied_forces/densityfitting/densityfittingoptions.cpp"]
+symbols = ["check_ir", "checkMtsRequirements", "ir_optimal_nstpcouple", "DensityFittingOptions::checkEnergyCalculationFrequency"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_mdp.rs"]
+note = "also the texts of all messages; finding F-98"
