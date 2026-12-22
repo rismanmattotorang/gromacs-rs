@@ -161,7 +161,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     let mut log = Vec::new();
 
     let mut system = match &target {
-        Some(path) => Configuration::read(path)?,
+        Some(path) => Configuration::read_without_chains(path)?,
         None => Configuration::empty(""),
     };
     system.v = None;
@@ -178,7 +178,8 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         Some(c) => number_for_concentration(&system, c)?,
         None => count,
     };
-    let molecule = Configuration::read(&file(&options, "ci", "gro").unwrap_or_default())?;
+    let molecule =
+        Configuration::read_without_chains(&file(&options, "ci", "gro").unwrap_or_default())?;
     if target.is_none() {
         system.title.clone_from(&molecule.title);
     }

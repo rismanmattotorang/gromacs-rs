@@ -36,7 +36,8 @@
 //!
 //! The names of the options and files are those of upstream. The force fields come from the
 //! directories in the environment variable `GMXLIB`. What is not ported is in the
-//! documentation of [`gmx_prep::grompp`].
+//! documentation of [`gmx_prep::grompp`]. The estimate of the load of PME, and with it the note
+//! about it, is that of a GROMACS built for AVX2, whatever the processor is.
 
 use std::hash::{BuildHasher, Hasher};
 use std::io::Write;

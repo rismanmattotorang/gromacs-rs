@@ -226,6 +226,19 @@ impl Configuration {
         }
     }
 
+    /// As [`read`](Self::read), but the molecules of run input files are not named as chains
+    /// (`readConfAndTopology`).
+    ///
+    /// # Errors
+    /// As there.
+    pub fn read_without_chains(path: &Path) -> GmxResult<Self> {
+        let mut this = Self::read(path)?;
+        if extension(path) == "tpr" {
+            this.chains.iter_mut().for_each(|c| c.id = b' ');
+        }
+        Ok(this)
+    }
+
     fn from_pdb(m: PdbModel) -> GmxResult<Self> {
         let mut atoms = Atoms::default();
         for a in &m.atoms {
@@ -414,6 +427,9 @@ impl Configuration {
     /// As there, and `InconsistentInput` for atoms that do not exist.
     pub fn to_file_of(&self, name: &Path, group: Option<&[usize]>) -> GmxResult<Vec<u8>> {
         let all: Vec<usize>;
+        let format = extension(name);
+        // In the format G96 GROMACS writes all atoms for a group without any.
+        let group = group.filter(|g| !g.is_empty() || format != "g96");
         let list = if let Some(group) = group {
             if group.iter().any(|i| *i >= self.atoms.len()) {
                 return Err(GmxError::InconsistentInput("a group with unknown atoms".into()));
@@ -436,7 +452,7 @@ impl Configuration {
         };
         let pick = |x: &[RVec]| -> Vec<RVec> { list.iter().map(|i| x[*i]).collect() };
         let (x, v) = (pick(&self.x), self.v.as_deref().map(pick));
-        match extension(name).as_str() {
+        match format.as_str() {
             "gro" => {
                 let mut out = String::new();
                 let (atoms, box_) = (simple()?, &self.box_);

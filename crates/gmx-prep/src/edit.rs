@@ -544,9 +544,14 @@ pub fn set_charges(
 
 /// Numbers of atoms or residues and their B-factors (`read_bfac`).
 fn read_b_factors(text: &[u8]) -> GmxResult<Vec<(i32, f64)>> {
-    let mut lines = ctext::lines(text, 4096);
-    // Without a number there, the file counts as empty.
-    let count = lines.next().flatten().and_then(scan_int).map_or(0, |(n, _)| n);
+    let end = text.iter().position(|c| *c == b'\n').map_or(text.len(), |n| n + 1);
+    let (first, rest) = text.split_at(end);
+    let mut lines = ctext::lines(rest, 4096);
+    // GROMACS ends with a crash after it said that such a file is empty.
+    let count = scan_int(first).filter(|_| first.len() < 4096);
+    let (count, _) = count.ok_or_else(|| {
+        invalid("The file with B-factors must start with a line with their number")
+    })?;
     let count = usize::try_from(count).map_err(|_| invalid("A negative number of B-factors"))?;
     let mut out = Vec::new();
     for line in 0..count {
@@ -568,10 +573,10 @@ fn set_b_factors(
     per_atom: bool,
     log: &mut Vec<String>,
 ) -> GmxResult<()> {
-    if values.iter().any(|(_, v)| !v.is_finite())
+    if values.iter().any(|(_, v)| v.is_infinite())
         || !values.is_empty() && values.iter().all(|(_, v)| *v == 0.0)
     {
-        return Err(invalid("The B-factors are all zero, or one is no number"));
+        return Err(invalid("The B-factors are all zero, or one is infinite"));
     }
     let (mut high, mut low) = (-1e10f32, 1e10f32);
     for (_, v) in &values {

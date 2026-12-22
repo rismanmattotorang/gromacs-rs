@@ -102,6 +102,8 @@ pub struct Preprocessor {
     unused: BTreeSet<Vec<u8>>,
     /// The file being read is the last one; each includes the next.
     files: Vec<OpenFile>,
+    /// The last line that was read, if it was not returned.
+    skipped: Option<Vec<u8>>,
 }
 
 fn is_word_end(c: Option<&u8>) -> bool {
@@ -171,6 +173,7 @@ impl Preprocessor {
             library: library.to_vec(),
             unused: BTreeSet::new(),
             files: Vec::new(),
+            skipped: None,
         };
         for option in options {
             let option = option.as_ref();
@@ -256,13 +259,21 @@ impl Preprocessor {
                 return Err(self.error("Line too long, or with a NUL character"));
             };
             file.line.clone_from(&line);
+            self.skipped = Some(line.clone());
             let left_out = file.conditions.last().is_some_and(|c| *c != Condition::True);
             if let Some((name, value)) = find_directive(&line) {
                 self.process_directive(name, value, left_out)?;
             } else if !left_out {
+                self.skipped = None;
                 return self.replace_macros(line).map(Some);
             }
         }
+    }
+
+    /// The last line of the text if it was not returned by [`next_line`](Self::next_line): a
+    /// directive, or a line that a condition leaves out.
+    pub(crate) fn take_skipped(&mut self) -> Option<Vec<u8>> {
+        self.skipped.take()
     }
 
     fn replace_macros(&mut self, mut line: Vec<u8>) -> GmxResult<Vec<u8>> {

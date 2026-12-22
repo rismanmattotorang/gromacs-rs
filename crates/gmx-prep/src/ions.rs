@@ -114,13 +114,17 @@ pub fn choose_numbers(
             }
             a
         };
-        let opposite = p > 0 && n < 0;
-        if divisor == 0 || excess % divisor != 0 || (excess != 0 && !opposite) {
-            return Err(invalid(format!(
-                "Can't neutralize this system using -nq {n} and -pq {p}.\n"
-            )));
+        let refused =
+            || invalid(format!("Can't neutralize this system using -nq {n} and -pq {p}.\n"));
+        if divisor == 0 || excess % divisor != 0 {
+            return Err(refused());
         }
         while excess != 0 {
+            // GROMACS adds ions that do not help without end.
+            if if excess < 0 { p <= 0 } else { n >= 0 } {
+                let sign = if excess < 0 { "positive" } else { "negative" };
+                return Err(invalid(format!("Only {sign} ions can neutralize this system")));
+            }
             if excess < 0 {
                 let more = (-excess + p - 1) / p;
                 num_p += more;

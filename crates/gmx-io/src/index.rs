@@ -46,7 +46,7 @@
 //! * Residue types are looked up by their exact name. Upstream's map ignores case when two
 //!   names have the same hash, and with libstdc++ always while it has at most 20 entries;
 //!   the database of GROMACS has more than 200 (F-45).
-//! * Bytes that are not UTF-8 in names become U+FFFD.
+//! * Names of groups that are not UTF-8 are an error.
 //! * The questions `make_ndx`-like tools ask (splitting groups by residue or atom name) are
 //!   not ported.
 
@@ -131,7 +131,10 @@ fn header(line: &[u8]) -> GmxResult<Option<String>> {
     };
     let mut line = line[..open + close].to_vec();
     line[open] = b' ';
-    Ok(scan_word(&line, usize::MAX).map(|(word, _)| text_of(word)))
+    let Some((word, _)) = scan_word(&line, usize::MAX) else { return Ok(None) };
+    let name = std::str::from_utf8(word)
+        .map_err(|_| invalid(format!("The name of a group is not UTF-8: '{}'", text_of(word))))?;
+    Ok(Some(name.to_owned()))
 }
 
 /// Reads an index file (`init_index`).
@@ -141,8 +144,8 @@ fn header(line: &[u8]) -> GmxResult<Option<String>> {
 /// [`IndexGroup::check`] before the indices are used.
 ///
 /// # Errors
-/// `InvalidInput` when a line comes before the first header, a header has no `]`, or a
-/// line is too long.
+/// `InvalidInput` when a line comes before the first header, a header has no `]`, a
+/// name is not UTF-8, or a line is too long.
 pub fn read(text: &[u8]) -> GmxResult<Vec<IndexGroup>> {
     let mut groups: Vec<IndexGroup> = Vec::new();
     for line in content_lines(text) {

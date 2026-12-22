@@ -179,7 +179,7 @@ impl Assigner<'_> {
         let title = KINDS[kind as usize];
         let mut numbers = vec![NO_GROUP; self.num_atoms];
         let groups = &mut self.groups.groups[kind as usize];
-        if names.len() >= usize::from(NO_GROUP) {
+        if names.len() > usize::from(NO_GROUP) {
             return Err(w.end(format!("There are too many {title} groups")));
         }
         let mut assigned = 0;

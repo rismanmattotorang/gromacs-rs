@@ -47,7 +47,7 @@ struct Made {
 fn ours(case: &Case) -> GmxResult<Made> {
     let mut log = Vec::new();
     let mut system = match &case.solute {
-        Some(path) => Configuration::read(path)?,
+        Some(path) => Configuration::read_without_chains(path)?,
         None => Configuration::empty(""),
     };
     if system.atoms.is_empty() {
@@ -60,7 +60,7 @@ fn ours(case: &Case) -> GmxResult<Made> {
         system.pbc_type = PbcType::Xyz;
         system.box_ = boxes::rectangular(edges[0], edges[1], edges[2]);
     }
-    let solvent = Configuration::read(&case.solvent)?;
+    let solvent = Configuration::read_without_chains(&case.solvent)?;
     let radii = data(Property::Radius, &mut Vec::new());
     let masses = data(Property::Mass, &mut Vec::new());
     let seed = &mut || panic!("no random numbers are needed");
@@ -169,6 +169,27 @@ fn write_structure(
     std::fs::write(path, text).unwrap();
 }
 
+/// A run input file of three equal molecules, each large enough to be a chain.
+fn chains(dir: &Path) -> PathBuf {
+    let one = repo().join("vendors/gromacs/src/testutils/simulationdatabase/alanine_vsite_vacuo");
+    let one = one.display().to_string();
+    let run = |args: &str| {
+        let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+        let (done, printed) = gmx(dir, &args, "");
+        assert!(done, "{printed}");
+    };
+    run(&format!("insert-molecules -ci {one}.gro -nmol 3 -box 4 -seed 1 -o chains.gro"));
+    let topology = std::fs::read_to_string(format!("{one}.top")).unwrap();
+    let (start, last) = topology.trim_end().rsplit_once('\n').unwrap();
+    let name = last.split_whitespace().next().unwrap();
+    std::fs::write(dir.join("chains.top"), format!("{start}\n{name} 3\n")).unwrap();
+    let mdp = "rcoulomb = 0.5\nrvdw = 0.5\nrlist = 0.5\nverlet-buffer-tolerance = -1\n";
+    let include = Path::new(&one).parent().unwrap().display().to_string();
+    std::fs::write(dir.join("chains.mdp"), format!("{mdp}include = -I{include}\n")).unwrap();
+    run("grompp -maxwarn 9 -f chains.mdp -c chains.gro -p chains.top -o chains.tpr");
+    dir.join("chains.tpr")
+}
+
 #[test]
 fn the_cases_of_upstream_are_the_same() {
     let dir = scratch("solvate-files");
@@ -214,6 +235,11 @@ fn the_cases_of_upstream_are_the_same() {
     let slab = Case { solute: Some(dir.join("a.tpr")), edges: None, ..base.clone() };
     cases.push(Case { output: "out.pdb", solvent: mixed.clone(), ..slab.clone() });
     cases.push(slab);
+    // The molecules get no letters of chains.
+    let chains = chains(&dir);
+    let many = Case { edges: None, output: "out.pdb", ..base.clone() };
+    cases.push(Case { solute: Some(chains.clone()), ..many.clone() });
+    cases.push(Case { solvent: chains, edges: Some([4.5; 3]), ..many });
     for case in &cases {
         assert_eq!(compare(&dir, case), Some(true), "{case:?}");
     }

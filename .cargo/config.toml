@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Rust brings its own cbrt on Linux, which differs from that of the C library, and so of
+# GROMACS, in the last bit (finding F-31). Named here, the linker sees the library first.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
+rustflags = ["-l", "m"]

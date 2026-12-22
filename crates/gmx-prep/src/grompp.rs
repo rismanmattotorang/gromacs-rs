@@ -337,13 +337,7 @@ impl Preparation<'_> {
 
         let molecules = &mut topology.molecules;
         if run.options.morse {
-            let name = Path::new("edissoc.dat");
-            let found = std::iter::once(name.to_path_buf())
-                .chain(self.files.library.iter().map(|d| d.join(name)))
-                .find(|p| p.exists());
-            let table = found
-                .ok_or_else(|| GmxError::FileIo("Library file edissoc.dat not found".into()))?;
-            let table = structure::read_file(&table)?;
+            let table = self.library_file("edissoc.dat")?;
             morse::convert(molecules, &topology.atom_types, &table, self.log)?;
         }
         let mut remove = |function| {
@@ -617,6 +611,16 @@ impl Preparation<'_> {
         Ok(())
     }
 
+    /// The content of a file of the library, which the current directory can also have
+    /// (`openLibraryFile`).
+    fn library_file(&self, name: &str) -> GmxResult<Vec<u8>> {
+        let here = std::iter::once(PathBuf::from(name));
+        let found =
+            here.chain(self.files.library.iter().map(|d| d.join(name))).find(|p| p.exists());
+        let missing = || GmxError::FileIo(format!("Library file {name} not found"));
+        structure::read_file(&found.ok_or_else(missing)?)
+    }
+
     /// Assigns the atoms to groups, and counts their degrees of freedom.
     fn group(
         &mut self,
@@ -627,11 +631,7 @@ impl Preparation<'_> {
         let groups = match &self.files.index {
             Some(file) => index::read(&structure::read_file(file)?)?,
             None => {
-                let name = "residuetypes.dat";
-                let found = self.files.library.iter().map(|d| d.join(name)).find(|p| p.exists());
-                let found = found
-                    .ok_or_else(|| GmxError::FileIo(format!("Library file {name} not found")))?;
-                let types = ResidueTypes::parse(&structure::read_file(&found)?)?;
+                let types = ResidueTypes::parse(&self.library_file("residuetypes.dat")?)?;
                 index::default_groups(&all_atoms(&self.mtop)?, &types)?
             }
         };

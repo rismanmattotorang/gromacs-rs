@@ -104,7 +104,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     let masses = atom_property(Property::Mass, &types, &mut log)?;
 
     let mut system = match &solute {
-        Some(path) => Configuration::read(path)?,
+        Some(path) => Configuration::read_without_chains(path)?,
         None => Configuration::empty(""),
     };
     if system.atoms.is_empty() {
@@ -122,7 +122,7 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         (0..3).for_each(|d| system.box_[d][d] = edges[d]);
     }
     let solvent = file(&options, "cs", "gro").unwrap_or_default();
-    let solvent = Configuration::read(&library_file(&solvent)?)?;
+    let solvent = Configuration::read_without_chains(&library_file(&solvent)?)?;
     let first = add_solvent(&mut system, solvent, &radii, &settings, &mut random_seed, &mut log)?;
     log.push(format!(
         "\nOutput configuration contains {} atoms in {} residues",

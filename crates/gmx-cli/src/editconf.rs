@@ -170,6 +170,19 @@ pub fn command(
     };
     let structure = file(&options, "f", "gro").unwrap_or_default();
     let mead = file(&options, "mead", "pqr");
+    // Of the names that can be written, only that one is for the other option.
+    let is_wrong = |name: &str, path: &Option<PathBuf>| {
+        path.as_ref().is_some_and(|p| (extension(p) == "pqr") != (name == "mead"))
+    };
+    for (name, path) in [("mead", &mead), ("o", &file(&options, "o", "gro"))] {
+        if is_wrong(name, path) {
+            let path = path.clone().unwrap_or_default();
+            let path = path.display();
+            return Err(GmxError::InvalidInput(format!(
+                "The file name {path} cannot be used for -{name}"
+            )));
+        }
+    }
     let charges = match (&mead, options.switch("grasp")) {
         (Some(_), _) => Some(Charges::Occupancy),
         (None, true) => Some(Charges::BFactor),

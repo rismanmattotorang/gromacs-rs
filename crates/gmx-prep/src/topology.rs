@@ -225,14 +225,18 @@ pub fn read(path: &Path, options: &Options, warnings: &mut Warnings) -> GmxResul
         // One long line from several fragments, as for correction maps.
         let mut whole = without_backslash(&line);
         while take_continuation(&mut line) {
-            // At the end of the file, the last fragment comes twice.
+            // At the end of the file, the last line that was read comes again: this one, or a
+            // directive or line that was left out after it.
             match input.next_line()? {
                 Some(next) => {
                     line = next;
                     preprocessed.extend_from_slice(&line);
                     preprocessed.push(b'\n');
                 }
-                None => done = true,
+                None => {
+                    done = true;
+                    line = input.take_skipped().unwrap_or(line);
+                }
             }
             at = position(&input);
             whole.extend(without_backslash(&line));

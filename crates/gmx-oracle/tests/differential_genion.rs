@@ -79,8 +79,7 @@ fn compare(dir: &Path, file: &Path, mut case: Case) -> Option<bool> {
     let ours = ours(file, &mut case);
     if let Err(GmxError::InvalidInput(m)) = &ours {
         // GROMACS reads outside of its lists or never ends.
-        let endless = m.starts_with("Can't neutralize");
-        if m.contains("No more replaceable") || endless && case.ions[0].charge != 1 {
+        if m.contains("No more replaceable") || m.contains("ions can neutralize") {
             return None;
         }
     }
@@ -104,12 +103,12 @@ fn random_case(g: &mut Gen) -> Case {
     let ion = |g: &mut Gen, names: &[&str], sign: i32| Ion {
         name: g.pick(names).to_owned(),
         count: if g.chance(0.02) { -1 } else { g.int(0, 12) as i32 },
-        charge: sign * g.pick(&[1, 1, 1, 2, 3]),
+        charge: sign * g.pick(&[1, 1, 1, 1, 1, 2, 2, 3, 0, -1, -2]),
     };
     Case {
         ions: [ion(g, &["NA", "K", "CU2+", "NH4+"], 1), ion(g, &["CL", "BR-", "SO4-2"], -1)],
         concentration: if g.chance(0.4) { g.f32(0.05, 3.0) } else { 0.0 },
-        neutral: g.chance(0.3),
+        neutral: g.chance(0.4),
         distance: g.pick(&[0.6, 0.6, 0.0, 0.3, 1.0]),
         seed: g.int(1, 1 << 30) as i32,
         group: g.pick(&["Water", "Water", "Water", "SOL", "SOL", "Other", "System"]).to_owned(),
@@ -153,7 +152,7 @@ fn ions_replace_the_same_molecules() {
 
     let mut g = Gen::new(8);
     let mut counts = [0; 3];
-    for _ in 0..500 {
+    for _ in 0..700 {
         let case = random_case(&mut g);
         let file = &files[g.below(files.len() as u64) as usize];
         counts[compare(&dir, file, case).map_or(2, usize::from)] += 1;
