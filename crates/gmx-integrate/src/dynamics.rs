@@ -1,0 +1,1531 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// This file is part of the GROMACS molecular simulation package.
+//
+// Copyright 1991- The GROMACS Authors
+// and the project initiators Erik Lindahl, Berk Hess and David van der Spoel.
+// Consult the AUTHORS/COPYING files and https://www.gromacs.org for details.
+//
+// GROMACS is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public License
+// as published by the Free Software Foundation; either version 2.1
+// of the License, or (at your option) any later version.
+//
+// GROMACS is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with GROMACS; if not, see
+// https://www.gnu.org/licenses, or write to the Free Software Foundation,
+// Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA.
+//
+// If you want to redistribute modifications to GROMACS, please
+// consider that scientific software is very special. Version
+// control is crucial - bugs must be traceable. We will be happy to
+// consider code for inclusion in the official distribution, but
+// derived work must not be called official GROMACS. Details are found
+// in the README & COPYING files - if they are missing, get the
+// official version at https://www.gromacs.org.
+//
+// Ported to Rust for gromacs-rs by the Gaussian R&D Team.
+// Ported from: src/gromacs/mdrun/md.cpp, src/gromacs/mdlib/update_vv.cpp,
+//   src/gromacs/mdlib/md_support.cpp, src/gromacs/mdtypes/mdatoms.cpp,
+//   src/gromacs/mdlib/trajectory_writing.cpp @ ee69e670
+
+//! The loop over the steps of molecular dynamics (`LegacySimulator::do_md`), for the
+//! integrators `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`.
+//!
+//! [`Dynamics::new`] prepares a run, [`Dynamics::step`] does one step and [`Dynamics::run`]
+//! all of them. What a run writes goes to a [`DynamicsOutput`]; files are left to the caller.
+//!
+//! One rank computes everything, without domain decomposition: atoms stay in the order of
+//! the topology. What [`ForceCalculator`] refuses is refused here too, as are λ dynamics,
+//! simulated tempering, expanded ensembles, exchanging ions and interactive dynamics.
+//!
+//! `mdrun` uses another implementation of `md-vv` where it can (the modular simulator).
+//! This is the one that it uses with `GMX_DISABLE_MODULAR_SIMULATOR`.
+
+use gmx_constraints::all::{
+    ConstraintAlgorithm, ConstraintReport, ConstraintSettings, ConstraintStep, ConstraintVariable,
+    Constraints,
+};
+use gmx_core::pbc::{Pbc, PbcType, correct_box};
+use gmx_core::{GmxResult, Matrix3, RVec};
+use gmx_io::edr::{EdrFrame, EnergyName};
+use gmx_io::tpr::{InputRec, TprState};
+use gmx_topology::mtop::AtomGroupType;
+use gmx_topology::{InteractionFunction as F, Mtop};
+
+use crate::com::{ComRemoval, ComRemovalMode, ComWarning, com_dimensions};
+use crate::coupling::pressure::{
+    BarostatState, Freeze, ParrinelloRahman, PressureCouplingType, PressureOptions, PressureStep,
+    init_parrinello_rahman, update_pcouple_after_coordinates, update_pcouple_before_coordinates,
+};
+use crate::coupling::temperature::{
+    Annealing, TemperatureGroup, TemperatureOptions, ThermostatState, andersen_randomize,
+    rescale_velocities, update_tcouple,
+};
+use crate::coupling::trotter::{
+    ExtendedMass, Integrator, NoseHooverState, TrotterInput, TrotterSequences, init_npt_vars,
+    trotter_update,
+};
+use crate::coupling::{CoupledState, calc_pres, npt_energy, trace};
+use crate::deform::BoxDeformation;
+use crate::energy::data::EnergyData;
+use crate::energy::{
+    EnergyOutput, EnergyOutputOptions, ExtendedOutput, KineticOutput, RestraintOutput, StepOutput,
+    has_conserved_energy, integrator, log_annealing, log_header, output_setting, pressure_coupling,
+    temperature_coupling,
+};
+use crate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy, unsupported};
+use crate::kinetic::{
+    FlowProfile, KineticEnergy, KineticInput, compute_kinetic_energy, correct_for_flow_momentum,
+    sum_ekin,
+};
+use crate::leapfrog::bad;
+use crate::update::{
+    BdStep, BoxVelocity, SdStage, SdStep, UpdateAtoms, finish_update, have_partially_frozen_groups,
+    sd_constants, update_bd, update_sd, update_vv_positions, update_vv_velocities,
+};
+use crate::{
+    Acceleration, LeapfrogStep, PressureCoupling, SimdUpdate, TemperatureCoupling, do_per_step,
+    update_md,
+};
+
+const ZERO: Matrix3 = [[0.0; 3]; 3];
+/// Inverse mass of atoms that are frozen in all dimensions, so that constraints do not
+/// divide by zero (`ALMOST_ZERO`).
+const ALMOST_ZERO: f32 = 1e-30;
+/// Interval at which velocities of virtual sites are kept up to date.
+const VSITE_VELOCITY_INTERVAL: i64 = 1000;
+
+/// Positions, velocities or forces of a step, as far as they are to be written.
+#[derive(Debug, Clone, Copy)]
+pub struct TrajectoryFrame<'a> {
+    /// The step number.
+    pub step: i64,
+    /// Time (ps).
+    pub time: f64,
+    /// The box.
+    pub box_: &'a Matrix3,
+    /// Positions for the full-precision trajectory.
+    pub x: Option<&'a [RVec]>,
+    /// Velocities.
+    pub v: Option<&'a [RVec]>,
+    /// Forces.
+    pub f: Option<&'a [RVec]>,
+    /// Positions of all atoms for the compressed trajectory.
+    pub x_compressed: Option<&'a [RVec]>,
+}
+
+/// Something a run wants to tell its user.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notice {
+    /// Constraints were not fulfilled, or LINCS rotated bonds by a large angle.
+    Constraints(ConstraintReport),
+    /// A group moved fast before its motion was removed.
+    CenterOfMass(ComWarning),
+    /// Pressure coupling changes the box by more than 1%.
+    LargePressureScaling,
+    /// The box was too skewed and is replaced by an equivalent one.
+    BoxCorrected,
+}
+
+/// Receives the output of a run. All methods do nothing unless they are implemented.
+#[allow(unused_variables)]
+pub trait DynamicsOutput {
+    /// Positions, velocities and forces at an output step.
+    ///
+    /// # Errors
+    /// Ends the run.
+    fn trajectory(&mut self, frame: &TrajectoryFrame<'_>) -> GmxResult<()> {
+        Ok(())
+    }
+    /// A frame of the energy file.
+    ///
+    /// # Errors
+    /// Ends the run.
+    fn energies(&mut self, frame: &EdrFrame) -> GmxResult<()> {
+        Ok(())
+    }
+    /// Text for the log file.
+    ///
+    /// # Errors
+    /// Ends the run.
+    fn log(&mut self, text: &str) -> GmxResult<()> {
+        Ok(())
+    }
+    /// Something unusual happened in `step`.
+    fn notice(&mut self, step: i64, notice: Notice) {}
+}
+
+/// Discards everything.
+impl DynamicsOutput for () {}
+
+/// What changes in a run and is needed to continue it, but for the kinetic energies
+/// (`t_state`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DynamicsState {
+    /// Positions.
+    pub x: Vec<RVec>,
+    /// Velocities, half a step earlier than the positions with leap-frog.
+    pub v: Vec<RVec>,
+    /// The box and what changes it.
+    pub barostat: BarostatState,
+    /// Heat given to each temperature group, with sign reversed.
+    pub therm_integral: Vec<f64>,
+    /// Nosé-Hoover chains and the MTTK barostat.
+    pub nose_hoover: NoseHooverState,
+    /// Pressure at the last coupling step, for Parrinello-Rahman coupling (`pres_prev`).
+    pub pressure_previous: Matrix3,
+}
+
+/// Properties of the atoms that do not change (`MDAtoms`).
+#[derive(Debug, Clone, Default)]
+struct Atoms {
+    mass: Vec<f32>,
+    inv_mass: Vec<f32>,
+    inv_mass_per_dim: Vec<RVec>,
+    /// Physical mass of the system.
+    total_mass: f32,
+    freeze_dims: Vec<[bool; 3]>,
+    freeze: Vec<u16>,
+    temperature: Vec<u16>,
+    acceleration: Vec<u16>,
+    com: Vec<u16>,
+    accelerations: Vec<RVec>,
+}
+
+/// Group numbers of the atoms, or nothing when all are in the first.
+fn groups_of(mtop: &Mtop, kind: AtomGroupType, n: usize) -> Vec<u16> {
+    let groups: Vec<u16> = (0..n).map(|i| u16::from(mtop.groups.group_of(kind, i))).collect();
+    if groups.iter().all(|&g| g == 0) { Vec::new() } else { groups }
+}
+
+impl Atoms {
+    fn new(ir: &InputRec, mtop: &Mtop) -> GmxResult<Self> {
+        let physical: Vec<f32> = mtop.atoms().map(|a| a.atom.m).collect();
+        let n = physical.len();
+        let mut freeze_dims: Vec<[bool; 3]> =
+            ir.opts.n_freeze.iter().map(|f| f.map(|d| d != 0)).collect();
+        if freeze_dims.is_empty() {
+            freeze_dims.push([false; 3]);
+        }
+        let mut accelerations = ir.opts.acceleration.clone();
+        if accelerations.is_empty() {
+            accelerations.push([0.0; 3]);
+        }
+        let mut atoms = Self {
+            total_mass: physical.iter().map(|&m| f64::from(m)).sum::<f64>() as f32,
+            freeze_dims,
+            freeze: groups_of(mtop, AtomGroupType::Freeze, n),
+            temperature: groups_of(mtop, AtomGroupType::TemperatureCoupling, n),
+            acceleration: groups_of(mtop, AtomGroupType::Acceleration, n),
+            com: groups_of(mtop, AtomGroupType::MassCenterVelocityRemoval, n),
+            accelerations,
+            ..Self::default()
+        };
+        let outside = |groups: &[u16], len: usize| groups.iter().any(|&g| usize::from(g) >= len);
+        if outside(&atoms.freeze, atoms.freeze_dims.len())
+            || outside(&atoms.temperature, ir.opts.tau_t.len())
+            || outside(&atoms.acceleration, atoms.accelerations.len())
+        {
+            return Err(bad("an atom in a group without parameters"));
+        }
+        for (i, &m) in physical.iter().enumerate() {
+            let mass = if ir.e_i != integrator::BD {
+                m
+            } else if ir.bd_fric > 0.0 {
+                // Velocities are displacements over a step; with this mass their kinetic
+                // energy gives the temperature.
+                (0.5 * f64::from(ir.bd_fric) * ir.delta_t) as f32
+            } else {
+                let group = atoms.temperature.get(i).map_or(0, |&g| usize::from(g));
+                let Some(&tau) = ir.opts.tau_t.get(group) else {
+                    return Err(bad("no temperature group"));
+                };
+                let factor = (ir.delta_t / f64::from(tau)) as f32;
+                (0.5 * f64::from(m) * f64::from(factor)) as f32
+            };
+            let inverse = if mass == 0.0 { 0.0 } else { (1.0 / f64::from(mass)) as f32 };
+            let frozen = atoms.freeze_dims[atoms.freeze.get(i).map_or(0, |&g| usize::from(g))];
+            let all_frozen = mass != 0.0 && frozen == [true; 3];
+            atoms.mass.push(mass);
+            atoms.inv_mass.push(if all_frozen { ALMOST_ZERO } else { inverse });
+            atoms.inv_mass_per_dim.push(frozen.map(|f| if f { 0.0 } else { inverse }));
+        }
+        Ok(atoms)
+    }
+
+    fn freeze(&self) -> Freeze<'_> {
+        Freeze { dims: &self.freeze_dims, groups: &self.freeze }
+    }
+
+    fn for_update(&self) -> UpdateAtoms<'_> {
+        UpdateAtoms {
+            inv_mass: &self.inv_mass,
+            shells: &[],
+            freeze: self.freeze(),
+            tc_groups: &self.temperature,
+            acceleration_groups: &self.acceleration,
+            acceleration: &self.accelerations,
+            global_index: &[],
+        }
+    }
+}
+
+/// Intervals of the output, in steps; zero for never.
+#[derive(Debug, Clone, Copy)]
+struct Intervals {
+    x: i64,
+    v: i64,
+    f: i64,
+    x_compressed: i64,
+    energy: i64,
+    log: i64,
+    calc_energy: i64,
+    /// `nstglobalcomm`: steps between those that need a kinetic energy at full step.
+    global: i64,
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+impl Intervals {
+    fn new(ir: &InputRec) -> GmxResult<Self> {
+        let read = |key| -> GmxResult<i64> { Ok(i64::from(output_setting(ir, key)?)) };
+        let calc_energy = read("nstcalcenergy")?;
+        let nstcouple = |on: bool, n: i32| if on { i64::from(n) } else { 0 };
+        Ok(Self {
+            x: read("nstxout")?,
+            v: read("nstvout")?,
+            f: read("nstfout")?,
+            x_compressed: read("nstxout-compressed")?,
+            energy: read("nstenergy")?,
+            log: read("nstlog")?,
+            calc_energy,
+            global: communication_period(
+                calc_energy,
+                nstcouple(ir.etc != 0, ir.nsttcouple),
+                nstcouple(ir.epc != 0, ir.nstpcouple),
+            ),
+        })
+    }
+}
+
+/// `computeGlobalCommunicationPeriod`; the coupling periods are zero without coupling.
+fn communication_period(calc_energy: i64, temperature: i64, pressure: i64) -> i64 {
+    const MAXIMUM: i64 = 200;
+    if calc_energy == 0 && temperature == 0 && pressure != 0 {
+        return MAXIMUM;
+    }
+    // The largest common divisor of those that are not zero (`lcd3`).
+    let n = gcd(gcd(calc_energy.max(0), temperature.max(0)), pressure.max(0));
+    match n {
+        // Upstream refuses it.
+        0 => 1,
+        n if n > MAXIMUM => gcd(n, MAXIMUM),
+        n => n,
+    }
+}
+
+/// What [`Dynamics::globals`] calculates (`CGLO_…`).
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)]
+struct Globals {
+    /// Sums over ranks are complete.
+    reduce: bool,
+    energy: bool,
+    temperature: bool,
+    pressure: bool,
+    stop_com: bool,
+    /// The kinetic energy at full step includes the scaling by the thermostat.
+    scaled: bool,
+}
+
+/// What a step has to do.
+#[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+struct Plan {
+    last: bool,
+    log: bool,
+    energy_output: bool,
+    /// The energies count for the averages.
+    calc_energy_step: bool,
+    energy: bool,
+    virial: bool,
+    reduce: bool,
+    stop_com: bool,
+}
+
+/// Choices that are not part of the run input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DynamicsOptions {
+    /// Rounding of the leap-frog update, see [`SimdUpdate`].
+    pub simd: SimdUpdate,
+    /// Number of warnings of constraints after which a run stops; 999 upstream
+    /// (`GMX_MAXCONSTRWARN`), negative for no limit.
+    pub max_constraint_warnings: i32,
+}
+
+impl Default for DynamicsOptions {
+    fn default() -> Self {
+        Self { simd: SimdUpdate::Unfused, max_constraint_warnings: 999 }
+    }
+}
+
+/// A run of molecular dynamics.
+#[derive(Debug)]
+pub struct Dynamics<'a> {
+    ir: &'a InputRec,
+    mtop: &'a Mtop,
+    options: DynamicsOptions,
+    intervals: Intervals,
+    tcoupl: TemperatureCoupling,
+    pressure_options: PressureOptions,
+    atoms: Atoms,
+    forces: ForceCalculator,
+    constraints: Option<Constraints>,
+    com: ComRemoval,
+    com_mode: ComRemovalMode,
+    output: EnergyOutput,
+    deform: Option<BoxDeformation>,
+    trotter: bool,
+    sequences: TrotterSequences,
+    mass: ExtendedMass,
+    state: DynamicsState,
+    groups: Vec<TemperatureGroup>,
+    kinetic: KineticEnergy,
+    /// `ekinh_old` of a deforming box still has the momentum of the flow in it.
+    old_ekin_uncorrected: bool,
+    /// Step of the last kinetic energy (`lastComputeGlobalsStep`).
+    last_kinetic_step: i64,
+    vcos: f32,
+    energies: EnergyData,
+    step_forces: StepForces,
+    constraint_virial: Matrix3,
+    total_virial: Matrix3,
+    pressure: Matrix3,
+    parrinello_rahman_m: Matrix3,
+    mu: Matrix3,
+    /// Of velocity Verlet, whose first half step ends the step before.
+    conserved: f32,
+    last_ekin: f32,
+    xprime: Vec<RVec>,
+    step: i64,
+    steps_done: i64,
+}
+
+fn com_mode(ir: &InputRec) -> GmxResult<ComRemovalMode> {
+    if ir.nstcomm <= 0 {
+        return Ok(ComRemovalMode::No);
+    }
+    Ok(match ir.comm_mode {
+        0 => ComRemovalMode::Linear,
+        1 => ComRemovalMode::Angular,
+        2 => ComRemovalMode::No,
+        3 => ComRemovalMode::LinearAccelerationCorrection,
+        other => return Err(bad(&format!("removal of centre-of-mass motion of type {other}"))),
+    })
+}
+
+fn pressure_options(ir: &InputRec) -> GmxResult<PressureOptions> {
+    Ok(PressureOptions {
+        pcoupl: pressure_coupling(ir.epc)?,
+        kind: match ir.epct {
+            0 => PressureCouplingType::Isotropic,
+            1 => PressureCouplingType::SemiIsotropic,
+            2 => PressureCouplingType::Anisotropic,
+            3 => PressureCouplingType::SurfaceTension,
+            other => return Err(bad(&format!("pressure coupling geometry {other}"))),
+        },
+        nstpcouple: ir.nstpcouple,
+        tau_p: ir.tau_p,
+        ref_p: ir.ref_p,
+        compress: ir.compress,
+        deform: ir.deform,
+    })
+}
+
+fn constraint_settings(ir: &InputRec, options: &DynamicsOptions) -> GmxResult<ConstraintSettings> {
+    let size = |n: i32| usize::try_from(n).map_err(|_| bad("a negative setting of LINCS"));
+    Ok(ConstraintSettings {
+        algorithm: match ir.e_constr_alg {
+            0 => ConstraintAlgorithm::Lincs,
+            1 => ConstraintAlgorithm::Shake,
+            other => return Err(bad(&format!("constraint algorithm {other}"))),
+        },
+        dynamics: true,
+        velocity_verlet: integrator::is_velocity_verlet(ir.e_i),
+        state_velocity: ir.e_i != integrator::BD,
+        average_kinetic: ir.e_i == integrator::VV_AVEK,
+        mttk: ir.epc == PressureCoupling::Mttk as i32,
+        delta_t: ir.delta_t,
+        pbc_type: PbcType::Xyz,
+        lincs_iter: size(ir.n_lincs_iter)?,
+        lincs_order: size(ir.n_proj_order)?,
+        lincs_warn_angle: ir.lincs_warn_angle,
+        shake_tol: ir.shake_tol,
+        shake_sor: ir.shake_sor,
+        flexible_step_size: ir.fc_stepsize,
+        fep: false,
+        delta_lambda: 0.0,
+        freeze: ir.opts.n_freeze.iter().map(|f| f.map(|d| d != 0)).collect(),
+        max_warn: options.max_constraint_warnings,
+    })
+}
+
+fn check_supported(ir: &InputRec) -> GmxResult<()> {
+    if !matches!(
+        ir.e_i,
+        integrator::MD | integrator::SD | integrator::BD | integrator::VV | integrator::VV_AVEK
+    ) {
+        return Err(unsupported("an integrator that is not one of dynamics"));
+    }
+    for (used, what) in [
+        (ir.expanded || ir.sim_temp, "an expanded ensemble"),
+        (ir.e_swap_coords != 0, "swapping of ions and water"),
+        (ir.imd, "interactive molecular dynamics"),
+    ] {
+        if used {
+            return Err(unsupported(what));
+        }
+    }
+    Ok(())
+}
+
+impl<'a> Dynamics<'a> {
+    /// Prepares a run from the state in a run input file, up to the first step.
+    ///
+    /// Unless the run is a continuation, this fulfils the constraints at the start and
+    /// removes the motion of the centre of mass.
+    ///
+    /// # Errors
+    /// `NotImplemented` for what the module description names; `InvalidInput` for
+    /// parameters that make no sense; errors of the constraints.
+    pub fn new(
+        ir: &'a InputRec,
+        mtop: &'a Mtop,
+        start: &TprState,
+        options: DynamicsOptions,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<Self> {
+        check_supported(ir)?;
+        let forces = ForceCalculator::new(ir, mtop)?;
+        let atoms = Atoms::new(ir, mtop)?;
+        let n = atoms.mass.len();
+        let Some(x) = start.x.clone() else { return Err(bad("a run needs positions")) };
+        let v = start.v.clone().unwrap_or_else(|| vec![[0.0; 3]; n]);
+        if x.len() != n || v.len() != n {
+            return Err(bad("the state and the topology have different numbers of atoms"));
+        }
+        let tcoupl = temperature_coupling(ir.etc)?;
+        let pressure_options = pressure_options(ir)?;
+        let trotter = integrator::is_velocity_verlet(ir.e_i)
+            && (tcoupl == TemperatureCoupling::NoseHoover
+                || pressure_options.pcoupl == PressureCoupling::Mttk);
+        let num_groups = ir.opts.tau_t.len();
+        if ir.opts.nrdf.len() != num_groups || ir.opts.ref_t.len() != num_groups {
+            return Err(bad("temperature groups without all parameters"));
+        }
+        let groups = (0..num_groups)
+            .map(|i| TemperatureGroup {
+                nrdf: ir.opts.nrdf[i],
+                tau_t: ir.opts.tau_t[i],
+                reference_temperature: ir.opts.ref_t[i],
+                ..TemperatureGroup::default()
+            })
+            .collect();
+        let chain = usize::try_from(ir.opts.nhchainlength).unwrap_or(0);
+        let barostat_chain =
+            if trotter && ir.epc == PressureCoupling::Mttk as i32 { chain } else { 0 };
+        let state = DynamicsState {
+            x,
+            v,
+            barostat: BarostatState {
+                box_: start.box_,
+                box_rel: start.box_rel,
+                boxv: start.boxv,
+                baros_integral: 0.0,
+            },
+            therm_integral: vec![0.0; num_groups],
+            nose_hoover: NoseHooverState {
+                chain_length: chain,
+                xi: vec![0.0; chain * num_groups],
+                vxi: vec![0.0; chain * num_groups],
+                barostat_xi: vec![0.0; barostat_chain],
+                barostat_vxi: vec![0.0; barostat_chain],
+                ..NoseHooverState::default()
+            },
+            pressure_previous: ZERO,
+        };
+        let mut constraints = Constraints::new(mtop, constraint_settings(ir, &options)?)?;
+        if let Some(c) = &mut constraints {
+            let (top, freeze) = (forces.topology(), &atoms.freeze);
+            c.set_atoms(mtop, top, &atoms.mass, &atoms.inv_mass, 0.0, freeze)?;
+        }
+        let com_mode = com_mode(ir)?;
+        let com_kind = AtomGroupType::MassCenterVelocityRemoval;
+        let com = ComRemoval::new(
+            com_mode,
+            com_dimensions(false, false),
+            ir.nstcomm,
+            ir.delta_t,
+            mtop.groups.groups[com_kind as usize].len(),
+            &(0..n).map(|i| u16::from(mtop.groups.group_of(com_kind, i))).collect::<Vec<_>>(),
+        )?;
+        let mut run = Self {
+            ir,
+            mtop,
+            options,
+            intervals: Intervals::new(ir)?,
+            tcoupl,
+            pressure_options,
+            com,
+            com_mode,
+            output: EnergyOutput::new(mtop, ir, &EnergyOutputOptions::default())?,
+            deform: (ir.deform != ZERO).then_some(BoxDeformation {
+                dt: ir.delta_t,
+                initial_step: ir.init_step,
+                deform: ir.deform,
+                reference_box: start.box_,
+            }),
+            trotter,
+            sequences: TrotterSequences::default(),
+            mass: ExtendedMass::default(),
+            groups,
+            kinetic: KineticEnergy::default(),
+            old_ekin_uncorrected: false,
+            last_kinetic_step: i64::MIN,
+            vcos: 0.0,
+            energies: EnergyData::new(forces.num_energy_groups(), 0),
+            step_forces: StepForces::default(),
+            constraint_virial: ZERO,
+            total_virial: ZERO,
+            pressure: ZERO,
+            parrinello_rahman_m: ZERO,
+            mu: ZERO,
+            conserved: 0.0,
+            last_ekin: 0.0,
+            xprime: state.x.clone(),
+            step: ir.init_step,
+            steps_done: 0,
+            state,
+            atoms,
+            forces,
+            constraints,
+        };
+        run.start(out)?;
+        Ok(run)
+    }
+
+    /// What is done before the first step.
+    fn start(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
+        let ir = self.ir;
+        self.anneal(ir.init_t as f32)?;
+        if self.pressure_options.pcoupl == PressureCoupling::ParrinelloRahman {
+            let dt = (ir.delta_t * f64::from(ir.nstpcouple)) as f32;
+            let BarostatState { box_, box_rel, boxv, .. } = &mut self.state.barostat;
+            let start = init_parrinello_rahman(&self.pressure_options, dt, box_, box_rel, boxv)?;
+            self.set_parrinello_rahman(&start, out);
+        }
+        if let Some(c) = self.constraints.as_mut().filter(|_| !ir.continuation) {
+            let state = &mut self.state;
+            let b = &state.barostat.box_;
+            for report in c.constrain_start(self.mtop, b, &mut state.x, &mut state.v, 0.0)? {
+                tell(&report, self.step, out);
+            }
+        }
+        let vv = self.is_velocity_verlet();
+        let globals =
+            Globals { reduce: true, temperature: true, pressure: vv, ..Globals::default() };
+        let b = self.state.barostat.box_;
+        if self.com_mode != ComRemovalMode::No && !ir.continuation {
+            let first = Globals { stop_com: true, temperature: false, ..globals };
+            self.globals(first, self.step - 1, &b)?;
+            self.stop_com(true, out)?;
+        }
+        self.globals(globals, self.step - 1, &b)?;
+        if ir.e_i == integrator::VV_AVEK {
+            self.globals(Globals { pressure: false, ..globals }, self.step, &b)?;
+        }
+        for g in &mut self.groups {
+            g.ekinh_old = g.ekinh;
+        }
+        self.sequences = init_npt_vars(
+            self.integrator(),
+            &self.pressure_options,
+            self.tcoupl,
+            &self.groups,
+            self.ensemble_temperature(),
+            &b,
+            &mut self.state.nose_hoover,
+            &mut self.mass,
+            self.trotter,
+        )?;
+        if !ir.continuation {
+            if let Some(c) = self.constraints.as_ref().filter(|_| ir.e_constr_alg == 0) {
+                let rmsd = gmx_io::ctext::format_exp(f64::from(c.rmsd()), 2);
+                out.log(&format!(
+                    "RMS relative constraint deviation after constraining: {rmsd}\n"
+                ))?;
+            }
+            if ir.e_i != integrator::BD {
+                // Only half of the average of two half steps is known, but with `md-vv`.
+                let factor = if ir.e_i == integrator::VV { 1.0 } else { 2.0 };
+                let t = factor * self.energies.term[F::Temperature.index()];
+                let t = gmx_io::ctext::format_general(f64::from(t), 6, false);
+                out.log(&format!("Initial temperature: {t} K\n"))?;
+            }
+        }
+        out.log("\n")
+    }
+
+    fn is_velocity_verlet(&self) -> bool {
+        integrator::is_velocity_verlet(self.ir.e_i)
+    }
+
+    fn integrator(&self) -> Integrator {
+        match self.ir.e_i {
+            integrator::VV => Integrator::VelocityVerlet,
+            integrator::VV_AVEK => Integrator::VelocityVerletAveEkin,
+            _ => Integrator::LeapFrog,
+        }
+    }
+
+    /// `currentEnsembleTemperature`, zero if the system has none.
+    fn ensemble_temperature(&self) -> f32 {
+        const CONSTANT: i32 = 1;
+        const VARIABLE: i32 = 2;
+        match self.ir.ensemble_temperature_setting {
+            CONSTANT => self.ir.ensemble_temperature,
+            VARIABLE => self.groups.first().map_or(0.0, |g| g.reference_temperature),
+            _ => 0.0,
+        }
+    }
+
+    /// Sets the reference temperatures at time `t` (`update_annealing_target_temp`).
+    fn anneal(&mut self, t: f32) -> GmxResult<()> {
+        const PERIODIC: i32 = 2;
+        let opts = &self.ir.opts;
+        for (i, &kind) in opts.annealing.iter().enumerate().filter(|(_, k)| **k != 0) {
+            let (Some(group), Some(time), Some(temperature)) =
+                (self.groups.get_mut(i), opts.anneal_time.get(i), opts.anneal_temp.get(i))
+            else {
+                return Err(bad("annealing without temperatures"));
+            };
+            group.reference_temperature =
+                Annealing { periodic: kind == PERIODIC, time, temperature }.temperature_at(t)?;
+        }
+        Ok(())
+    }
+
+    fn is_annealing(&self) -> bool {
+        self.ir.opts.annealing.iter().any(|&a| a != 0)
+    }
+
+    /// The current reference temperatures for the log file; empty without annealing.
+    fn log_annealing(&self) -> String {
+        if !self.is_annealing() {
+            return String::new();
+        }
+        let names = &self.mtop.groups;
+        let numbers = &names.groups[AtomGroupType::TemperatureCoupling as usize];
+        let groups = self.groups.iter().zip(numbers).zip(&self.ir.opts.annealing);
+        log_annealing(groups.filter(|(_, a)| **a != 0).map(|((group, &number), _)| {
+            let name = usize::try_from(number).ok().and_then(|n| names.group_names.get(n));
+            (name.map_or("", String::as_str), group.reference_temperature)
+        }))
+    }
+
+    fn set_parrinello_rahman(&mut self, p: &ParrinelloRahman, out: &mut dyn DynamicsOutput) {
+        self.parrinello_rahman_m = p.m;
+        self.mu = p.mu;
+        if p.large_change {
+            out.notice(self.step, Notice::LargePressureScaling);
+        }
+    }
+
+    /// Kinetic energy, temperature, pressure and motion of the centre of mass
+    /// (`compute_globals`). `last_box` is the box of the forces.
+    fn globals(&mut self, what: Globals, step: i64, last_box: &Matrix3) -> GmxResult<()> {
+        let ir = self.ir;
+        // Else from velocities at half steps.
+        let full_step =
+            ir.e_i == integrator::VV || (ir.e_i == integrator::VV_AVEK && what.pressure);
+        let leap_frog = matches!(ir.e_i, integrator::MD | integrator::SD);
+        let state = &self.state;
+        if what.temperature {
+            let flow = if ir.cos_accel != 0.0 {
+                FlowProfile::Cosine { vcos: self.vcos }
+            } else if self.deform.is_some() {
+                FlowProfile::Deformation(&ir.deform)
+            } else {
+                FlowProfile::None
+            };
+            let input = KineticInput {
+                mass: &self.atoms.mass,
+                tc_groups: &self.atoms.temperature,
+                perturbation: None,
+                flow,
+                box_: &state.barostat.box_,
+                x: &state.x,
+                v: &state.v,
+            };
+            compute_kinetic_energy(&input, full_step, &mut self.groups, &mut self.kinetic)?;
+        }
+        if what.stop_com {
+            self.com.accumulate(&self.atoms.mass, &self.atoms.com, &state.x, &state.v)?;
+        }
+        if what.reduce {
+            if self.deform.is_some() && what.temperature {
+                let old = self.old_ekin_uncorrected;
+                correct_for_flow_momentum(&mut self.groups, &self.kinetic, full_step, old)?;
+            }
+            self.old_ekin_uncorrected = false;
+        } else {
+            self.old_ekin_uncorrected = true;
+        }
+        if what.energy {
+            self.vcos = self.kinetic.mvcos / self.atoms.total_mass;
+        }
+        if what.temperature {
+            let have_old = leap_frog && self.last_kinetic_step.checked_add(1) == Some(step);
+            if leap_frog && !have_old && step >= ir.init_step {
+                // Only when a run is interrupted.
+                self.groups.iter_mut().for_each(|g| g.ekinh_old = g.ekinh);
+            }
+            let (t, _) = sum_ekin(&mut self.groups, &mut self.kinetic, full_step, what.scaled);
+            self.energies.term[F::Temperature.index()] = t;
+            self.energies.term[F::KineticEnergy.index()] = trace(&self.kinetic.ekin);
+            self.last_kinetic_step = step;
+        }
+        if what.pressure {
+            self.total_virial = sum(&self.step_forces.virial, &self.constraint_virial);
+            let (tensor, scalar) =
+                calc_pres(true, last_box, &self.kinetic.ekin, &self.total_virial);
+            self.pressure = tensor;
+            self.energies.term[F::Pressure.index()] = scalar;
+        }
+        Ok(())
+    }
+
+    /// `process_and_stopcm_grp`
+    fn stop_com(&mut self, start: bool, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
+        for warning in self.com.process()? {
+            // Those of random integrators rotate for other reasons.
+            let random = matches!(self.ir.e_i, integrator::SD | integrator::BD);
+            if warning.temperature.is_some() || !random {
+                out.notice(self.step, Notice::CenterOfMass(warning));
+            }
+        }
+        let state = &mut self.state;
+        // The correction for acceleration must not move the positions at the start.
+        let accelerated = self.com_mode == ComRemovalMode::LinearAccelerationCorrection;
+        let x = (!(start && accelerated)).then_some(&mut state.x[..]);
+        self.com.remove(&self.atoms.com, Some(&self.atoms.freeze()), x, &mut state.v)
+    }
+
+    /// The step that [`Self::step`] does next.
+    #[must_use]
+    pub fn next_step(&self) -> i64 {
+        self.step
+    }
+
+    /// The state before the next step.
+    #[must_use]
+    pub fn state(&self) -> &DynamicsState {
+        &self.state
+    }
+
+    /// The energies of the last step.
+    #[must_use]
+    pub fn energies(&self) -> &EnergyData {
+        &self.energies
+    }
+
+    /// The pressure at the last step that calculated it (bar).
+    #[must_use]
+    pub fn pressure(&self) -> &Matrix3 {
+        &self.pressure
+    }
+
+    /// The temperature groups.
+    #[must_use]
+    pub fn temperature_groups(&self) -> &[TemperatureGroup] {
+        &self.groups
+    }
+
+    /// Names and units of the terms of the energy file.
+    #[must_use]
+    pub fn energy_names(&self) -> &[EnergyName] {
+        self.output.names()
+    }
+
+    /// Averages and conservation of energy for the end of the log file.
+    ///
+    /// # Errors
+    /// Never for a run that was made by [`Self::new`].
+    pub fn log_summary(&self) -> GmxResult<String> {
+        if self.intervals.calc_energy <= 0 {
+            return Ok(String::new());
+        }
+        let ir = self.ir;
+        let uses_md = integrator::is_md(ir.e_i);
+        Ok(self.output.log_energy_conservation(ir.simulation_part, uses_md)
+            + &self.log_annealing()
+            + &self.output.log_averages()?)
+    }
+
+    /// Does all steps that are left. A negative number of steps in the run input never ends.
+    ///
+    /// # Errors
+    /// As for [`Self::step`].
+    pub fn run(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
+        while self.step(false, out)? {}
+        out.log(&self.log_summary()?)
+    }
+
+    fn plan(&self, step: i64, stop: bool) -> Plan {
+        let (ir, at) = (self.ir, &self.intervals);
+        let first = self.steps_done == 0;
+        let last = stop || self.steps_done == ir.nsteps;
+        let log = do_per_step(step, at.log) || first || last;
+        let energy_output = do_per_step(step, at.energy) || last;
+        let calc_energy_step = do_per_step(step, at.calc_energy);
+        let energy = calc_energy_step || energy_output || log;
+        let couples = |s| ir.epc != 0 && do_per_step(s, i64::from(ir.nstpcouple));
+        let vv = self.is_velocity_verlet();
+        let virial = energy || couples(step) || (vv && !first && couples(step - 1));
+        let stop_com =
+            self.com_mode != ComRemovalMode::No && do_per_step(step, i64::from(ir.nstcomm));
+        let nose_hoover = vv && ir.epc != PressureCoupling::Mttk as i32 && ir.etc == 2;
+        let reduce = virial
+            || energy
+            || stop_com
+            || do_per_step(step, at.global)
+            || (nose_hoover && do_per_step(step - 1, at.global));
+        Plan { last, log, energy_output, calc_energy_step, energy, virial, reduce, stop_com }
+    }
+
+    /// Does one step, which is the last one if `stop` is set or the run input says so.
+    /// Returns whether more steps are left.
+    ///
+    /// Afterwards positions are those of the next step, and energies and pressure those of
+    /// this one.
+    ///
+    /// # Errors
+    /// When the energy is not finite, constraints fail too often or a box is not usable,
+    /// and those of `out`. The run cannot go on after that.
+    pub fn step(&mut self, stop: bool, out: &mut dyn DynamicsOutput) -> GmxResult<bool> {
+        let ir = self.ir;
+        if ir.nsteps >= 0 && self.steps_done > ir.nsteps {
+            return Ok(false);
+        }
+        let step = self.step;
+        let first = self.steps_done == 0;
+        let t = ir.init_t + step as f64 * ir.delta_t;
+        let plan = self.plan(step, stop);
+        let search = first || (ir.nstlist > 0 && step % i64::from(ir.nstlist) == 0);
+        if self.is_annealing() {
+            self.anneal(t as f32)?;
+        }
+        self.construct_virtual_sites(do_per_step(step, VSITE_VELOCITY_INTERVAL))?;
+        if search && !(first && ir.continuation) && self.has_dynamic_box() {
+            let corrected = correct_box(&mut self.state.barostat.box_)?;
+            if corrected {
+                out.notice(step, Notice::BoxCorrected);
+            }
+        }
+        if plan.log {
+            out.log(&log_header(step, t))?;
+        }
+
+        let what = ForceStep { search, virial: plan.virial, energy: plan.energy };
+        let state = &mut self.state;
+        self.forces.calculate(
+            what,
+            t,
+            &state.barostat.box_,
+            &mut state.x,
+            Some(&mut state.v),
+            &mut self.energies,
+            &mut self.step_forces,
+        )?;
+        if plan.energy {
+            check_potential_energy(step, first, &self.energies, ir)?;
+        }
+        if self.is_velocity_verlet() {
+            self.verlet_first_half(step, first, &plan, out)?;
+        }
+        self.write_trajectory(step, t, out)?;
+
+        if matches!(
+            self.tcoupl,
+            TemperatureCoupling::Andersen | TemperatureCoupling::AndersenMassive
+        ) {
+            self.andersen(step, &plan, out)?;
+        }
+        let last_box = self.state.barostat.box_;
+        if self.trotter {
+            self.trotter_part(step, 3)?;
+        } else {
+            self.couple_temperature(step)?;
+            let previous = self.state.pressure_previous;
+            let scaling = update_pcouple_before_coordinates(
+                &self.pressure_options,
+                step,
+                ir.delta_t as f32,
+                &previous,
+                &mut self.state.barostat,
+            )?;
+            if let Some(scaling) = scaling {
+                self.set_parrinello_rahman(&scaling, out);
+            }
+        }
+        if self.is_velocity_verlet() {
+            self.verlet_second_half(step, &plan, &last_box, out)?;
+            if plan.reduce {
+                // Only the sums of the constraints are left to do.
+                self.total_virial = sum(&self.step_forces.virial, &self.constraint_virial);
+                let (tensor, scalar) =
+                    calc_pres(true, &last_box, &self.kinetic.ekin, &self.total_virial);
+                self.pressure = tensor;
+                self.energies.term[F::Pressure.index()] = scalar;
+                self.old_ekin_uncorrected = false;
+            }
+        } else {
+            self.update_positions(step, &plan, out)?;
+            // The kinetic energy at full step is the average of two half steps.
+            let half_step_needed =
+                do_per_step(step + 1, self.intervals.global) || self.steps_done + 1 == ir.nsteps;
+            if plan.reduce || half_step_needed {
+                let what = Globals {
+                    reduce: plan.reduce,
+                    energy: plan.energy,
+                    temperature: true,
+                    pressure: plan.virial,
+                    stop_com: plan.stop_com,
+                    scaled: false,
+                };
+                self.globals(what, step, &last_box)?;
+                if plan.stop_com {
+                    self.stop_com(false, out)?;
+                }
+            }
+        }
+        self.couple_pressure(step, out)?;
+        self.finish_energies(step, t, &plan, &last_box, out)?;
+
+        // Parrinello-Rahman coupling uses the pressure in the next step.
+        if self.intervals.global == 1 || do_per_step(step, i64::from(ir.nstpcouple)) {
+            self.state.pressure_previous = self.pressure;
+        }
+        self.step += 1;
+        self.steps_done += 1;
+        Ok(!plan.last)
+    }
+
+    fn has_dynamic_box(&self) -> bool {
+        self.ir.epc != 0 || self.deform.is_some()
+    }
+
+    fn construct_virtual_sites(&mut self, velocities: bool) -> GmxResult<()> {
+        let sites = self.forces.virtual_sites();
+        if sites.is_empty() {
+            return Ok(());
+        }
+        let state = &mut self.state;
+        let pbc = Pbc::new(PbcType::Xyz, &state.barostat.box_)?;
+        if velocities {
+            sites.construct(&mut state.x, &mut state.v, Some(&pbc))
+        } else {
+            sites.construct_positions(&mut state.x, Some(&pbc))
+        }
+    }
+
+    /// The part of `do_md_trajectory_writing` for trajectories.
+    fn write_trajectory(
+        &mut self,
+        step: i64,
+        t: f64,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<()> {
+        let at = self.intervals;
+        let [x, v, f, compressed] =
+            [at.x, at.v, at.f, at.x_compressed].map(|n| do_per_step(step, n));
+        if !(x || v || f || compressed) {
+            return Ok(());
+        }
+        let state = &mut self.state;
+        if v && !self.forces.virtual_sites().is_empty() {
+            let pbc = Pbc::new(PbcType::Xyz, &state.barostat.box_)?;
+            let sites = self.forces.virtual_sites();
+            sites.construct_velocities(&state.x, &mut state.v, Some(&pbc))?;
+        }
+        out.trajectory(&TrajectoryFrame {
+            step,
+            time: t,
+            box_: &state.barostat.box_,
+            x: x.then_some(&state.x[..]),
+            v: v.then_some(&state.v[..]),
+            f: f.then_some(&self.step_forces.f[..]),
+            x_compressed: compressed.then_some(&state.x[..]),
+        })
+    }
+
+    fn andersen(&mut self, step: i64, plan: &Plan, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
+        let ir = self.ir;
+        let changed = andersen_randomize(
+            &self.groups,
+            &ir.opts.ref_t,
+            self.tcoupl == TemperatureCoupling::AndersenMassive,
+            ir.delta_t,
+            ir.andersen_seed,
+            step,
+            &[],
+            &self.atoms.temperature,
+            &self.atoms.inv_mass,
+            &mut self.state.v,
+        )?;
+        if changed { self.constrain_velocities(step, plan, false, out) } else { Ok(()) }
+    }
+
+    fn couple_temperature(&mut self, step: i64) -> GmxResult<()> {
+        let ir = self.ir;
+        let options = TemperatureOptions {
+            tcoupl: self.tcoupl,
+            nsttcouple: ir.nsttcouple,
+            dt: ir.delta_t,
+            velocity_verlet: self.is_velocity_verlet(),
+            full_step: ir.e_i == integrator::VV,
+            seed: ir.ld_seed,
+        };
+        let state = &mut self.state;
+        let mut thermostat = ThermostatState {
+            therm_integral: &mut state.therm_integral,
+            xi: &mut state.nose_hoover.xi,
+            vxi: &mut state.nose_hoover.vxi,
+            qinv: &self.mass.qinv,
+        };
+        let coupled = update_tcouple(&options, step, &mut self.groups, &mut thermostat)?;
+        if coupled && options.velocity_verlet {
+            rescale_velocities(&self.groups, &self.atoms.temperature, &mut state.v)?;
+        }
+        Ok(())
+    }
+
+    fn trotter_part(&mut self, step: i64, place: usize) -> GmxResult<()> {
+        let ir = self.ir;
+        let ensemble_temperature = self.ensemble_temperature();
+        let state = &mut self.state;
+        let input = TrotterInput {
+            sequences: &self.sequences,
+            options: &self.pressure_options,
+            mass: &self.mass,
+            nsttcouple: ir.nsttcouple,
+            dt: ir.delta_t,
+            full_step: ir.e_i == integrator::VV,
+            ensemble_temperature,
+            has_volume: true,
+            ekin: &self.kinetic.ekin,
+            vir: &self.total_virial,
+            box_: &state.barostat.box_,
+            tc_groups: &self.atoms.temperature,
+        };
+        trotter_update(&input, step, place, &mut self.groups, &mut state.nose_hoover, &mut state.v)
+    }
+
+    /// `constrain_velocities`
+    fn constrain_velocities(
+        &mut self,
+        step: i64,
+        plan: &Plan,
+        virial: bool,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<()> {
+        let Some(c) = &mut self.constraints else { return Ok(()) };
+        let state = &mut self.state;
+        let report = c.apply_to_derivative(
+            self.mtop,
+            ConstraintVariable::Velocities,
+            constraint_step(plan, 1.0),
+            &state.barostat.box_,
+            &state.x,
+            &mut state.v,
+            None,
+            virial.then_some(&mut self.constraint_virial),
+        )?;
+        tell(&report, step, out);
+        Ok(())
+    }
+
+    /// `constrain_coordinates`, for a displacement over the part `scaling` of the step.
+    fn constrain_positions(
+        &mut self,
+        step: i64,
+        plan: &Plan,
+        scaling: f32,
+        virial: bool,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<()> {
+        let Some(c) = &mut self.constraints else { return Ok(()) };
+        let state = &mut self.state;
+        let report = c.apply_to_positions(
+            self.mtop,
+            constraint_step(plan, scaling),
+            &state.barostat.box_,
+            &state.x,
+            &mut self.xprime,
+            Some(&mut state.v),
+            None,
+            virial.then_some(&mut self.constraint_virial),
+        )?;
+        tell(&report, step, out);
+        Ok(())
+    }
+
+    /// Integrates with leap-frog, stochastic or Brownian dynamics.
+    fn update_positions(
+        &mut self,
+        step: i64,
+        plan: &Plan,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<()> {
+        let ir = self.ir;
+        let sd = SdStep {
+            dt: ir.delta_t as f32,
+            step,
+            seed: ir.ld_seed,
+            constants: &sd_constants(ir.delta_t, &self.groups),
+            pcoupl: self.pressure_options.pcoupl,
+            nstpcouple: ir.nstpcouple,
+            parrinello_rahman_m: &self.parrinello_rahman_m.clone(),
+        };
+        let atoms = self.atoms.for_update();
+        let (state, xprime, f) = (&mut self.state, &mut self.xprime, &self.step_forces.f);
+        match ir.e_i {
+            integrator::SD => {
+                let stage = match self.constraints {
+                    Some(_) => SdStage::ForcesOnly,
+                    None => SdStage::Combined,
+                };
+                update_sd(&sd, stage, &atoms, &state.x, xprime, &mut state.v, f)?;
+            }
+            integrator::BD => {
+                let bd = BdStep {
+                    dt: ir.delta_t,
+                    step,
+                    seed: ir.ld_seed,
+                    friction: ir.bd_fric,
+                    groups: &self.groups,
+                };
+                update_bd(&bd, &atoms, &state.x, xprime, &mut state.v, f)?;
+            }
+            _ => {
+                let acceleration = if ir.use_constant_acceleration {
+                    Acceleration::Group {
+                        groups: &self.atoms.acceleration,
+                        acceleration: &self.atoms.accelerations,
+                    }
+                } else if ir.cos_accel != 0.0 {
+                    Acceleration::Cosine { vcos: self.vcos, cos_accel: ir.cos_accel }
+                } else if self.deform.is_some() {
+                    let momentum = self.kinetic.momentum_half;
+                    Acceleration::Deformation { deform: &ir.deform, momentum }
+                } else {
+                    Acceleration::None
+                };
+                let lambda: Vec<f32> = self.groups.iter().map(|g| g.lambda).collect();
+                let leapfrog = LeapfrogStep {
+                    dt: ir.delta_t as f32,
+                    step,
+                    tcoupl: self.tcoupl,
+                    pcoupl: self.pressure_options.pcoupl,
+                    nsttcouple: ir.nsttcouple,
+                    nstpcouple: ir.nstpcouple,
+                    tc_groups: &self.atoms.temperature,
+                    tc_lambda: &lambda,
+                    nh_vxi: &state.nose_hoover.vxi,
+                    acceleration,
+                    inv_mass: &self.atoms.inv_mass,
+                    inv_mass_per_dim: &self.atoms.inv_mass_per_dim,
+                    box_: &state.barostat.box_,
+                    parrinello_rahman_m: &self.parrinello_rahman_m,
+                    have_partially_frozen_atoms: have_partially_frozen_groups(
+                        &self.atoms.freeze_dims,
+                    ),
+                    simd: self.options.simd,
+                };
+                update_md(&leapfrog, &state.x, xprime, &mut state.v, f)?;
+            }
+        }
+        self.constrain_positions(step, plan, 1.0, plan.virial, out)?;
+        if ir.e_i == integrator::SD && self.constraints.is_some() {
+            let atoms = self.atoms.for_update();
+            let state = &mut self.state;
+            let stage = SdStage::FrictionAndNoiseOnly;
+            let f = &self.step_forces.f;
+            update_sd(&sd, stage, &atoms, &state.x, &mut self.xprime, &mut state.v, f)?;
+            // The displacement by friction and noise takes half a step. The velocities are
+            // those of the constrained first half with friction and noise.
+            self.constrain_positions(step, plan, 0.5, false, out)?;
+        }
+        let constrained = self.constraints.is_some();
+        finish_update(&self.atoms.freeze(), constrained, &self.xprime, &mut self.state.x)
+    }
+
+    /// Velocities of velocity Verlet over half a step.
+    fn verlet_velocities(&mut self) -> GmxResult<()> {
+        let extended = self.box_velocity();
+        let dt = self.ir.delta_t as f32;
+        let atoms = self.atoms.for_update();
+        update_vv_velocities(dt, extended, &atoms, &mut self.state.v, &self.step_forces.f)
+    }
+
+    fn box_velocity(&self) -> Option<BoxVelocity> {
+        let extended = self.tcoupl == TemperatureCoupling::NoseHoover
+            || matches!(
+                self.pressure_options.pcoupl,
+                PressureCoupling::ParrinelloRahman | PressureCoupling::Mttk
+            );
+        extended.then(|| BoxVelocity {
+            veta: self.state.nose_hoover.veta,
+            nrdf: self.groups.first().map_or(0.0, |g| g.nrdf),
+        })
+    }
+
+    /// `integrateVVFirstStep`: ends the step before, and calculates the pressure.
+    fn verlet_first_half(
+        &mut self,
+        step: i64,
+        first: bool,
+        plan: &Plan,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<()> {
+        let ir = self.ir;
+        let average = ir.e_i == integrator::VV_AVEK;
+        // The half step only gives the virial of the constraints at the start: the input
+        // has the velocities of the first step already.
+        let before = (first && !average).then(|| self.state.v.clone());
+        if before.is_none() {
+            self.trotter_part(step, 1)?;
+        }
+        self.verlet_velocities()?;
+        self.constrain_velocities(step, plan, plan.virial, out)?;
+        if plan.reduce || do_per_step(step - 1, self.intervals.global) {
+            let what = Globals {
+                reduce: plan.reduce,
+                energy: plan.energy,
+                temperature: !first || average,
+                pressure: true,
+                stop_com: plan.stop_com,
+                scaled: true,
+            };
+            let b = self.state.barostat.box_;
+            self.globals(what, step, &b)?;
+            if plan.stop_com {
+                self.stop_com(false, out)?;
+            }
+        }
+        if !first && self.trotter {
+            self.total_virial = sum(&self.step_forces.virial, &self.constraint_virial);
+            self.trotter_part(step, 2)?;
+            if self.tcoupl == TemperatureCoupling::NoseHoover && !average {
+                let (t, _) = sum_ekin(&mut self.groups, &mut self.kinetic, true, false);
+                self.energies.term[F::Temperature.index()] = t;
+                self.energies.term[F::KineticEnergy.index()] = trace(&self.kinetic.ekin);
+            }
+        }
+        if let Some(v) = before {
+            self.state.v = v;
+        }
+        self.conserved = self.coupling_energy()?;
+        if !average {
+            self.last_ekin = self.energies.term[F::KineticEnergy.index()];
+        }
+        // Only a correction of the pressure too is part of the potential of the system.
+        if !matches!(ir.e_disp_corr, 1 | 3) {
+            self.conserved -= self.energies.term[F::DispersionCorrection.index()];
+        }
+        Ok(())
+    }
+
+    /// `integrateVVSecondStep`
+    fn verlet_second_half(
+        &mut self,
+        step: i64,
+        plan: &Plan,
+        last_box: &Matrix3,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<()> {
+        self.verlet_velocities()?;
+        let average = self.ir.e_i == integrator::VV_AVEK;
+        let before = average.then(|| self.state.x.clone());
+        self.verlet_positions()?;
+        self.constrain_positions(step, plan, 1.0, plan.virial, out)?;
+        let constrained = self.constraints.is_some();
+        finish_update(&self.atoms.freeze(), constrained, &self.xprime, &mut self.state.x)?;
+        if let Some(x) = before {
+            // With the kinetic energy at the half step the thermostat scales the
+            // velocities, which moves the atoms from where they were once more.
+            let what = Globals { reduce: plan.reduce, temperature: true, ..Globals::default() };
+            self.globals(what, step, last_box)?;
+            self.trotter_part(step, 4)?;
+            self.state.x = x;
+            self.verlet_positions()?;
+            finish_update(&self.atoms.freeze(), false, &self.xprime, &mut self.state.x)?;
+        }
+        Ok(())
+    }
+
+    fn verlet_positions(&mut self) -> GmxResult<()> {
+        let extended = self.box_velocity();
+        let dt = self.ir.delta_t as f32;
+        let atoms = self.atoms.for_update();
+        let state = &self.state;
+        update_vv_positions(dt, extended, &atoms, &state.x, &mut self.xprime, &state.v)
+    }
+
+    fn couple_pressure(&mut self, step: i64, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
+        let ir = self.ir;
+        let ensemble_temperature = self.ensemble_temperature();
+        let state = &mut self.state;
+        let input = PressureStep {
+            step,
+            dt: ir.delta_t as f32,
+            seed: ir.ld_seed,
+            ensemble_temperature,
+            pres: &self.pressure,
+            force_virial: &self.step_forces.virial,
+            constraint_virial: &self.constraint_virial,
+            veta: state.nose_hoover.veta,
+        };
+        let large = update_pcouple_after_coordinates(
+            &self.pressure_options,
+            &input,
+            &self.atoms.freeze(),
+            &mut self.mu,
+            &mut state.barostat,
+            &mut state.x,
+            &mut state.v,
+        )?;
+        if large {
+            out.notice(step, Notice::LargePressureScaling);
+        }
+        if let Some(deform) = &self.deform {
+            deform.apply(&mut self.state.barostat.box_, step)?;
+        }
+        Ok(())
+    }
+
+    /// What coupling adds to the conserved energy.
+    fn coupling_energy(&self) -> GmxResult<f32> {
+        let state = &self.state;
+        npt_energy(
+            &self.pressure_options,
+            self.tcoupl,
+            &self.groups,
+            self.trotter && self.tcoupl == TemperatureCoupling::NoseHoover,
+            self.ensemble_temperature(),
+            &CoupledState {
+                box_: &state.barostat.box_,
+                boxv: &state.barostat.boxv,
+                therm_integral: &state.therm_integral,
+                baros_integral: state.barostat.baros_integral,
+                nose_hoover: &state.nose_hoover,
+            },
+            &self.mass,
+        )
+    }
+
+    /// Total and conserved energy, averages, energy file and log.
+    fn finish_energies(
+        &mut self,
+        step: i64,
+        t: f64,
+        plan: &Plan,
+        last_box: &Matrix3,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<()> {
+        let ir = self.ir;
+        if plan.energy {
+            if self.trotter && ir.e_i == integrator::VV {
+                self.energies.term[F::KineticEnergy.index()] = self.last_ekin;
+            }
+            let term = |e: &EnergyData, f: F| e.term[f.index()];
+            let total =
+                term(&self.energies, F::PotentialEnergy) + term(&self.energies, F::KineticEnergy);
+            self.energies.term[F::TotalEnergy.index()] = total;
+            if has_conserved_energy(ir) {
+                let coupling = if self.is_velocity_verlet() {
+                    self.conserved
+                } else {
+                    self.coupling_energy()?
+                };
+                self.energies.term[F::ConservedEnergy.index()] = total + coupling;
+            }
+            let temperatures: Vec<f32> = self.groups.iter().map(|g| g.temperature).collect();
+            let scaling: Vec<f32> = self.groups.iter().map(|g| g.lambda).collect();
+            let state = &self.state;
+            let data = StepOutput {
+                time: t,
+                total_mass: self.atoms.total_mass,
+                energies: &self.energies,
+                box_: last_box,
+                extended: ExtendedOutput {
+                    box_velocity: state.barostat.boxv,
+                    nose_hoover_xi: &state.nose_hoover.xi,
+                    nose_hoover_vxi: &state.nose_hoover.vxi,
+                },
+                fep_state: 0,
+                virial: &self.total_virial,
+                pressure: &self.pressure,
+                kinetic: Some(KineticOutput {
+                    temperatures: &temperatures,
+                    velocity_scaling: &scaling,
+                    cosine: (ir.cos_accel != 0.0).then_some((ir.cos_accel, self.vcos)),
+                }),
+                dipole: self.step_forces.dipole,
+                constraint_rmsd: self.constraints.as_ref().map_or(0.0, Constraints::rmsd),
+            };
+            self.output.add_step(&data, ir, plan.calc_energy_step, false)?;
+        } else {
+            self.output.record_step_without_energies();
+        }
+        if plan.log {
+            out.log(&self.log_annealing())?;
+            out.log(&self.output.log_energies()?)?;
+        }
+        if plan.energy_output {
+            let none = RestraintOutput { distances: None, orientations: None };
+            if let Some(frame) = self.output.frame(true, &none, Vec::new(), step, t)? {
+                out.energies(&frame)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn sum(a: &Matrix3, b: &Matrix3) -> Matrix3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
+}
+
+fn constraint_step(plan: &Plan, scaling: f32) -> ConstraintStep {
+    ConstraintStep {
+        compute_rmsd: plan.log || plan.energy_output,
+        delta_step: 1,
+        step_scaling: scaling,
+        lambda: 0.0,
+    }
+}
+
+fn tell(report: &ConstraintReport, step: i64, out: &mut dyn DynamicsOutput) {
+    let rotated = report.lincs.as_ref().is_some_and(|l| l.warn);
+    if !report.ok || rotated {
+        out.notice(step, Notice::Constraints(report.clone()));
+    }
+}

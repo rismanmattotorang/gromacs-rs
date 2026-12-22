@@ -542,7 +542,7 @@ fn scale(mu: &Matrix3, freeze: Option<&Freeze<'_>>, x: &mut [RVec]) {
 }
 
 /// Box variables that pressure coupling changes.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct BarostatState {
     /// The box.
     pub box_: Matrix3,

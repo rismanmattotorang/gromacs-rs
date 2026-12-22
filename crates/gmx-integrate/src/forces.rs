@@ -168,7 +168,7 @@ pub struct ForceCalculator {
     listed: ListedOutput,
 }
 
-fn unsupported(what: &str) -> GmxError {
+pub(crate) fn unsupported(what: &str) -> GmxError {
     GmxError::NotImplemented(format!("{what} is not implemented"))
 }
 

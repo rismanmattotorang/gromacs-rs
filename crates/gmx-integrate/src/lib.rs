@@ -7,6 +7,7 @@
 //! * [`kinetic`] — kinetic energy and temperature;
 //! * [`com`] — removal of centre-of-mass motion;
 //! * [`energy`] — averages of the energies, energy file and log output;
+//! * [`dynamics`] — the loop over the steps of a run;
 //! * [`forces`] — all forces of a step, energies and virial;
 //! * [`deform`] — continuous deformation of the box;
 //! * [`virial`] — the virial from positions and forces.
@@ -16,6 +17,7 @@
 pub mod com;
 pub mod coupling;
 pub mod deform;
+pub mod dynamics;
 pub mod energy;
 pub mod forces;
 pub mod kinetic;

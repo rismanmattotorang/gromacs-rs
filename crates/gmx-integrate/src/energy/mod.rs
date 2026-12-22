@@ -74,7 +74,7 @@ fn bad(m: impl Into<String>) -> GmxError {
 }
 
 /// An interval of `outputControl` in the parameters.
-fn output_setting(ir: &InputRec, key: &str) -> GmxResult<i32> {
+pub(crate) fn output_setting(ir: &InputRec, key: &str) -> GmxResult<i32> {
     match ir.params.get_path(&["output-control", key]) {
         Some(KvtValue::Int(n)) => Ok(*n),
         _ => Err(bad(format!("the run parameters lack {key}"))),
@@ -89,24 +89,29 @@ fn has_lambda_moves(ir: &InputRec, awh_has_lambda_dimension: bool) -> bool {
 
 /// The integrators, by number (`IntegrationAlgorithm`).
 pub(crate) mod integrator {
+    pub(crate) const MD: i32 = 0;
+    pub(crate) const BD: i32 = 3;
     pub(crate) const TPI: i32 = 7;
     pub(crate) const TPIC: i32 = 8;
+    pub(crate) const SD: i32 = 9;
+    pub(crate) const VV: i32 = 10;
+    pub(crate) const VV_AVEK: i32 = 11;
     const MIMIC: i32 = 12;
 
     pub(crate) fn is_velocity_verlet(i: i32) -> bool {
-        matches!(i, 10 | 11)
+        matches!(i, VV | VV_AVEK)
     }
     /// `EI_MD`.
     pub(crate) fn is_md(i: i32) -> bool {
-        i == 0 || is_velocity_verlet(i) || i == MIMIC
+        i == MD || is_velocity_verlet(i) || i == MIMIC
     }
     /// `EI_DYNAMICS`: also stochastic and Brownian dynamics.
     pub(crate) fn is_dynamics(i: i32) -> bool {
-        is_md(i) || matches!(i, 9 | 3)
+        is_md(i) || matches!(i, SD | BD)
     }
 }
 
-fn temperature_coupling(i: i32) -> GmxResult<TemperatureCoupling> {
+pub(crate) fn temperature_coupling(i: i32) -> GmxResult<TemperatureCoupling> {
     use TemperatureCoupling as T;
     [T::No, T::Berendsen, T::NoseHoover, T::Yes, T::Andersen, T::AndersenMassive, T::VRescale]
         .get(usize::try_from(i).unwrap_or(usize::MAX))
@@ -114,7 +119,7 @@ fn temperature_coupling(i: i32) -> GmxResult<TemperatureCoupling> {
         .ok_or_else(|| bad(format!("temperature coupling of type {i}")))
 }
 
-fn pressure_coupling(i: i32) -> GmxResult<PressureCoupling> {
+pub(crate) fn pressure_coupling(i: i32) -> GmxResult<PressureCoupling> {
     use PressureCoupling as P;
     [P::No, P::Berendsen, P::ParrinelloRahman, P::Isotropic, P::Mttk, P::CRescale]
         .get(usize::try_from(i).unwrap_or(usize::MAX))
