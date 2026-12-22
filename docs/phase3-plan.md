@@ -15,6 +15,17 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | PBC, RNG, units | `gmx-core`, T0 |
 | Pull, AWH, rotation, swap parameters | not read; such runs are out of scope until their readers exist |
 
+## Progress (2026-12-22)
+
+| Unit | State |
+|---|---|
+| 3-1, 3-2, 3-4, 3-5 | done, T0. Gate G3a is met for every reference `.tpr` without distance restraints |
+| 3-3 | position restraints done; dihedral restraints are in 3-1; distance and orientation restraints open |
+| 3-6 | done except the dispersion correction |
+| 3-10 | SETTLE and SHAKE done; LINCS and virtual sites open |
+| 3-11 | leap-frog done; the rest open |
+| 3-7, 3-8, 3-9, 3-12 to 3-14 | open |
+
 ## Two oracles
 
 1. **Function level (T0).** The shim calls one upstream function per batch, as in
@@ -71,7 +82,8 @@ any dynamics exist.
 - Precision (rule 4): forces and coordinates `f32`; energies, virial, shift-force sums and
   dV/dλ accumulate in `f64`. Upstream accumulates some of these in `real` inside a kernel
   and converts outside; the port keeps upstream's type where a value is compared at T0 and
-  says so in the unit's contract.
+  says so in the unit's contract. The listed-forces driver does this for its energies and
+  dV/dλ of one evaluation (one thread, one step).
 - The kick/drift structure and the position of constraints and coupling stay as upstream
   (rule 5).
 - No new dependency without an ADR (rule 8). The reference PME uses an in-house FFT;

@@ -289,8 +289,8 @@ symbols = [
 ]
 tolerance = "T0"
 status = "verified"
-tests = ["crates/gmx-bonded/tests/properties.rs", "crates/gmx-oracle/tests/differential_bonded.rs"]
-note = "scalar flavours only (no SIMD); 26 function types. Also holds cos_angle and gmx_angle (utility/vec.h), invsqrt, invsixthroot and makePeriodic (math/functions.h). No reference-data test (upstream listed_forces/tests/bonded.cpp not yet used). Not ported: restrangles, restrdihs, cbtdihs (restcbt.cpp), cmap_dihs, tabulated bonds/angles/dihedrals. Equality is per machine: both sides call the platform libm. Not benchmarked"
+tests = ["crates/gmx-bonded/tests/properties.rs", "crates/gmx-bonded/tests/refdata.rs", "crates/gmx-oracle/tests/differential_bonded.rs"]
+note = "scalar flavours only (no SIMD); 26 function types here. Also holds cos_angle and gmx_angle (utility/vec.h), invsqrt, invsixthroot and makePeriodic (math/functions.h). The dispatch also reaches restcbt.rs, so 29 function types. Equality is per machine: both sides call the platform libm; on Linux Rust links its own cbrt, which the differential tests replace (F-31). Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-constraints/src/settle.rs"
@@ -322,5 +322,85 @@ symbols = ["cshake", "crattle", "vec_shakef", "bshakef", "constrain_shake", "sha
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-constraints/tests/shake.rs", "crates/gmx-oracle/tests/differential_shake.rs"]
-note = "blocks are an input: make_shake_sblock_serial / make_shake_sblock_dd are not ported. No mutation check yet, not reviewed, not benchmarked. Virial and dH/dlambda are accumulated in single precision as upstream"
+note = "blocks are an input: make_shake_sblock_serial / make_shake_sblock_dd are not ported. Not benchmarked. Virial and dH/dlambda are accumulated in single precision as upstream"
 
+[[item]]
+rust = "crates/gmx-bonded/src/restcbt.rs"
+upstream = ["src/gromacs/listed_forces/restcbt.cpp"]
+symbols = ["compute_factors_restangles", "compute_factors_restrdihs", "compute_factors_cbtdihs", "restrangles", "restrdihs", "cbtdihs"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-bonded/tests/properties.rs", "crates/gmx-oracle/tests/differential_bonded.rs"]
+note = "Reached through calculate_simple_bond, as upstream. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-bonded/src/cmap.rs"
+upstream = ["src/gromacs/listed_forces/bonded.cpp"]
+symbols = ["cmap_dihs", "cmap_setup_grid_index"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-bonded/tests/listed.rs", "crates/gmx-bonded/tests/refdata.rs", "crates/gmx-oracle/tests/differential_pairs.rs"]
+note = "Differs from upstream where that reads the wrong cell for an angle just below 2 pi (F-34). Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-bonded/src/tab.rs"
+upstream = ["src/gromacs/listed_forces/bonded.cpp"]
+symbols = ["bonded_tab", "tab_bonds", "tab_angles", "tab_dihs"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-bonded/tests/listed.rs", "crates/gmx-oracle/tests/differential_pairs.rs"]
+note = "Reading the table files (make_bonded_table) is not ported: tables are an input. Coincident atoms of a bond are skipped (F-35). Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-bonded/src/pairs.rs"
+upstream = ["src/gromacs/listed_forces/pairs.cpp", "src/gromacs/tables/forcetable.cpp"]
+symbols = ["do_pairs", "do_pairs_general", "do_pairs_simple", "evaluate_single", "free_energy_evaluate_single", "make_tables"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-bonded/tests/listed.rs", "crates/gmx-bonded/tests/refdata.rs", "crates/gmx-oracle/tests/differential_pairs.rs"]
+note = "Beutler and Gapsys soft core. make_tables for 1-4 interactions only, repulsion power given as an argument. No SIMD flavour. A distance of zero, undefined upstream, is an error when the table is used (F-39). Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-bonded/src/posres.rs"
+upstream = ["src/gromacs/listed_forces/position_restraints.cpp"]
+symbols = ["posres_wrapper", "posres_wrapper_lambda", "fbposres_wrapper", "posres", "fbposres", "posres_dx", "do_fbposres_cylinder"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-bonded/tests/listed.rs", "crates/gmx-oracle/tests/differential_listed.rs"]
+note = "dV/dlambda is returned whether or not the virial is computed; upstream drops it without the virial (F-36). Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-bonded/src/listed.rs"
+upstream = ["src/gromacs/listed_forces/listed_forces.cpp"]
+symbols = ["ListedForces::calculate", "calcListed", "calcOneBond", "calcListedLambda", "ListedForces::setup"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-bonded/tests/listed.rs", "crates/gmx-oracle/tests/differential_listed.rs"]
+note = "Serial. Distance and orientation restraints give NotImplemented; the selection of interaction groups for multiple time stepping and the threaded force reduction are not ported. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-topology/src/localtop.rs"
+upstream = ["src/gromacs/topology/mtop_util.cpp", "src/gromacs/topology/topsort.cpp"]
+symbols = ["gmx_mtop_generate_local_top", "gen_local_top", "copyIListsFromMtop", "ilistcat", "set_posres_params", "set_fbposres_params", "globalExclusionLists", "addMimicExclusions", "sortFreeEnergyInteractionsAtEnd", "ip_pert", "gmx_sort_ilist_fe"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-topology/tests/localtop.rs", "crates/gmx-oracle/tests/differential_listed.rs"]
+note = "Sorting of perturbed position restraints deviates (F-32). Position restraints among the intermolecular interactions are an error; upstream leaves indices that refer to nothing"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/constants.rs"
+upstream = ["src/gromacs/mdtypes/interaction_const.cpp", "src/gromacs/ewald/ewald_utils.cpp", "src/gromacs/mdlib/rf_util.cpp", "src/gromacs/mdlib/forcerec.cpp"]
+symbols = ["init_interaction_const", "setVdwModifierConstants", "calc_ewaldcoeff_q", "calc_ewaldcoeff_lj", "calc_rffac", "makeNonBondedParameterLists", "makeLJPmeC6GridCorrectionParameters", "cutoff_inf"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-nbnxm/tests/setup.rs", "crates/gmx-oracle/tests/differential_nonbonded.rs"]
+note = "T0 except the Coulomb Ewald coefficient and shift, which go through erfc: coefficient within 2 ulp, shift within 2 ulp beyond what that explains (F-33). Buckingham, user tables, switched Coulomb and dispersion correction are not ported"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/tables.rs"
+upstream = ["src/gromacs/tables/forcetable.cpp", "src/gromacs/mdlib/forcerec.cpp"]
+symbols = ["generateEwaldCorrectionTables", "v_q_ewald_lr", "v_lj_ewald_lr", "ewald_spline3_table_scale", "spline3_table_scale", "init_ewald_f_table", "init_interaction_const_tables"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-nbnxm/tests/setup.rs", "crates/gmx-oracle/tests/differential_nonbonded.rs"]
+note = "T0 when given the same erf as the reference; with the erf of gmx-core the Coulomb table is within 1 epsilon of its largest value beyond what the Ewald coefficient explains"
