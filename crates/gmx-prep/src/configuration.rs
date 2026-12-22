@@ -62,6 +62,11 @@ pub struct Chain {
     pub number: i32,
 }
 
+/// The number of the next residue; none, for its own, after -2: GROMACS has -1 for that.
+fn number_after(nr: i32) -> Option<i32> {
+    Some(nr.wrapping_add(1)).filter(|n| *n != -1)
+}
+
 /// A structure.
 #[derive(Debug, Clone)]
 pub struct Configuration {
@@ -108,6 +113,21 @@ fn chains(mtop: &Mtop) -> Vec<Chain> {
 }
 
 impl Configuration {
+    /// A structure without atoms, which has no box yet.
+    #[must_use]
+    pub fn empty(title: &str) -> Self {
+        Self {
+            title: title.to_owned(),
+            atoms: Atoms::default(),
+            chains: Vec::new(),
+            pdb: None,
+            x: Vec::new(),
+            v: None,
+            pbc_type: PbcType::Unset,
+            box_: Matrix3::default(),
+        }
+    }
+
     /// The structure in a run input file (`read_tps_conf`).
     ///
     /// # Errors
@@ -239,13 +259,13 @@ impl Configuration {
     /// # Errors
     /// `Range` for too many residues, `Internal` for atoms without one.
     pub fn append(&mut self, other: &Self) -> GmxResult<()> {
-        let mut next = self.atoms.resinfo.last().map(|r| r.nr.wrapping_add(1));
+        let mut next = self.atoms.resinfo.last().and_then(|r| number_after(r.nr));
         for i in 0..other.atoms.len() {
             if i == 0 || other.is_other_residue(i, i - 1) {
                 let from = other.residue(i)?;
                 let mut info = other.atoms.resinfo[from].clone();
                 info.nr = next.unwrap_or(info.nr);
-                next = Some(info.nr.wrapping_add(1));
+                next = number_after(info.nr);
                 self.atoms.resinfo.push(info);
                 self.chains.push(other.chains[from]);
             }
@@ -282,38 +302,62 @@ impl Configuration {
     }
 
     /// Removes the marked atoms and the residues that are empty then. The other residues get
-    /// numbers without gaps, from that of the first residue on
+    /// numbers without gaps, from that of the first one that is left
     /// (`AtomsRemover::removeMarkedAtoms`).
     ///
     /// # Errors
     /// `Internal` for atoms without a residue.
     pub fn remove_marked(&mut self, marks: &[bool]) -> GmxResult<()> {
         let keep: Vec<usize> = (0..self.atoms.len()).filter(|i| !marks[*i]).collect();
-        let mut out = Self {
-            title: std::mem::take(&mut self.title),
-            atoms: Atoms::default(),
-            chains: Vec::new(),
-            pdb: self.pdb.as_ref().map(|p| keep.iter().map(|i| p[*i].clone()).collect()),
-            x: keep.iter().map(|i| self.x[*i]).collect(),
-            v: self.v.as_ref().map(|v| keep.iter().map(|i| v[*i]).collect()),
-            pbc_type: self.pbc_type,
-            box_: self.box_,
-        };
-        let mut number = self.atoms.resinfo.first().map_or(0, |r| r.nr);
-        for (n, &i) in keep.iter().enumerate() {
-            if n == 0 || self.is_other_residue(i, keep[n - 1]) {
-                let from = self.residue(i)?;
-                let info = ResInfo { nr: number, ..self.atoms.resinfo[from].clone() };
-                out.atoms.resinfo.push(info);
-                out.chains.push(self.chains[from]);
-                number = number.wrapping_add(1);
-            }
-            let resind = out.atoms.resinfo.len() as i32 - 1;
-            out.atoms.atom.push(Atom { resind, ..self.atoms.atom[i].clone() });
-            out.atoms.atomname.push(self.atoms.atomname[i].clone());
-        }
+        let pdb = self.pdb.as_ref().map(|p| keep.iter().map(|i| p[*i].clone()).collect());
+        let mut out = self.with_atoms(&keep, keep.iter().map(|i| self.x[*i]).collect())?;
+        out.pdb = pdb;
         *self = out;
         Ok(())
+    }
+
+    /// A structure of some of the atoms, in this order and with these positions, without what
+    /// is only in PDB files. Its residues get the numbers from that of the first one on.
+    ///
+    /// # Errors
+    /// `Internal` for atoms without a residue, `Range` for too many residues.
+    pub(crate) fn with_atoms(&self, list: &[usize], x: Vec<RVec>) -> GmxResult<Self> {
+        let mut atoms = Atoms::default();
+        let mut chains = Vec::new();
+        let mut next = None;
+        for (n, &i) in list.iter().enumerate() {
+            // The same residue can come twice in a row.
+            if n == 0 || i <= list[n - 1] || self.is_other_residue(i, list[n - 1]) {
+                let from = self.residue(i)?;
+                let info = &self.atoms.resinfo[from];
+                let nr = next.unwrap_or(info.nr);
+                next = number_after(nr);
+                atoms.resinfo.push(ResInfo { nr, ..info.clone() });
+                chains.push(self.chains[from]);
+            }
+            let resind = i32::try_from(atoms.resinfo.len() - 1)
+                .map_err(|_| GmxError::Range("too many residues".into()))?;
+            atoms.atom.push(Atom { resind, ..self.atoms.atom[i].clone() });
+            atoms.atomname.push(self.atoms.atomname[i].clone());
+        }
+        Ok(Self {
+            title: self.title.clone(),
+            atoms,
+            chains,
+            pdb: None,
+            x,
+            v: self.v.as_ref().map(|v| list.iter().map(|i| v[*i]).collect()),
+            pbc_type: self.pbc_type,
+            box_: self.box_,
+        })
+    }
+
+    /// The name of the residue of an atom.
+    ///
+    /// # Errors
+    /// `Internal` for atoms without a residue.
+    pub fn residue_name(&self, atom: usize) -> GmxResult<&str> {
+        Ok(&self.atoms.resinfo[self.residue(atom)?].name)
     }
 
     /// The residue of an atom.

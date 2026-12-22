@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use gmx_core::{GmxError, GmxResult};
+use gmx_core::{GmxError, GmxResult, RVec};
 
 /// Writes a message.
 ///
@@ -26,6 +26,8 @@ pub enum Kind {
     Value(Option<&'static str>),
     /// As `Value` with a second text for the option without a value (`-cpi`).
     OptionalValue(&'static str),
+    /// Numbers, with the text of the default.
+    Values(Option<&'static str>),
 }
 
 /// An option of a command.
@@ -70,10 +72,10 @@ impl Options {
                 Kind::Switch(on) => {
                     out.switches.insert(option.name, on);
                 }
-                Kind::Value(Some(v)) => {
+                Kind::Value(Some(v)) | Kind::Values(Some(v)) => {
                     out.values.insert(option.name, v.to_owned());
                 }
-                Kind::Value(None) | Kind::OptionalValue(_) => {}
+                Kind::Value(None) | Kind::OptionalValue(_) | Kind::Values(None) => {}
             }
         }
         let mut args = args.iter().peekable();
@@ -105,8 +107,16 @@ impl Options {
                     out.bare.push(option.name);
                     out.values.insert(option.name, default.to_owned());
                 }
-                (Kind::Value(_), None) => {
+                (Kind::Value(_) | Kind::Values(_), None) => {
                     return Err(invalid(format!("option '{arg}' needs a value")));
+                }
+                (Kind::Values(_), Some(v)) => {
+                    let mut list = v.clone();
+                    while let Some(v) = args.next_if(|v| !is_option(v)) {
+                        list.push(' ');
+                        list.push_str(v);
+                    }
+                    out.values.insert(option.name, list);
                 }
                 (_, Some(v)) => {
                     out.values.insert(option.name, v.clone());
@@ -151,6 +161,23 @@ impl Options {
             })
             .transpose()
     }
+
+    /// The values as a vector. One value is for all of its components.
+    ///
+    /// # Errors
+    /// `InvalidInput` if they are no numbers, or not one or three.
+    pub fn vector(&self, name: &str) -> GmxResult<Option<RVec>> {
+        let Some(text) = self.value(name) else { return Ok(None) };
+        let number = |v: &str| {
+            v.parse().map_err(|_| invalid(format!("option '-{name}': not a number: '{v}'")))
+        };
+        let list = text.split_whitespace().map(number).collect::<GmxResult<Vec<f32>>>()?;
+        match list[..] {
+            [a] => Ok(Some([a; 3])),
+            [a, b, c] => Ok(Some([a, b, c])),
+            _ => Err(invalid(format!("option '-{name}' needs 1 or 3 numbers, not '{text}'"))),
+        }
+    }
 }
 
 /// The help of a command.
@@ -165,6 +192,9 @@ pub fn help(summary: &str, known: &[Opt]) -> String {
             Kind::Value(v) => {
                 (format!("-{} <value>", o.name), v.map_or(String::new(), |v| format!(" ({v})")))
             }
+            Kind::Values(v) => {
+                (format!("-{} <vector>", o.name), v.map_or(String::new(), |v| format!(" ({v})")))
+            }
             Kind::OptionalValue(v) => (format!("-{} [<value>]", o.name), format!(" ({v})")),
         };
         out += &format!("  {name:<20} {}{default}\n", o.help);
@@ -177,7 +207,8 @@ pub fn help(summary: &str, known: &[Opt]) -> String {
 mod tests {
     use super::*;
 
-    const KNOWN: [Opt; 5] = [
+    const KNOWN: [Opt; 6] = [
+        Opt { name: "box", kind: Kind::Values(None), help: "edges" },
         Opt { name: "append", kind: Kind::Switch(true), help: "go on" },
         Opt { name: "nsteps", kind: Kind::Value(Some("-2")), help: "steps" },
         Opt { name: "x", kind: Kind::Value(None), help: "file" },
@@ -203,6 +234,16 @@ mod tests {
         assert!(o.is_bare("cpi"));
         let o = parse("-cpi state.cpt").unwrap();
         assert!(o.value("cpi") == Some("state.cpt") && !o.is_bare("cpi"));
+    }
+
+    #[test]
+    fn vectors_are_one_or_three_numbers() {
+        let vector = |line| parse(line).unwrap().vector("box");
+        assert_eq!(vector("").unwrap(), None);
+        assert_eq!(vector("-box 2 -v").unwrap(), Some([2.0; 3]));
+        assert_eq!(vector("-box 2 -3 .5 -v").unwrap(), Some([2.0, -3.0, 0.5]));
+        assert!(vector("-box 2 3").is_err() && vector("-box 1 2 3 4").is_err());
+        assert!(vector("-box a").is_err() && parse("-box -v").is_err());
     }
 
     #[test]

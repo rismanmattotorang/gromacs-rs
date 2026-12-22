@@ -110,7 +110,7 @@ fn text_of(bytes: &[u8]) -> String {
 
 /// Lines without comments (`;` to the end of the line) and without blank lines
 /// (`get_a_line`).
-fn content_lines(text: &[u8]) -> impl Iterator<Item = GmxResult<&[u8]>> {
+pub(crate) fn content_lines(text: &[u8]) -> impl Iterator<Item = GmxResult<&[u8]>> {
     text.split(|&b| b == b'\n').filter_map(|line| {
         if line.len() > MAX_LINE {
             return Some(Err(invalid(format!("a line is longer than {MAX_LINE} characters"))));

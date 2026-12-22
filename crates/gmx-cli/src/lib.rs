@@ -6,9 +6,11 @@
 
 pub mod genion;
 pub mod grompp;
+pub mod insert_molecules;
 pub mod mdrun;
 pub mod options;
 pub mod select;
+pub mod solvate;
 
 use std::io::Write;
 
@@ -19,10 +21,12 @@ pub const USAGE: &str = "\
 usage: gmx <command> [options]
 
 commands:
-  genion   replace solvent by ions
-  grompp   make a run input file
-  mdrun    run a simulation of molecular dynamics
-  help     show this text
+  genion            replace solvent by ions
+  grompp            make a run input file
+  insert-molecules  put molecules into free space
+  mdrun             run a simulation of molecular dynamics
+  solvate           fill a box with solvent
+  help              show this text
 
 `gmx <command> -h` shows the options of a command.
 ";
@@ -35,7 +39,9 @@ pub fn run(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     match args.first().map(String::as_str) {
         Some("genion") => genion::command(&args[1..], &mut std::io::stdin().lock(), messages),
         Some("grompp") => grompp::command(&args[1..], messages),
+        Some("insert-molecules") => insert_molecules::command(&args[1..], messages),
         Some("mdrun") => mdrun::command(&args[1..], messages),
+        Some("solvate") => solvate::command(&args[1..], messages),
         None | Some("help" | "-h" | "-help" | "--help") => options::say(messages, USAGE),
         Some(other) => {
             Err(GmxError::InvalidInput(format!("'{other}' is not a gmx command\n\n{USAGE}")))

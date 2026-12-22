@@ -36,13 +36,15 @@
 // Ported to Rust for gromacs-rs by the Gaussian R&D Team.
 // Ported from: src/gromacs/fileio/xvgr.cpp @ ee69e670
 
-//! Titles, labels and legends of graph files (`.xvg`) for Grace and xmgr.
+//! Titles, labels and legends of graph files (`.xvg`) for Grace and xmgr, and reading tables.
 //!
 //! Upstream starts files with comments that name the program, the time and the version;
 //! here the caller gives them. Not ported: the parts that analysis tools use (views, boxes,
-//! several graphs, reading).
+//! several graphs).
 
 use gmx_core::{GmxError, GmxResult};
+
+use crate::ctext::{is_space, scan_float, scan_word, skip_space};
 
 /// Which program the codes are for (`XvgFormat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -203,4 +205,66 @@ pub fn legend(names: &[String], format: XvgFormat) -> GmxResult<String> {
         };
     }
     Ok(s)
+}
+
+/// Reads the rows of a table (`readXvgData`). The first row gives the number of columns, and
+/// values that are missing in others are zero. Lines with `#` or `@` are left out, one with
+/// `&` ends the table, and so does the end of the file: a last line without a newline does
+/// not count.
+///
+/// # Errors
+/// `InvalidInput` for a line that is too long or no text.
+pub fn read(text: &[u8]) -> GmxResult<Vec<Vec<f64>>> {
+    /// Upstream takes a longer line for the end of the file.
+    const LONGEST: usize = 36_000;
+    let mut rows: Vec<Vec<f64>> = Vec::new();
+    for line in text.split_inclusive(|b| *b == b'\n') {
+        let Some(line) = line.strip_suffix(b"\n") else { break };
+        if line.first() == Some(&b'&') {
+            break;
+        }
+        if line.len() > LONGEST || line.contains(&0) {
+            return Err(GmxError::InvalidInput(
+                "A line of the table is no text or too long".into(),
+            ));
+        }
+        let line = &line[skip_space(line)..];
+        if matches!(line.first(), Some(b'@' | b'#')) {
+            continue;
+        }
+        let columns = match rows.first() {
+            Some(row) => row.len(),
+            None => line.split(|b| is_space(*b)).filter(|w| !w.is_empty()).count(),
+        };
+        if columns == 0 {
+            break;
+        }
+        let mut row = Vec::with_capacity(columns);
+        let mut rest = line;
+        while row.len() < columns {
+            let Some((value, _)) = scan_float(rest) else { break };
+            row.push(value);
+            // The next column is after the word, all of which need not be a number.
+            rest = scan_word(rest, usize::MAX).map_or(&[], |(_, used)| &rest[used..]);
+        }
+        row.resize(columns, 0.0);
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_have_the_columns_of_the_first() {
+        let text = b"# a\n  @ b\n 1 2.5e1x 3 \n4 x 5\n\n6 7 8 9\n10 11 12";
+        let rows = read(text).unwrap();
+        assert_eq!(rows, [[1.0, 25.0, 3.0], [4.0, 0.0, 0.0], [0.0; 3], [6.0, 7.0, 8.0]]);
+        assert_eq!(read(b"1\n& 2\n3\n").unwrap(), [[1.0]]);
+        assert!(read(b"\n1\n").unwrap().is_empty() && read(b"1 2 3").unwrap().is_empty());
+        assert!(read(b"1 \0\n").is_err() && read(&[b'1'; 40_000]).unwrap().is_empty());
+    }
 }

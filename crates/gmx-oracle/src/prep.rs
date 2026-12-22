@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Safe wrappers over `shim/gmxo_prep.cpp`: the preparation tools. Every wrapper holds the
-//! process-wide oracle lock; results come as text.
+//! Safe wrappers over `shim/gmxo_prep.cpp` and `shim/gmxo_search.cpp`: the preparation tools.
+//! Every wrapper holds the process-wide oracle lock; most results come as text.
 
 use std::ffi::{CString, c_char, c_int};
 use std::path::Path;
 
-use gmx_core::GmxResult;
+use gmx_core::pbc::PbcType;
+use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 
 use crate::oracle::serial;
 use crate::text::{c_path, c_strings, int, pointers, text, text_of};
@@ -42,6 +43,20 @@ mod sys {
             check: c_int,
             out: *mut u8,
             cap: c_int,
+        ) -> c_int;
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn gmxo_neighborhood_pairs(
+            cutoff: f32,
+            pbc_type: c_int,
+            box9: *const f32,
+            num_reference: c_int,
+            reference: *const f32,
+            num_test: c_int,
+            test: *const f32,
+            skip_every: c_int,
+            cap: c_int,
+            pairs2: *mut c_int,
+            distances2: *mut f32,
         ) -> c_int;
     }
 }
@@ -197,4 +212,53 @@ pub unsafe fn run_parameters(
     text(|out, cap| unsafe {
         sys::gmxo_run_parameters(mdp, mdp_out, tpr_in, tpr_out, messages, check, out, cap)
     })
+}
+
+/// The pairs of positions within a cut-off as `AnalysisNeighborhood` finds them: number of the
+/// position in `positions`, number in `reference`, and square of the distance. After every
+/// `skip_every`-th pair the rest of those of its position is left out, unless it is 0.
+///
+/// # Safety
+/// GROMACS reads outside of its grid if a dimension is not periodic and a position is beyond
+/// the last one of `reference` by more than the cut-off, or for positions that are not finite.
+///
+/// # Errors
+/// `Api` if GROMACS threw an exception.
+pub unsafe fn neighborhood_pairs(
+    cutoff: f32,
+    pbc_type: PbcType,
+    box_: &Matrix3,
+    reference: &[RVec],
+    positions: &[RVec],
+    skip_every: usize,
+) -> GmxResult<Vec<(usize, usize, f32)>> {
+    let _serial = serial();
+    let mut capacity = 1 << 16;
+    loop {
+        let mut pairs = vec![0; 2 * capacity];
+        let mut distances = vec![0.0; capacity];
+        // SAFETY: all pointers are to slices of the lengths passed; the caller vouches for the
+        // positions.
+        let n = unsafe {
+            sys::gmxo_neighborhood_pairs(
+                cutoff,
+                pbc_type as c_int,
+                box_.as_ptr().cast(),
+                int(reference.len())?,
+                reference.as_ptr().cast(),
+                int(positions.len())?,
+                positions.as_ptr().cast(),
+                int(skip_every)?,
+                int(capacity)?,
+                pairs.as_mut_ptr(),
+                distances.as_mut_ptr(),
+            )
+        };
+        let n = usize::try_from(n).map_err(|_| GmxError::Api("the search failed".into()))?;
+        if n <= capacity {
+            let pairs = pairs.chunks_exact(2).zip(&distances).take(n);
+            return Ok(pairs.map(|(p, d)| (p[0] as usize, p[1] as usize, *d)).collect());
+        }
+        capacity = n;
+    }
 }

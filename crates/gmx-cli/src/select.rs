@@ -38,6 +38,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use gmx_core::{GmxError, GmxResult};
+use gmx_io::atom_properties::{AtomProperties, Property};
 use gmx_io::index::{self, IndexGroup, ResidueTypes};
 use gmx_topology::Atoms;
 
@@ -51,21 +52,46 @@ pub(crate) fn library() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// The path of a file of the library, which the current directory can also have.
+pub(crate) fn library_file(name: &Path) -> GmxResult<PathBuf> {
+    let here = Some(name.to_path_buf());
+    let found = here.into_iter().chain(library().iter().map(|d| d.join(name))).find(|p| p.exists());
+    found.ok_or_else(|| {
+        let name = name.display();
+        GmxError::FileIo(format!(
+            "Library file {name} not found in the current directory and those in GMXLIB"
+        ))
+    })
+}
+
+fn read(path: &Path) -> GmxResult<Vec<u8>> {
+    std::fs::read(path).map_err(failed("read", path))
+}
+
+/// The types of residues in the library.
+pub(crate) fn residue_types() -> GmxResult<ResidueTypes> {
+    ResidueTypes::parse(&read(&library_file(Path::new("residuetypes.dat"))?)?)
+}
+
+/// A property of atoms in the library.
+pub(crate) fn atom_property(
+    property: Property,
+    types: &ResidueTypes,
+    log: &mut Vec<String>,
+) -> GmxResult<AtomProperties> {
+    let text = read(&library_file(Path::new(property.file_name()))?)?;
+    AtomProperties::parse(property, &text, types, log)
+}
+
 /// The groups in an index file, or without one the default groups of the atoms.
 ///
 /// # Errors
 /// A file is missing or has mistakes.
 pub fn groups(file: Option<&Path>, atoms: &Atoms) -> GmxResult<Vec<IndexGroup>> {
-    let read = |path: &Path| std::fs::read(path).map_err(failed("read", path));
-    if let Some(file) = file {
-        return index::read(&read(file)?);
+    match file {
+        Some(file) => index::read(&read(file)?),
+        None => index::default_groups(atoms, &residue_types()?),
     }
-    let name = "residuetypes.dat";
-    let types = library().iter().map(|d| d.join(name)).find(|p| p.exists());
-    let types = types.ok_or_else(|| {
-        GmxError::FileIo(format!("Library file {name} not found in the directories in GMXLIB"))
-    })?;
-    index::default_groups(atoms, &ResidueTypes::parse(&read(&types)?)?)
 }
 
 /// The next word of the input; words can share a line, and blank lines are skipped.

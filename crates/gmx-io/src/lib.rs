@@ -20,6 +20,7 @@
 //! to the frame-level readers and writers that come next.
 #![forbid(unsafe_code)]
 
+pub mod atom_properties;
 pub mod cpt;
 pub mod ctext;
 pub mod edr;

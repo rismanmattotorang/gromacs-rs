@@ -21,6 +21,7 @@
 
 mod bonds_to_constraints;
 pub mod configuration;
+pub mod conformation;
 pub mod correction_maps;
 pub mod cpp;
 pub mod directives;
@@ -29,6 +30,7 @@ mod exclusions;
 mod force_field;
 pub mod grompp;
 pub mod groups;
+pub mod insertion;
 pub mod interaction_types;
 pub mod ions;
 pub mod mass_repartitioning;
@@ -40,6 +42,7 @@ pub mod parameter_checks;
 mod reference_positions;
 pub mod run_parameters;
 mod scan;
+pub mod solvent;
 mod structure;
 pub mod system_checks;
 pub mod topology;

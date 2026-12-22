@@ -5,9 +5,7 @@
 #![cfg(all(gmx_oracle, target_os = "linux"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 
 use gmx_core::{GmxError, GmxResult};
 use gmx_io::index::{ResidueTypes, default_groups};
@@ -17,29 +15,8 @@ use gmx_prep::configuration::Configuration;
 use gmx_prep::ions::{Ion, Solvent, add_ions, choose_numbers, update_topology};
 use gmx_testkit::Gen;
 
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
-}
-
-/// Runs the pinned GROMACS with a text as its input, and gives whether it was successful.
-fn gmx(dir: &Path, args: &[String], input: &str) -> bool {
-    let build = std::env::var_os("GMX_ORACLE_BUILD_DIR")
-        .map_or_else(|| repo().join("target/oracle/build"), PathBuf::from);
-    let mut child = Command::new(build.join("bin/gmx"))
-        .current_dir(dir)
-        .env("GMXLIB", repo().join("vendors/gromacs/share/top"))
-        .env("GMX_MAXBACKUP", "-1")
-        .arg("-quiet")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    // It may end before it reads anything.
-    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
-    child.wait().unwrap().success()
-}
+mod program;
+use program::{gmx, repo};
 
 /// What to do.
 #[derive(Debug)]
@@ -110,7 +87,7 @@ fn compare(dir: &Path, file: &Path, mut case: Case) -> Option<bool> {
     std::fs::write(dir.join("a.top"), TOPOLOGY).unwrap();
     let _ = std::fs::remove_file(dir.join(case.output));
     let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
-    let done = gmx(dir, &args, &format!("{}\n", case.group));
+    let done = gmx(dir, &args, &format!("{}\n", case.group)).0;
     assert_eq!(done, ours.is_ok(), "{what}: {:?}", ours.err());
     let Ok((structure, topology)) = ours else { return Some(false) };
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
@@ -157,7 +134,7 @@ fn ions_replace_the_same_molecules() {
             out.display()
         );
         let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
-        assert!(gmx(&dir, &args, ""), "{system}");
+        assert!(gmx(&dir, &args, "").0, "{system}");
         files.push(out);
     }
 

@@ -739,11 +739,11 @@ note = "Text of the header only; the lines that name the program are left to the
 [[item]]
 rust = "crates/gmx-io/src/xvg.rs"
 upstream = ["src/gromacs/fileio/xvgr.cpp"]
-symbols = ["xvgrstr", "xvgr_header", "xvgr_subtitle", "xvgrLegend"]
+symbols = ["xvgrstr", "xvgr_header", "xvgr_subtitle", "xvgrLegend", "readXvgData"]
 tolerance = "T0"
 status = "verified"
-tests = ["crates/gmx-io/tests/text_output.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
-note = "Reading, views, colours and boxes are not ported"
+tests = ["crates/gmx-io/tests/text_output.rs", "crates/gmx-oracle/tests/differential_energy.rs", "crates/gmx-oracle/tests/differential_insertion.rs"]
+note = "Views, colours and boxes are not ported"
 
 [[item]]
 rust = "crates/gmx-topology/src/whole.rs"
@@ -1065,3 +1065,63 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-cli/tests/genion.rs"]
 note = "options and files; the ions are in gmx-prep"
+
+[[item]]
+rust = "crates/gmx-core/src/neighborhood.rs"
+upstream = ["src/gromacs/selection/nbsearch.cpp"]
+symbols = ["AnalysisNeighborhood", "AnalysisNeighborhoodSearchImpl", "AnalysisNeighborhoodPairSearchImpl"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_search.rs", "crates/gmx-core/src/neighborhood.rs"]
+note = "without exclusions, index lists, searches in the xy plane and self-pair searches; finding F-107"
+
+[[item]]
+rust = "crates/gmx-io/src/atom_properties.rs"
+upstream = ["src/gromacs/topology/atomprop.cpp"]
+symbols = ["AtomProperties", "readProperty", "findPropertyIndex", "compareToDatabase"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/src/atom_properties.rs", "crates/gmx-oracle/tests/differential_solvate.rs", "crates/gmx-oracle/tests/differential_insertion.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/solvent.rs"
+upstream = ["src/gromacs/gmxpreprocess/solvate.cpp", "src/gromacs/gmxpreprocess/makeexclusiondistances.cpp"]
+symbols = ["add_solv", "sort_molecule", "rm_res_pbc", "replicateSolventBox", "removeSolventBoxOverlap", "removeSolventOutsideShell", "removeSolventOverlappingWithSolute", "update_top", "makeExclusionDistances"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_solvate.rs"]
+note = "findings F-108 and F-109"
+
+[[item]]
+rust = "crates/gmx-prep/src/insertion.rs"
+upstream = ["src/gromacs/gmxpreprocess/insert_molecules.cpp"]
+symbols = ["insert_mols", "generate_trial_conf", "isInsertionAllowed", "center_molecule"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_insertion.rs"]
+
+[[item]]
+rust = "crates/gmx-prep/src/conformation.rs"
+upstream = ["src/gromacs/gmxlib/conformation_utilities.cpp"]
+symbols = ["rotate_conf", "make_new_box"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_insertion.rs", "crates/gmx-prep/src/conformation.rs"]
+
+[[item]]
+rust = "crates/gmx-cli/src/solvate.rs"
+upstream = ["src/gromacs/gmxpreprocess/solvate.cpp"]
+symbols = ["gmx_solvate"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/solvate.rs"]
+note = "options and files"
+
+[[item]]
+rust = "crates/gmx-cli/src/insert_molecules.rs"
+upstream = ["src/gromacs/gmxpreprocess/insert_molecules.cpp"]
+symbols = ["InsertMolecules"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-cli/tests/insert_molecules.rs"]
+note = "options and files; only the simplest selections for -replace"

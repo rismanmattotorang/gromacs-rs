@@ -102,6 +102,6 @@ any dynamics exist.
 - Pair search is not a function-by-function port in a first pass: what must equal is the
   set of interacting pairs and the buffer, not the cluster layout. The cluster layout
   matters for Phase 4 (SIMD kernels) and is ported then.
-- The reference inputs still come from the pinned GROMACS. `grompp` and `genion` are
-  ported, but the Phase 2 gate also needs `pdb2gmx` and `solvate`, and stays open while
+- The reference inputs still come from the pinned GROMACS. `grompp`, `solvate`
+  and `genion` are ported, but the Phase 2 gate also needs `pdb2gmx`, and stays open while
   Phase 3 proceeds.

@@ -16,6 +16,7 @@
 pub mod erfinv;
 pub mod error;
 pub mod math;
+pub mod neighborhood;
 pub mod pbc;
 pub mod precision;
 pub mod random;
