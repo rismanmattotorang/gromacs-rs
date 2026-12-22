@@ -31,14 +31,15 @@
 //
 // Ported to Rust for gromacs-rs by the Gaussian R&D Team.
 // Ported from: src/gromacs/math/nrjac.cpp @ ee69e670
-//! Eigenvalues of small symmetric matrices.
+//! Eigenvalues and inverses of small symmetric matrices.
 
 use crate::error::{GmxError, GmxResult};
 
-type Matrix = [[f64; 3]; 3];
+/// A square matrix of `N` rows.
+pub type Square<const N: usize> = [[f64; N]; N];
 
 /// Rotates two elements (`do_rotate`).
-fn turn(a: &mut Matrix, [i, j, k, l]: [usize; 4], tau: f64, s: f64) {
+fn turn<const N: usize>(a: &mut Square<N>, [i, j, k, l]: [usize; 4], tau: f64, s: f64) {
     let (g, h) = (a[i][j], a[k][l]);
     a[i][j] = g - s * (h + g * tau);
     a[k][l] = h + s * (g - h * tau);
@@ -49,17 +50,19 @@ fn turn(a: &mut Matrix, [i, j, k, l]: [usize; 4], tau: f64, s: f64) {
 ///
 /// # Errors
 /// `InvalidInput` if the elements are not finite, for which no result is found.
-pub fn jacobi(mut a: Matrix) -> GmxResult<([f64; 3], Matrix)> {
-    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let mut d = [a[0][0], a[1][1], a[2][2]];
-    let (mut b, mut z) = (d, [0.0; 3]);
+pub fn jacobi<const N: usize>(mut a: Square<N>) -> GmxResult<([f64; N], Square<N>)> {
+    let mut v = [[0.0; N]; N];
+    (0..N).for_each(|i| v[i][i] = 1.0);
+    let mut d: [f64; N] = std::array::from_fn(|i| a[i][i]);
+    let (mut b, mut z) = (d, [0.0; N]);
+    let pairs = || (0..N).flat_map(|p| (p + 1..N).map(move |q| (p, q)));
     for sweep in 1..=50 {
-        let sum = a[0][1].abs() + a[0][2].abs() + a[1][2].abs();
+        let sum = pairs().fold(0.0, |sum, (p, q)| sum + a[p][q].abs());
         if sum == 0.0 {
             return Ok((d, v));
         }
-        let threshold = if sweep < 4 { 0.2 * sum / 9.0 } else { 0.0 };
-        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+        let threshold = if sweep < 4 { 0.2 * sum / (N * N) as f64 } else { 0.0 };
+        for (p, q) in pairs() {
             let g = 100.0 * a[p][q].abs();
             let is_small = |x: f64| x.abs() + g == x.abs();
             if sweep > 4 && is_small(d[p]) && is_small(d[q]) {
@@ -88,21 +91,45 @@ pub fn jacobi(mut a: Matrix) -> GmxResult<([f64; 3], Matrix)> {
                 for j in p + 1..q {
                     turn(&mut a, [p, j, j, q], tau, s);
                 }
-                for j in q + 1..3 {
+                for j in q + 1..N {
                     turn(&mut a, [p, j, q, j], tau, s);
                 }
-                for j in 0..3 {
+                for j in 0..N {
                     turn(&mut v, [j, p, j, q], tau, s);
                 }
             }
         }
-        for p in 0..3 {
+        for p in 0..N {
             b[p] += z[p];
             d[p] = b[p];
             z[p] = 0.0;
         }
     }
     Err(GmxError::InvalidInput("No eigenvalues are found for a matrix".into()))
+}
+
+/// The inverse of a symmetric matrix, and how many of its eigenvalues are left out because
+/// they are almost zero (`m_inv_gen`).
+///
+/// # Errors
+/// As for [`jacobi`].
+pub fn invert_symmetric<const N: usize>(m: &[[f32; N]; N]) -> GmxResult<([[f32; N]; N], usize)> {
+    let a = m.map(|row| row.map(f64::from));
+    let trace = (0..N).fold(0.0, |sum, i| sum + a[i][i].abs());
+    let tolerance = 1e-6 * trace / N as f64;
+    let (mut values, v) = jacobi(a)?;
+    let mut num_zero = 0;
+    for value in &mut values {
+        if value.abs() < tolerance {
+            *value = 0.0;
+            num_zero += 1;
+        } else {
+            *value = 1.0 / *value;
+        }
+    }
+    let element =
+        |i: usize, j: usize| (0..N).fold(0.0, |sum, k| sum + values[k] * v[i][k] * v[j][k]) as f32;
+    Ok((std::array::from_fn(|i| std::array::from_fn(|j| element(i, j))), num_zero))
 }
 
 #[cfg(test)]
@@ -122,5 +149,24 @@ mod tests {
         }
         assert_eq!(jacobi([[0.0; 3]; 3]).unwrap().0, [0.0; 3]);
         assert!(jacobi([[f64::NAN; 3]; 3]).is_err());
+    }
+
+    #[test]
+    fn matrices_are_inverted() {
+        let m: [[f32; 5]; 5] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| 1.0 / (i + j + 1) as f32 + if i == j { 2.0 } else { 0.0 })
+        });
+        let (inverse, num_zero) = invert_symmetric(&m).unwrap();
+        assert_eq!(num_zero, 0);
+        for i in 0..5 {
+            for j in 0..5 {
+                let product: f32 = (0..5).map(|k| m[i][k] * inverse[k][j]).sum();
+                assert!((product - f32::from(u8::from(i == j))).abs() < 1e-6);
+            }
+        }
+        // The part of a matrix without an inverse that has one.
+        let flat = [[2.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 0.0]];
+        let inverse = [[0.5, 0.0, 0.0], [0.0, 0.25, 0.0], [0.0, 0.0, 0.0]];
+        assert_eq!(invert_symmetric(&flat).unwrap(), (inverse, 1));
     }
 }

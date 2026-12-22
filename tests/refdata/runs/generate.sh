@@ -155,4 +155,45 @@ make cpt-avek         spc216 "integrator=md-vv-avek;tcoupl=nose-hoover;nsttcoupl
 make cpt-avek-mttk    spc216 "integrator=md-vv-avek;$FLEXIBLE;tcoupl=nose-hoover;pcoupl=mttk;nsttcouple=1;nstpcouple=1;nh-chain-length=4"
 HALF=""
 
+# Distance and orientation restraints: a protein in vacuum, with some distances to restrain.
+mkdir nmr
+cp "$DB/orires_1lvz.gro" nmr/nmr.gro
+cp "$DB/orires_1lvz.ndx" nmr/nmr.ndx
+awk '/^\[ orientation_restraints/ {
+        print "[ distance_restraints ]"
+        split("5 40 61 90 100 12 77 130 30 8 99 57 21 71", a); split("50 44 70 20 111 80 31 65 33 60 90 119 1 140", b)
+        split("0 0 1 2 2 2 3 3 4 5 6 7 7 8", label); split("1 1 1 1 1 1 2 2 1 1 2 1 1 2", type)
+        for (i = 1; i <= 14; i++) {
+            low = 0.2 + 0.04 * label[i]
+            print a[i], b[i], 1, label[i], type[i], low, low + 0.1, low + 0.3, 1.0 }
+        print "" }
+    { print }' "$DB/orires_1lvz.top" > nmr/nmr.top
+DB="$WORK/nmr"
+NMR="constraints=h-bonds;disre=simple;disre-fc=1000;nstdisreout=10;orire=yes;orire-fc=10;orire-fitgrp=backbone;nstorireout=5"
+TAU="disre-tau=0.02;orire-tau=0.05"
+make md-nmr           nmr "integrator=md;$NMR"
+# The protein broken over the boundary, and linked to a water molecule that passes half a box
+# length from the protein (at step 3) between two pair searches.
+mkdir linked
+awk '{ print } /^ 201 / { getline; print; print "[ FitTwo ]"; print fit; print 213 }
+    /^\[ Backbone/ { on = 1; next } /^\[/ { on = 0 } on { fit = fit " " $0 }' nmr/nmr.ndx > linked/linked.ndx
+{ cat nmr/nmr.top; printf '\n[ intermolecular_interactions ]\n[ bonds ]\n9 213 10 0 5 6 0\n'; } > linked/linked.top
+printf 'integrator=md\nrlist=0.9\nrcoulomb=0.8\nrvdw=0.8\n' > whole.mdp
+"$GMX" -quiet grompp -f whole.mdp -c nmr/nmr.gro -p nmr/nmr.top -o whole.tpr -po whole.out.mdp \
+    -maxwarn 9 > whole.log 2>&1
+echo System | "$GMX" -quiet trjconv -f nmr/nmr.gro -s whole.tpr -pbc atom -trans 1.9 1.2 0.7 \
+    -o broken/nmr.gro > whole.log 2>&1
+cp nmr/nmr.gro linked/linked.gro
+DB="$WORK/linked"
+make md-nmr-linked    linked "integrator=md;$NMR;$TAU;orire-fitgrp=FitTwo;nstorireout=1;nstenergy=5;nstcalcenergy=5"
+mv nmr/nmr.gro whole.gro && cp broken/nmr.gro nmr/nmr.gro
+DB="$WORK/nmr"
+make md-nmr-averages  nmr "integrator=md;$NMR;$TAU;disre-weighting=equal"
+mv whole.gro nmr/nmr.gro
+make vv-nmr           nmr "integrator=md-vv;$NMR;$TAU;disre-weighting=conservative;disre-mixed=yes"
+HALF=10
+make cpt-nmr          nmr "integrator=md;$NMR;$TAU;disre-weighting=conservative"
+make cpt-vv-nmr       nmr "integrator=md-vv;$NMR;$TAU"
+HALF=""
+
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

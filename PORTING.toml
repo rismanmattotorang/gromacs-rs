@@ -427,7 +427,34 @@ symbols = ["ListedForces::calculate", "calcListed", "calcOneBond", "calcListedLa
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-bonded/tests/listed.rs", "crates/gmx-oracle/tests/differential_listed.rs"]
-note = "Serial. Distance and orientation restraints give NotImplemented; the selection of interaction groups for multiple time stepping and the threaded force reduction are not ported. Not benchmarked"
+note = "Serial. The selection of interaction groups for multiple time stepping and the threaded force reduction are not ported. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-bonded/src/distance_restraints.rs"
+upstream = ["src/gromacs/listed_forces/disre.cpp", "src/gromacs/mdtypes/fcdata.h"]
+symbols = ["init_disres", "calc_disres_R_6", "ta_disres", "update_disres_history", "t_disresdata"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-bonded/tests/nmr_restraints.rs", "crates/gmx-oracle/tests/differential_nmr.rs", "crates/gmx-integrate/tests/runs.rs"]
+note = "Quirks F-122 and F-125 kept. Not ported: averages over several simulations, and the notes in the log at the start. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-bonded/src/orientation_restraints.rs"
+upstream = ["src/gromacs/listed_forces/orires.cpp", "src/gromacs/mdtypes/fcdata.h"]
+symbols = ["t_oriresdata", "calc_orires_dev", "orires", "diagonalize_orires_tensors", "updateHistory"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-bonded/tests/nmr_restraints.rs", "crates/gmx-oracle/tests/differential_nmr.rs", "crates/gmx-integrate/tests/runs.rs"]
+note = "Quirks F-123 and F-124 kept. Not ported: averages over several simulations, and the notes in the log at the start. Not benchmarked"
+
+[[item]]
+rust = "crates/gmx-core/src/fit.rs"
+upstream = ["src/gromacs/math/do_fit.cpp"]
+symbols = ["calc_fit_R"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-core/src/fit.rs", "crates/gmx-oracle/tests/differential_nmr.rs"]
+note = "three dimensions only"
 
 [[item]]
 rust = "crates/gmx-topology/src/localtop.rs"
@@ -698,7 +725,7 @@ symbols = ["EnergyOutput", "EnergyDriftTracker"]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/energy.rs", "crates/gmx-oracle/tests/differential_energy.rs"]
-note = "Barostat chains are never written, as upstream (F-71). print_orires_log is not ported"
+note = "Barostat chains are never written, as upstream (F-71)"
 
 [[item]]
 rust = "crates/gmx-integrate/src/energy/bins.rs"
@@ -788,7 +815,7 @@ symbols = ["do_force", "doPairSearch", "calc_virial", "postProcessForceWithShift
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/forces.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Not ported and refused: free-energy perturbation, multiple time steps, walls, pull, AWH, rotation, P3M, epsilon-surface other than 0, distance and orientation restraints, tabulated bonded interactions, shells, test-particle insertion, boxes not periodic in all dimensions, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
+note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Not ported and refused: free-energy perturbation, multiple time steps, walls, pull, AWH, rotation, P3M, epsilon-surface other than 0, tabulated bonded interactions, shells, test-particle insertion, boxes not periodic in all dimensions, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-prep/src/cpp.rs"
@@ -1129,11 +1156,11 @@ note = "options and files; only the simplest selections for -replace"
 [[item]]
 rust = "crates/gmx-core/src/eigen.rs"
 upstream = ["src/gromacs/math/nrjac.cpp"]
-symbols = ["jacobi"]
+symbols = ["jacobi", "m_inv_gen"]
 tolerance = "T0"
 status = "verified"
-tests = ["crates/gmx-oracle/tests/differential_editconf.rs", "crates/gmx-core/src/eigen.rs"]
-note = "for three dimensions"
+tests = ["crates/gmx-oracle/tests/differential_editconf.rs", "crates/gmx-oracle/tests/differential_nmr.rs", "crates/gmx-core/src/eigen.rs"]
+note = "used for three, five and six dimensions"
 
 [[item]]
 rust = "crates/gmx-prep/src/principal_axes.rs"

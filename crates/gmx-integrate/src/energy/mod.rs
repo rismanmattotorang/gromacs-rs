@@ -45,7 +45,7 @@
 //! * [`dhdl`]: the head of `dhdl.xvg`.
 //!
 //! Text for the log file and frames for the energy file are returned; writing them is left
-//! to the caller. Not ported: the log of orientation restraints (`print_orires_log`).
+//! to the caller.
 
 pub mod bins;
 pub mod data;
@@ -238,6 +238,25 @@ pub struct OrientationOutput<'a> {
     pub current: Option<&'a [f32]>,
     /// Eigenvalues and vectors of the order tensors.
     pub tensors: &'a [f32],
+}
+
+/// The order tensors of orientation restraints for the log file (`print_orires_log`), from
+/// [`OrientationOutput::tensors`].
+#[must_use]
+pub fn log_order_tensors(tensors: &[f32]) -> String {
+    let mut log = String::new();
+    for (i, v) in tensors.chunks_exact(12).enumerate() {
+        let order = format_general(f64::from(v[0]), 6, false);
+        log += &format!("  Orientation experiment {}:\n    order parameter: {order}\n", i + 1);
+        for (value, vector) in v.iter().zip(v[3..].chunks_exact(3)) {
+            let value = if v[0] == 0.0 { *value } else { value / v[0] };
+            let [e, x, y, z] =
+                [value, vector[0], vector[1], vector[2]].map(|v| fmt_f(f64::from(v), 6, 3));
+            log += &format!("    eig: {e}   {x} {y} {z}\n");
+        }
+        log.push('\n');
+    }
+    log
 }
 
 /// `EnergyDriftTracker`: first and last value of the conserved energy.

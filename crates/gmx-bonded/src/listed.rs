@@ -36,10 +36,11 @@
 //! One thread, scalar kernels. Forces are accumulated from zero in [`ListedOutput`]'s own
 //! buffers, as upstream does before it adds them to the output of the step.
 //!
-//! Not ported: distance and orientation restraints (an error when present), the selection
-//! of interaction groups for multiple time stepping.
+//! Not ported: the selection of interaction groups for multiple time stepping.
 
+use crate::distance_restraints::DistanceRestraints;
 use crate::kernels::{Flavor, calculate_cmap, calculate_simple_bond, calculate_tabulated};
+use crate::orientation_restraints::OrientationRestraints;
 use crate::pairs::{
     PairOutput, PairPerturbation, PairSettings, PairTable, SoftCoreParameters, calculate_pairs,
 };
@@ -105,6 +106,10 @@ pub struct ListedSetup<'a> {
     pub epsfac: f32,
     /// Set for free-energy runs.
     pub perturbation: Option<ListedPerturbation<'a>>,
+    /// Distance restraints, prepared for the positions; needed when there are any.
+    pub distance_restraints: Option<&'a DistanceRestraints>,
+    /// Orientation restraints, prepared for the positions; needed when there are any.
+    pub orientation_restraints: Option<&'a OrientationRestraints>,
 }
 
 /// Results of one evaluation (the listed part of `gmx_enerdata_t` and `ForceOutputs`).
@@ -180,6 +185,10 @@ impl ListedOutput {
     }
 }
 
+fn missing(what: &str) -> GmxError {
+    GmxError::InvalidInput(format!("the {what} restraints are not prepared"))
+}
+
 /// Whether the driver's main loop handles `ftype` (`functionTypeIsBondedPotential`).
 fn is_bonded_potential(ftype: InteractionFunction) -> bool {
     ftype.is(category::BONDED_FORCE)
@@ -196,9 +205,8 @@ impl ListedSetup<'_> {
     /// only. `out` is cleared first.
     ///
     /// # Errors
-    /// Those of the kernels, `InvalidInput` when something an interaction needs is
-    /// missing, and `NotImplemented` for distance and orientation restraints. `out` then
-    /// holds a part of the interactions.
+    /// Those of the kernels, and `InvalidInput` when something an interaction needs is
+    /// missing. `out` then holds a part of the interactions.
     pub fn calculate(
         &self,
         x: &[RVec],
@@ -317,6 +325,17 @@ impl ListedSetup<'_> {
             | F::LennardJonesCoulombNonBondedPairs => {
                 return self.pairs(ftype, iatoms, perturbed, x, pbc, lambda, flavor, out);
             }
+            F::DistanceRestraints => {
+                let restraints = self.distance_restraints.ok_or_else(|| missing("distance"))?;
+                let (energy, violations) =
+                    restraints.forces(self.top, iparams, x, f, fshift, pbc, flavor)?;
+                out.term[F::DistanceRestraintViolations.index()] = violations;
+                energy
+            }
+            F::OrientationRestraints => self
+                .orientation_restraints
+                .ok_or_else(|| missing("orientation"))?
+                .forces(self.top, iparams, x, f, fshift, pbc, flavor)?,
             F::DihedralEnergyCorrectionMap => {
                 let grids = &self.ffparams.cmap_grids;
                 calculate_cmap(iatoms, iparams, grids, x, f, fshift, pbc, lambda[c], dvdl, flavor)?

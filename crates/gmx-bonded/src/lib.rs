@@ -5,6 +5,7 @@
 //!   dihedrals, with energies, shift forces and dV/dλ; CMAP and tabulated interactions.
 //! * [`pairs`] — listed Lennard-Jones and Coulomb pairs, plain and perturbed.
 //! * [`posres`] — position restraints and flat-bottomed position restraints.
+//! * [`distance_restraints`], [`orientation_restraints`] — restraints from NMR.
 //! * [`listed`] — the driver over all functions of a local topology.
 //!
 //! The kernels keep the operand order and the intermediate precision of the reference
@@ -13,8 +14,10 @@
 #![warn(missing_docs)]
 
 mod cmap;
+pub mod distance_restraints;
 pub mod kernels;
 pub mod listed;
+pub mod orientation_restraints;
 pub mod pairs;
 pub mod posres;
 mod restcbt;

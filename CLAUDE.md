@@ -44,8 +44,8 @@ Current state (2026-12-22): **Phases 0 and 1 are done** (SPECS §15); **Phase 2 
 progress**. Bit-exact against the oracle: Threefry, the distributions, all of `pbc.cpp`
 that needs no topology, XDR, the XTC codec, XTC/TRR/EDR/CPT/GRO/G96/PDB and index files, the
 topology data model (`gmx-topology`), run input files (`gmx-io::tpr`, reading
-versions 58–140 and writing 140) and, from Phase 3, the local topology, all listed forces except
-distance and orientation restraints (`gmx-bonded`), the non-bonded constants, tables and
+versions 58–140 and writing 140) and, from Phase 3, the local topology, all listed
+forces with distance and orientation restraints (`gmx-bonded`), the non-bonded constants, tables and
 reference kernel (`gmx-nbnxm`, with a pair search whose pair set is exact), PME and the
 plain Ewald sum (`gmx-pme`; transform and solver T1, the rest bit-exact), SETTLE,
 SHAKE, LINCS and virtual sites (`gmx-constraints`), the integrators (leap-frog, velocity

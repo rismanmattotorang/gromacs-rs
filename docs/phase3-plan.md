@@ -19,8 +19,8 @@ the work into port units and says how each one is verified. It is a plan, not a 
 
 | Unit | State |
 |---|---|
-| 3-1, 3-2, 3-4, 3-5 | done, T0. Gate G3a is met for every reference `.tpr` without distance restraints |
-| 3-3 | position restraints done; dihedral restraints are in 3-1; distance and orientation restraints open |
+| 3-1, 3-2, 3-4, 3-5 | done, T0. Gate G3a is met for every reference `.tpr` |
+| 3-3 | done, T0; dihedral restraints are in 3-1. Averages of restraints over several simulations are open |
 | 3-6 | done |
 | 3-10 | done, T0, for one thread: SETTLE, SHAKE, LINCS, virtual sites, and the constraints of a whole system together (`constr.cpp`) |
 | 3-11 | done, T0, for one thread: leap-frog, velocity Verlet, SD, BD, all of temperature and pressure coupling, kinetic energy, COM removal, box deformation, virial |
@@ -28,7 +28,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-8 | done, T0, for unperturbed atoms. Gate G3b holds for water and argon. A peptide in vacuum exceeds the 1e-5 of T1 by the rounding explained in F-41; 3-14 has to calibrate it |
 | 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. P3M and walls are not ported |
 | 3-12 | done, T0: energy files, checkpoints, energy bookkeeping and output |
-| 3-13 | the forces of a step (`do_force`) done, T1 against `mdrun`; the loop done for `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`: 38 short runs agree with `mdrun` to rounding. Checkpoints done, 11 runs. The command (`gmx-cli`) done for one thread: files, restarts and `-append` work both ways with `gmx mdrun`. Free energy, pulling, AWH and distance and orientation restraints are open |
+| 3-13 | the forces of a step (`do_force`) done, T1 against `mdrun`; the loop done for `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`: 42 short runs agree with `mdrun` to rounding. Checkpoints done, 13 runs. The command (`gmx-cli`) done for one thread: files, restarts and `-append` work both ways with `gmx mdrun`. Free energy, pulling and AWH are open |
 | 3-14 | open |
 
 ## Two oracles

@@ -8,7 +8,7 @@ use gmx_integrate::energy::data::EnergyData;
 use gmx_integrate::energy::dhdl::dhdl_header;
 use gmx_integrate::energy::{
     EnergyDrift, EnergyOutput, EnergyOutputOptions, ExtendedOutput, KineticOutput,
-    OrientationOutput, RestraintOutput, StepOutput, log_annealing, log_header,
+    OrientationOutput, RestraintOutput, StepOutput, log_annealing, log_header, log_order_tensors,
 };
 use gmx_io::cpt::EnergyHistory;
 use gmx_io::edr::{EdrFrame, SubBlock};
@@ -359,4 +359,25 @@ fn lines_of_the_log() {
         log_annealing([("Protein", 301.25)]),
         "Current ref_t for group Protein:    301.2\n\n"
     );
+}
+
+/// As in a log of `gmx mdrun`.
+#[test]
+fn order_tensors_are_logged() {
+    let tensors = [
+        [3.836_83e-4, -3.229_1e-4, -6.077_3e-5, -0.173, 0.971, 0.168],
+        [0.444, -0.075, 0.893, 0.879, 0.229, -0.418],
+    ];
+    let want = "  Orientation experiment 1:
+    order parameter: 0.000383683
+    eig:  1.000   -0.173  0.971  0.168
+    eig: -0.842    0.444 -0.075  0.893
+    eig: -0.158    0.879  0.229 -0.418
+
+";
+    assert_eq!(log_order_tensors(&tensors.concat()), want);
+    let none = log_order_tensors(&[tensors.concat(), vec![0.0; 12]].concat());
+    assert_eq!(none.len(), 2 * want.len() - "0.000383683".len() + 1);
+    assert!(none.starts_with(want) && none.contains("experiment 2:\n    order parameter: 0\n"));
+    assert_eq!(log_order_tensors(&[]), "");
 }

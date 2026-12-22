@@ -313,6 +313,15 @@ fn shift_positions(shifts: &[IVec], b: &Matrix3, x: &mut [RVec]) {
     }
 }
 
+/// Positions with shifts of [`MoleculeGraph::shifts`], which put bonded atoms next to each
+/// other (`shift_x`).
+#[must_use]
+pub fn shifted(shifts: &[IVec], b: &Matrix3, x: &[RVec]) -> Vec<RVec> {
+    let mut x = x.to_vec();
+    shift_positions(shifts, b, &mut x);
+    x
+}
+
 /// Makes all molecules whole (`do_pbc_mtop`). `deformation` has the velocities of the box
 /// and of the atoms in a box that deforms, which are corrected for the displacement.
 ///

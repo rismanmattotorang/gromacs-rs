@@ -1377,7 +1377,7 @@ pub fn calculate_tabulated(
 
 /// Checks the list against the arrays, runs a kernel on it and reports an unusable shift.
 #[allow(clippy::too_many_arguments)]
-fn with_list(
+pub(crate) fn with_list(
     ftype: InteractionFunction,
     iatoms: &[i32],
     iparams: &[IParams],

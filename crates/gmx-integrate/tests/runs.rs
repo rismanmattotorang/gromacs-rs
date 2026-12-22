@@ -9,7 +9,7 @@ use gmx_integrate::dynamics::{
     Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice, TrajectoryFrame,
 };
 use gmx_io::cpt::Checkpoint;
-use gmx_io::edr::EdrFrame;
+use gmx_io::edr::{Block, EdrFrame, SubBlock};
 use gmx_io::tpr::{InputRec, TprState};
 use gmx_io::{edr, tpr, trr};
 use gmx_testkit::refdata;
@@ -86,6 +86,22 @@ fn compare(name: &str, energy: f64, position: f64, velocity: f64) -> Record {
     compare_run(dynamics, out, name, &state.box_, [energy, position, velocity])
 }
 
+/// The blocks about distance and orientation restraints.
+fn compare_blocks(ours: &[Block], theirs: &[Block], what: &str) {
+    assert_eq!(ours.len(), theirs.len(), "{what}");
+    for (a, b) in ours.iter().zip(theirs) {
+        assert_eq!((a.id, a.sub.len()), (b.id, b.sub.len()), "{what}");
+        for (a, b) in a.sub.iter().zip(&b.sub) {
+            let (SubBlock::Float(a), SubBlock::Float(b)) = (a, b) else {
+                panic!("{what}: {a:?} {b:?}")
+            };
+            let d = difference(a, b);
+            println!("{what}: block {d:.1e}");
+            assert!(d < 1e-4, "{what}: {a:?} {b:?}");
+        }
+    }
+}
+
 fn compare_run(
     mut dynamics: Dynamics<'_>,
     mut out: Record,
@@ -102,7 +118,7 @@ fn compare_run(
 
     let kinds = |unit: &'static str| names.iter().enumerate().filter(move |(_, n)| n.unit == unit);
     let largest = kinds("kJ/mol")
-        .flat_map(|(i, _)| want.frames.iter().map(move |f| f.energies[i].e.abs()))
+        .flat_map(|(i, _)| want.frames.iter().filter_map(move |f| Some(f.energies.get(i)?.e.abs())))
         .fold(0.0, f64::max);
     let volume = f64::from(b[0][0] * b[1][1] * b[2][2]);
     // From kJ/mol to bar.
@@ -119,8 +135,18 @@ fn compare_run(
             // Sums over one step are not in the file.
             let nsum = if a.nsum == 1 { 0 } else { a.nsum };
             assert_eq!((a.step, nsum, a.nsteps, a.t), (b.step, b.nsum, b.nsteps, b.t));
+            assert_eq!(a.energies.len(), b.energies.len());
+            if a.energies.is_empty() {
+                continue;
+            }
             let (ours, theirs) = (a.energies[i].e, b.energies[i].e);
-            let limit = bound(&term.unit, theirs);
+            // In these small systems with boxes of 4 nm, what is left of the constraints is the
+            // rounding of the positions, 2e-7 nm, relative to a bond of 0.1 nm.
+            let limit = if term.name == "Constr. rmsd" && name.contains("nmr") {
+                bound(&term.unit, theirs).max(5e-7)
+            } else {
+                bound(&term.unit, theirs)
+            };
             assert!(
                 (ours - theirs).abs() <= limit,
                 "{name}, step {}, {}: {ours} instead of {theirs}, bound {limit:.1e}",
@@ -138,6 +164,9 @@ fn compare_run(
                 );
             }
         }
+    }
+    for (a, b) in out.frames.iter().zip(&want.frames) {
+        compare_blocks(&a.blocks, &b.blocks, &format!("{name}, step {}", a.step));
     }
     let theirs = trr::read_file(&path("trr")).unwrap();
     assert_eq!((out.x.len(), out.v.len()), (theirs.len(), theirs.len()));
@@ -192,6 +221,7 @@ runs! {
     md_init_step: "md-init-step",
     md_intervals: "md-intervals",
     md_intervals_pr: "md-intervals-pr",
+    md_nmr: "md-nmr",
     md_no_energies: "md-no-energies",
     md_nosehoover: "md-nosehoover",
     md_nve: "md-nve",
@@ -208,6 +238,7 @@ runs! {
     vv_init_step: "vv-init-step",
     vv_mttk: "vv-mttk",
     vv_mttk_intervals: "vv-mttk-intervals",
+    vv_nmr: "vv-nmr",
     vv_nosehoover: "vv-nosehoover",
     vv_nve: "vv-nve",
     vv_vrescale: "vv-vrescale",
@@ -276,6 +307,11 @@ fn go_on(name: &str, bound: f64) {
     let single = |v: Option<f32>| v.map(|v| vec![f64::from(v)]);
     list(&single(a.veta), &single(b.veta), "veta");
     list(&single(a.vol0), &single(b.vol0), "volume");
+    list(&single(a.disre_init), &single(b.disre_init), "start of averaged distances");
+    list(&single(a.orire_init), &single(b.orire_init), "start of averaged orientations");
+    let many = |v: &Option<Vec<f32>>| v.as_ref().map(|v| v.iter().map(|&v| v.into()).collect());
+    list(&many(&a.disre_rm3tav), &many(&b.disre_rm3tav), "averaged distances");
+    list(&many(&a.orire_dtav), &many(&b.orire_dtav), "averaged orientations");
     assert!(rms(a.x.as_ref().unwrap(), b.x.as_ref().unwrap()) < 5e-7, "{name}");
     assert!(rms(a.v.as_ref().unwrap(), b.v.as_ref().unwrap()) < 1e-4, "{name}");
     let (a, b) = (ours.ekin.as_ref().unwrap(), theirs.ekin.as_ref().unwrap());
@@ -334,7 +370,8 @@ macro_rules! continued {
 }
 
 // MTTK coupling loses a virial (F-79), the cosine profile its velocity (F-80), and the
-// deformation of the box starts anew from the box of the checkpoint, which rounds it.
+// deformation of the box starts anew from the box of the checkpoint, which rounds it. The
+// averages of orientation restraints lose their scale and reference (F-123, F-124).
 continued! {
     cpt_avek: "cpt-avek", 0.0;
     cpt_avek_mttk: "cpt-avek-mttk", 2e-3;
@@ -342,11 +379,30 @@ continued! {
     cpt_cosine: "cpt-cosine", 1e-6;
     cpt_deform: "cpt-deform", 1e-7;
     cpt_md: "cpt-md", 0.0;
+    cpt_nmr: "cpt-nmr", 1e-3;
     cpt_sd: "cpt-sd", 0.0;
     cpt_solute: "cpt-solute", 0.0;
     cpt_vv: "cpt-vv", 0.0;
+    cpt_vv_nmr: "cpt-vv-nmr", 1e-3;
     cpt_vv_mttk: "cpt-vv-mttk", 2e-3;
     cpt_vv_vrescale: "cpt-vv-vrescale", 0.0;
+}
+
+/// The energies of this protein are small. Rounding of positions (2e-7 nm) in the 110 constraint
+/// forces, which are 2.5e5 kJ/mol/nm² times that for hydrogens, gives about 0.04 kJ/mol in the
+/// virial, near the bound of the other runs.
+#[test]
+fn md_nmr_averages() {
+    compare("md-nmr-averages", 5e-5, 1e-6, 1.5e-4);
+}
+
+/// The shifts that make molecules whole are those of the last pair search, also when an atom has
+/// passed half a box length since. There are frames with restraints and without energies.
+#[test]
+fn md_nmr_linked() {
+    let out = compare("md-nmr-linked", 5e-5, 1e-6, 1.5e-4);
+    assert_eq!(out.frames.len(), 21);
+    assert_eq!(out.frames.iter().filter(|f| f.energies.is_empty()).count(), 16);
 }
 
 /// SHAKE stops at a tolerance, sometimes one iteration earlier or later.

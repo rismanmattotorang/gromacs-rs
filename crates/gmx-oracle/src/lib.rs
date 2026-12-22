@@ -109,6 +109,8 @@ pub mod lincs;
 #[cfg(gmx_oracle)]
 pub mod listed;
 #[cfg(gmx_oracle)]
+pub mod nmr;
+#[cfg(gmx_oracle)]
 pub mod nonbonded;
 #[cfg(gmx_oracle)]
 pub mod oracle;

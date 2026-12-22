@@ -94,7 +94,7 @@ fn evaluate(path: &str) -> Forces {
     let b = state.box_;
     let mut x = state.x.unwrap();
     let n = x.len();
-    let mut calculator = ForceCalculator::new(&ir, &mtop).unwrap();
+    let mut calculator = ForceCalculator::new(&ir, &mtop, &x).unwrap();
     // `mdrun` places the virtual sites before the forces.
     let pbc_type = [PbcType::Xyz, PbcType::No, PbcType::XY][ir.pbc_type as usize];
     let pbc = Pbc::new(pbc_type, &b).unwrap();

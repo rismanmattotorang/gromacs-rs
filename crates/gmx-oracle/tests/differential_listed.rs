@@ -226,6 +226,8 @@ fn listed_forces_of_whole_systems_are_identical() {
                 soft_core: &s.soft_core,
                 coulomb_cutoff: ir.rcoulomb,
             }),
+            distance_restraints: None,
+            orientation_restraints: None,
         };
         let mut out = ListedOutput::new(x0.len(), s.num_groups);
         let nmr = s.mtop.ftype_count(F::DistanceRestraints)
@@ -240,12 +242,8 @@ fn listed_forces_of_whole_systems_are_identical() {
                 Flavor::ForcesAndEnergy,
                 &mut out,
             );
-            // No tables are given, so tabulated bonds are refused as well.
-            assert!(
-                matches!(r, Err(GmxError::NotImplemented(_)))
-                    || (tabulated > 0 && matches!(r, Err(GmxError::InvalidInput(_)))),
-                "{r:?}"
-            );
+            // Neither tables nor prepared restraints are given (`differential_nmr` has them).
+            assert!(matches!(r, Err(GmxError::InvalidInput(_))), "{r:?}");
             refused += 1;
             continue;
         }

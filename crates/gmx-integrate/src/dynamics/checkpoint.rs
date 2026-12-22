@@ -40,6 +40,8 @@
 //! any output of that step. The run that goes on from it does this step once more, so that
 //! all that the first run wrote from this step on is written again.
 
+use gmx_bonded::distance_restraints::{DistanceHistory, DistanceRestraints};
+use gmx_bonded::orientation_restraints::{OrientationHistory, OrientationRestraints};
 use gmx_core::{GmxError, GmxResult, Matrix3};
 use gmx_io::cpt::{Checkpoint, EkinState, Header, State};
 use gmx_io::tpr::{InputRec, TprState};
@@ -223,6 +225,14 @@ impl<'a> Dynamics<'a> {
         chains.veta = state.veta.unwrap_or(0.0);
         chains.vol0 = state.vol0.unwrap_or(0.0);
 
+        let distances = state.disre_init.zip(state.disre_rm3tav.clone());
+        let orientations = state.orire_init.zip(state.orire_dtav.clone());
+        self.forces.set_restraint_history(
+            &self.state.x,
+            distances.map(|(init_factor, rm3tav)| DistanceHistory { init_factor, rm3tav }),
+            orientations.map(|(init_factor, tensors)| OrientationHistory { init_factor, tensors }),
+        )?;
+
         if let Some(ekin) = ekin.as_ref().filter(|e| e.has_kinetic_energies) {
             fits(&self.groups, &ekin.half_step, "temperature groups")?;
             fits(&self.groups, &ekin.full_step, "temperature groups")?;
@@ -261,6 +271,9 @@ impl<'a> Dynamics<'a> {
             matches!(self.tcoupl, TemperatureCoupling::VRescale | TemperatureCoupling::Berendsen);
         let work =
             matches!(options.pcoupl, PressureCoupling::Berendsen | PressureCoupling::CRescale);
+        let distances = self.forces.distance_restraints().and_then(DistanceRestraints::history);
+        let orientations =
+            self.forces.orientation_restraints().and_then(OrientationRestraints::history);
         State {
             box_: Some(*box_),
             box_rel: matrix(options.preserves_shape(), box_rel),
@@ -278,6 +291,10 @@ impl<'a> Dynamics<'a> {
             barostat_xi: chains(mttk, barostat_xi),
             barostat_vxi: chains(mttk, barostat_vxi),
             barostat_integral: work.then_some(*baros_integral),
+            disre_init: distances.map(|h| h.init_factor),
+            disre_rm3tav: distances.map(|h| h.rm3tav.clone()),
+            orire_init: orientations.map(|h| h.init_factor),
+            orire_dtav: orientations.map(|h| h.tensors.clone()),
             ..State::default()
         }
     }

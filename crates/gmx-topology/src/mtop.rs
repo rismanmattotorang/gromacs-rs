@@ -363,6 +363,18 @@ impl Mtop {
         out
     }
 
+    /// The interactions of each block of molecules and its number of molecules, then those
+    /// between molecules (`IListRange`).
+    ///
+    /// # Panics
+    /// If a block has a type of molecule that is not there.
+    pub fn interaction_lists(&self) -> impl Iterator<Item = (&InteractionLists, i64)> {
+        let blocks = self.molblock.iter();
+        blocks
+            .map(|b| (&self.moltype[b.type_ as usize].ilist, i64::from(b.nmol)))
+            .chain(self.intermolecular_ilist.iter().map(|list| (list, 1)))
+    }
+
     /// Number of interactions of function `f` in the whole system
     /// (`gmx_mtop_ftype_count`).
     #[must_use]

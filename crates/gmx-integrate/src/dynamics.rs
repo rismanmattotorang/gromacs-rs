@@ -50,6 +50,8 @@
 //! `mdrun` uses another implementation of `md-vv` where it can (the modular simulator).
 //! This is the one that it uses with `GMX_DISABLE_MODULAR_SIMULATOR`.
 
+use gmx_bonded::distance_restraints::DistanceRestraints;
+use gmx_bonded::orientation_restraints::OrientationRestraints;
 use gmx_constraints::all::{
     ConstraintAlgorithm, ConstraintReport, ConstraintSettings, ConstraintStep, ConstraintVariable,
     Constraints,
@@ -80,9 +82,9 @@ use crate::coupling::{CoupledState, calc_pres, npt_energy, trace};
 use crate::deform::BoxDeformation;
 use crate::energy::data::EnergyData;
 use crate::energy::{
-    EnergyOutput, EnergyOutputOptions, ExtendedOutput, KineticOutput, RestraintOutput, StepOutput,
-    has_conserved_energy, integrator, log_annealing, log_header, output_setting, pressure_coupling,
-    temperature_coupling,
+    EnergyOutput, EnergyOutputOptions, ExtendedOutput, KineticOutput, OrientationOutput,
+    RestraintOutput, StepOutput, has_conserved_energy, integrator, log_annealing, log_header,
+    log_order_tensors, output_setting, pressure_coupling, temperature_coupling,
 };
 use crate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy, unsupported};
 use crate::kinetic::{
@@ -597,10 +599,10 @@ impl<'a> Dynamics<'a> {
         options: DynamicsOptions,
     ) -> GmxResult<Self> {
         check_supported(ir)?;
-        let forces = ForceCalculator::new(ir, mtop)?;
+        let Some(x) = start.x.clone() else { return Err(bad("a run needs positions")) };
+        let forces = ForceCalculator::new(ir, mtop, &x)?;
         let atoms = Atoms::new(ir, mtop)?;
         let n = atoms.mass.len();
-        let Some(x) = start.x.clone() else { return Err(bad("a run needs positions")) };
         let v = start.v.clone().unwrap_or_else(|| vec![[0.0; 3]; n]);
         if x.len() != n || v.len() != n {
             return Err(bad("the state and the topology have different numbers of atoms"));
@@ -1313,6 +1315,7 @@ impl<'a> Dynamics<'a> {
         plan: &Plan,
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<()> {
+        self.forces.update_restraint_history();
         let ir = self.ir;
         let sd = SdStep {
             dt: ir.delta_t as f32,
@@ -1398,6 +1401,7 @@ impl<'a> Dynamics<'a> {
 
     /// Velocities of velocity Verlet over half a step.
     fn verlet_velocities(&mut self) -> GmxResult<()> {
+        self.forces.update_restraint_history();
         let extended = self.box_velocity();
         let dt = self.ir.delta_t as f32;
         let atoms = self.atoms.for_update();
@@ -1630,13 +1634,28 @@ impl<'a> Dynamics<'a> {
         } else {
             self.output.record_step_without_energies();
         }
+        let write_distances = do_per_step(step, i64::from(ir.nstdisreout));
+        let distances = self.forces.distance_restraints().filter(|_| write_distances);
+        let write_orientations = do_per_step(step, i64::from(ir.nstorireout));
+        let orientations = self.forces.orientation_restraints().filter(|_| write_orientations);
+        let tensors = orientations.map(OrientationRestraints::eigen_output).transpose()?;
         if plan.log {
             out.log(&self.log_annealing())?;
+            out.log(&log_order_tensors(tensors.as_deref().unwrap_or_default()))?;
             out.log(&self.output.log_energies()?)?;
         }
-        if plan.energy_output {
-            let none = RestraintOutput { distances: None, orientations: None };
-            if let Some(frame) = self.output.frame(true, &none, Vec::new(), step, t)? {
+        if plan.energy_output || distances.is_some() || orientations.is_some() {
+            let restraints = RestraintOutput {
+                distances: distances.map(DistanceRestraints::distances),
+                orientations: orientations.map(|o| OrientationOutput {
+                    averages: o.orientations(),
+                    current: o.orientations_now(),
+                    tensors: tensors.as_deref().unwrap_or_default(),
+                }),
+            };
+            let energies = plan.energy_output;
+            let frame = self.output.frame(energies, &restraints, Vec::new(), step, t)?;
+            if let Some(frame) = frame {
                 out.energies(&frame)?;
             }
         }

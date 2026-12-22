@@ -173,6 +173,8 @@ impl Molecule {
                 soft_core: &self.soft_core,
                 coulomb_cutoff: 1.0,
             }),
+            distance_restraints: None,
+            orientation_restraints: None,
         };
         let mut out = ListedOutput::new(N, 1);
         setup.calculate(x, pbc, None, &[lambda; coupling::COUNT], FULL, &mut out).unwrap();
@@ -299,6 +301,8 @@ fn only_perturbed_interactions_enter_the_foreign_energies() {
             soft_core: &m.soft_core,
             coulomb_cutoff: 1.0,
         }),
+        distance_restraints: None,
+        orientation_restraints: None,
     };
     let mut out = ListedOutput::new(N, 1);
     setup.calculate_perturbed(&x, None, &[0.4; coupling::COUNT], &mut out).unwrap();
@@ -318,7 +322,7 @@ fn only_perturbed_interactions_enter_the_foreign_energies() {
     let mut top = LocalTopology::default();
     top.il[F::OrientationRestraints].push(0, &[1, 2]);
     let r = ListedSetup { top: &top, ..setup }.calculate(&x, None, None, &[0.0; 7], FULL, &mut out);
-    assert!(matches!(r, Err(GmxError::NotImplemented(_))), "{r:?}");
+    assert!(matches!(r, Err(GmxError::InvalidInput(_))), "{r:?}");
     let r = ListedSetup { top: &top, ..setup }.calculate_perturbed(&x, None, &[0.0; 7], &mut out);
     assert!(matches!(r, Err(GmxError::InvalidInput(_))));
 }
@@ -343,6 +347,8 @@ fn a_scaled_reference_moves_with_the_box() {
         tables: &BondedTables::default(),
         epsfac: 1.0,
         perturbation: None,
+        distance_restraints: None,
+        orientation_restraints: None,
     };
     let mut out = ListedOutput::new(1, 1);
     for size in [2.0f32, 3.0, 4.0] {
@@ -527,6 +533,8 @@ fn undefined_geometries_and_tables() {
         tables: &m.tables,
         epsfac: 1.0,
         perturbation: None,
+        distance_restraints: None,
+        orientation_restraints: None,
     };
     let mut out = ListedOutput::new(N, 1);
     let r = setup.calculate_perturbed(&chain(&mut Gen::new(3)), None, &[0.0; 7], &mut out);

@@ -55,7 +55,13 @@
 //! shells, test-particle insertion, density-guided simulation, QM/MM, Colvars and neural
 //! network potentials. Essential dynamics and interactive MD are options of `mdrun`.
 
+use gmx_bonded::distance_restraints::{
+    DistanceHistory, DistanceRestraintSettings, DistanceRestraints,
+};
 use gmx_bonded::listed::{ListedOutput, ListedSetup, coupling};
+use gmx_bonded::orientation_restraints::{
+    OrientationHistory, OrientationRestraintSettings, OrientationRestraints,
+};
 use gmx_bonded::pairs::PairTable;
 use gmx_bonded::posres::{RefCoordScaling, RestraintFrame};
 use gmx_bonded::{BondedTables, Flavor};
@@ -77,6 +83,7 @@ use gmx_pme::ewald::{
 };
 use gmx_pme::pme::{Pme, lj_coefficients};
 use gmx_topology::mtop::AtomGroupType;
+use gmx_topology::whole::{MoleculeGraph, shifted};
 use gmx_topology::{
     FfParams, IParams, InteractionFunction as F, LocalTopology, Mtop, ParticleType,
 };
@@ -219,6 +226,12 @@ pub struct ForceCalculator {
     separate_virial: bool,
     pairs: Option<SearchedPairs>,
     listed: ListedOutput,
+    distance_restraints: Option<DistanceRestraints>,
+    orientation_restraints: Option<OrientationRestraints>,
+    /// The bonds of all molecules, to make them whole for orientation restraints, and the
+    /// shifts that do so, which stay the same from one pair search to the next.
+    graph: Option<MoleculeGraph>,
+    whole_shifts: Vec<IVec>,
 }
 
 pub(crate) fn unsupported(what: &str) -> GmxError {
@@ -295,18 +308,29 @@ fn add(to: &mut [RVec], from: &[RVec]) {
     }
 }
 
+fn distance_restraints(ir: &InputRec, mtop: &Mtop) -> GmxResult<Option<DistanceRestraints>> {
+    let settings = DistanceRestraintSettings {
+        ensemble: ir.e_disre == 2,
+        conservative: ir.e_disre_weighting == 0,
+        mixed: ir.disre_mixed,
+        force_constant: ir.dr_fc,
+        tau: if integrator::is_dynamics(ir.e_i) { ir.dr_tau } else { 0.0 },
+        delta_t: ir.delta_t,
+    };
+    DistanceRestraints::new(mtop, settings)
+}
+
 impl ForceCalculator {
-    /// Prepares the forces of a system (`init_forcerec` and what goes with it).
+    /// Prepares the forces of a system (`init_forcerec` and what goes with it). `x` are the
+    /// positions at the start, the reference of orientation restraints.
     ///
     /// # Errors
-    /// `NotImplemented` for what the module description names, for distance and
-    /// orientation restraints and for tabulated bonded interactions; `InvalidInput` or
-    /// `InconsistentInput` for settings and topologies that make no sense.
-    pub fn new(ir: &InputRec, mtop: &Mtop) -> GmxResult<Self> {
+    /// `NotImplemented` for what the module description names and for tabulated bonded
+    /// interactions; `InvalidInput` or `InconsistentInput` for settings and topologies that
+    /// make no sense.
+    pub fn new(ir: &InputRec, mtop: &Mtop, x: &[RVec]) -> GmxResult<Self> {
         check_supported(ir, mtop)?;
         for (ftype, what) in [
-            (F::DistanceRestraints, "a distance restraint"),
-            (F::OrientationRestraints, "an orientation restraint"),
             (F::TabulatedBonds, "a tabulated bonded interaction"),
             (F::TabulatedBondsNoCoupling, "a tabulated bonded interaction"),
             (F::TabulatedAngles, "a tabulated bonded interaction"),
@@ -317,12 +341,24 @@ impl ForceCalculator {
             }
         }
         let top = LocalTopology::generate(mtop, false)?;
+        let orientation_restraints = OrientationRestraints::new(
+            mtop,
+            OrientationRestraintSettings {
+                force_constant: ir.orires_fc,
+                tau: ir.orires_tau,
+                delta_t: ir.delta_t,
+            },
+            ir.periodic_mols,
+            x,
+        )?;
         let n = usize::try_from(mtop.natoms).map_err(|_| bad("a negative number of atoms"))?;
         let charge: Vec<f32> = mtop.atoms().map(|a| a.atom.q).collect();
         let atom_type: Vec<u32> = mtop.atoms().map(|a| u32::from(a.atom.type_)).collect();
         if charge.len() != n || top.excls.len() != n {
             return Err(bad("the numbers of atoms in the topology contradict each other"));
         }
+        let needs_graph = orientation_restraints.is_some();
+        let graph = needs_graph.then(|| MoleculeGraph::new(&top.il, n)).transpose()?;
         let energy_group = (0..n)
             .map(|i| u16::from(mtop.groups.group_of(AtomGroupType::EnergyOutput, i)))
             .collect();
@@ -441,6 +477,10 @@ impl ForceCalculator {
             field,
             pairs: None,
             listed: ListedOutput::new(n, num_energy_groups),
+            distance_restraints: distance_restraints(ir, mtop)?,
+            orientation_restraints,
+            graph,
+            whole_shifts: Vec::new(),
             top,
             ffparams: mtop.ffparams.clone(),
             charge,
@@ -458,6 +498,52 @@ impl ForceCalculator {
     #[must_use]
     pub fn virtual_sites(&self) -> &VirtualSites {
         &self.vsites
+    }
+
+    /// The distance restraints, if there are any.
+    #[must_use]
+    pub fn distance_restraints(&self) -> Option<&DistanceRestraints> {
+        self.distance_restraints.as_ref()
+    }
+
+    /// The orientation restraints, if there are any.
+    #[must_use]
+    pub fn orientation_restraints(&self) -> Option<&OrientationRestraints> {
+        self.orientation_restraints.as_ref()
+    }
+
+    /// Keeps the averages over time that the last step has made for restraints.
+    pub fn update_restraint_history(&mut self) {
+        if let Some(restraints) = &mut self.distance_restraints {
+            restraints.update_history();
+        }
+        if let Some(restraints) = &mut self.orientation_restraints {
+            restraints.update_history();
+        }
+    }
+
+    /// Goes on with the averages over time of restraints from a checkpoint. As in GROMACS its
+    /// positions `x` are the new reference of orientation restraints, though the averages
+    /// belong to the old one (F-123).
+    ///
+    /// # Errors
+    /// `InvalidInput` if they do not fit to the restraints.
+    pub fn set_restraint_history(
+        &mut self,
+        x: &[RVec],
+        distances: Option<DistanceHistory>,
+        orientations: Option<OrientationHistory>,
+    ) -> GmxResult<()> {
+        if let (Some(to), Some(from)) = (&mut self.distance_restraints, distances) {
+            to.set_history(from)?;
+        }
+        if let Some(restraints) = &mut self.orientation_restraints {
+            restraints.set_reference(x)?;
+            if let Some(from) = orientations {
+                restraints.set_history(from)?;
+            }
+        }
+        Ok(())
     }
 
     /// Number of energy groups.
@@ -555,7 +641,9 @@ impl ForceCalculator {
         }
         let x = &*x;
         out.virial = [[0.0; 3]; 3];
-        out.dipole = self.dipole(x);
+        let whole = self.graph.as_ref().map(|_| shifted(&self.whole_shifts, b, x));
+        let whole = whole.as_deref().unwrap_or(x);
+        out.dipole = self.dipole(whole);
         // The forces whose virial comes from the shift forces, and the others.
         let mut nonbonded = self.short_range(step, b, x)?;
         let mut fshift = nonbonded.fshift;
@@ -564,6 +652,14 @@ impl ForceCalculator {
         add_group_energies(energies, PairEnergy::LennardJonesShortRange, &nonbonded.vdw);
 
         let pbc = Pbc::new(PbcType::Xyz, b)?;
+        if let Some(restraints) = &mut self.orientation_restraints {
+            let iparams = &self.ffparams.iparams;
+            energies.term[F::OrientationRestraintDeviations.index()] =
+                restraints.prepare(&self.top, iparams, whole, x, Some(&pbc))?;
+        }
+        if let Some(restraints) = &mut self.distance_restraints {
+            restraints.prepare(&self.top, x, Some(&pbc))?;
+        }
         self.listed_forces(step, b, x, &pbc)?;
         add(&mut out.f, &self.listed.f);
         add(&mut fshift, &self.listed.fshift);
@@ -631,6 +727,9 @@ impl ForceCalculator {
     fn search(&mut self, b: &Matrix3, x: &mut [RVec], v: Option<&mut [RVec]>) -> GmxResult<()> {
         let deforms = self.deform != [[0.0; 3]; 3];
         put_atoms_in_box(PbcType::Xyz, b, x, v.filter(|_| deforms).map(|v| (&self.deform, v)))?;
+        if let Some(graph) = &self.graph {
+            self.whole_shifts = graph.shifts(PbcType::Xyz, b, x)?.0;
+        }
         self.search_in_box(b, x.to_vec(), Vec::new())
     }
 
@@ -715,6 +814,8 @@ impl ForceCalculator {
             tables: &self.bonded_tables,
             epsfac: self.constants.coulomb.epsfac,
             perturbation: None,
+            distance_restraints: self.distance_restraints.as_ref(),
+            orientation_restraints: self.orientation_restraints.as_ref(),
         }
         .calculate(
             x,

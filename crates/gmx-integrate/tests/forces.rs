@@ -9,7 +9,7 @@ use gmx_integrate::forces::{ForceCalculator, ForceStep, StepForces, check_potent
 use gmx_io::kvt::{KvtObject, KvtValue};
 use gmx_io::tpr::{self, InputRec};
 use gmx_testkit::{Gen, refdata};
-use gmx_topology::{InteractionFunction as F, Mtop, ParticleType};
+use gmx_topology::{IParams, InteractionFunction as F, Mtop, ParticleType};
 
 const ALL: ForceStep = ForceStep { search: true, virial: true, energy: true };
 
@@ -33,7 +33,7 @@ fn system(name: &str) -> System {
 
 /// Potential energy and the rest, at time `t`.
 fn first_step(s: &System, t: f64) -> (f64, StepForces) {
-    let mut c = ForceCalculator::new(&s.ir, &s.mtop).unwrap();
+    let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
     let (mut e, mut out) = (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
     c.calculate(ALL, t, &s.b, &mut s.x.clone(), None, &mut e, &mut out).unwrap();
     let sum = |i: usize| f64::from(e.term[i]);
@@ -127,7 +127,7 @@ fn an_applied_field_pulls_at_the_charges() {
 #[test]
 fn a_search_must_come_first_and_arrays_must_fit() {
     let s = system("spc216-rf");
-    let mut c = ForceCalculator::new(&s.ir, &s.mtop).unwrap();
+    let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
     let (mut e, mut out) = (EnergyData::new(1, 0), StepForces::default());
     let later = ForceStep { search: false, ..ALL };
     let mut x = s.x.clone();
@@ -155,7 +155,7 @@ fn pairs_are_not_missed_between_searches() {
     for (name, drifts) in [("spc216-rf", true), ("spc216-pme", true), ("spc216-rf", false)] {
         let mut s = system(name);
         s.ir.rlist = if drifts { s.ir.rlist } else { s.ir.rcoulomb + 0.01 };
-        let mut c = ForceCalculator::new(&s.ir, &s.mtop).unwrap();
+        let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
         let (mut e, mut out) = (EnergyData::new(1, 0), StepForces::default());
         c.calculate(ALL, 0.0, &s.b, &mut s.x.clone(), None, &mut e, &mut out).unwrap();
         let mut g = Gen::new(0x9a15);
@@ -222,9 +222,9 @@ fn what_is_not_ported_is_refused() {
     ];
     for (i, change) in changes.into_iter().enumerate() {
         let mut s = system("spc216-pme");
-        assert!(ForceCalculator::new(&s.ir, &s.mtop).is_ok());
+        assert!(ForceCalculator::new(&s.ir, &s.mtop, &s.x).is_ok());
         change(&mut s.ir);
-        let r = ForceCalculator::new(&s.ir, &s.mtop);
+        let r = ForceCalculator::new(&s.ir, &s.mtop, &s.x);
         assert!(matches!(r, Err(GmxError::NotImplemented(_))), "change {i}: {r:?}");
     }
 }
@@ -232,7 +232,7 @@ fn what_is_not_ported_is_refused() {
 #[test]
 fn topologies_that_need_more_are_refused() {
     let s = system("spc216-pme");
-    let new = |mtop: &Mtop, ir: &InputRec| ForceCalculator::new(ir, mtop);
+    let new = |mtop: &Mtop, ir: &InputRec| ForceCalculator::new(ir, mtop, &s.x);
     let mut shell = s.mtop.clone();
     shell.moltype[0].atoms.atom[1].ptype = ParticleType::Shell;
     assert!(matches!(new(&shell, &s.ir), Err(GmxError::NotImplemented(_))));
@@ -249,7 +249,7 @@ fn topologies_that_need_more_are_refused() {
 fn a_search_in_a_deforming_box_corrects_velocities() {
     let mut s = system("spc216-rf");
     s.ir.deform[1][0] = 0.5;
-    let mut c = ForceCalculator::new(&s.ir, &s.mtop).unwrap();
+    let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
     let (mut e, mut out) = (EnergyData::new(1, 0), StepForces::default());
     let mut v = vec![[0.0; 3]; s.x.len()];
     let inside = (0..s.x.len()).find(|&i| (0.1..1.5).contains(&s.x[i][1])).unwrap();
@@ -277,4 +277,40 @@ fn a_potential_energy_out_of_bounds_ends_the_run() {
     // Without coupling there is no temperature to compare with.
     ir.opts.tau_t = vec![-1.0];
     assert!(check(1.3e8, true, &ir));
+}
+
+fn distance2(a: RVec, b: RVec) -> f64 {
+    (0..3).map(|d| f64::from(a[d] - b[d]).powi(2)).sum()
+}
+
+/// Restraints of copies of a molecule need `disre = ensemble`, and then act together.
+#[test]
+fn distance_restraints_of_copies_are_one() {
+    let mut s = system("spc216-rf");
+    let n = s.mtop.ffparams.iparams.len() as i32;
+    s.mtop.ffparams.functype.push(F::DistanceRestraints);
+    s.mtop.ffparams.iparams.push(IParams::DistanceRestraint {
+        low: 0.2,
+        up1: 0.3,
+        up2: 0.4,
+        kfac: 1.0,
+        type_: 1,
+        label: 0,
+        npair: 1,
+    });
+    s.mtop.moltype[0].ilist[F::DistanceRestraints].push(n, &[0, 1]);
+    s.ir.dr_fc = 1000.0;
+    s.ir.e_disre = 1;
+    let refused = ForceCalculator::new(&s.ir, &s.mtop, &s.x);
+    assert!(refused.unwrap_err().to_string().contains("ensemble averaging"));
+    s.ir.e_disre = 2;
+    let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+    let (mut e, mut out) = (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
+    c.calculate(ALL, 0.0, &s.b, &mut s.x.clone(), None, &mut e, &mut out).unwrap();
+    // The average of 216 distances is the root of a sum, and shorter than each of them. The
+    // energy of the restraint counts once for each copy (F-125).
+    let sum: f64 = s.x.chunks_exact(3).map(|m| distance2(m[0], m[1]).powi(-3)).sum();
+    let short = 0.2 - sum.powf(-1.0 / 6.0);
+    let (energy, want) = (e.term[F::DistanceRestraints.index()], 216.0 * 500.0 * short * short);
+    assert!((f64::from(energy) - want).abs() < 1e-4 * want, "{energy} {want}");
 }

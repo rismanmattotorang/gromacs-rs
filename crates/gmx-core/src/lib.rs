@@ -16,6 +16,7 @@
 pub mod eigen;
 pub mod erfinv;
 pub mod error;
+pub mod fit;
 pub mod math;
 pub mod neighborhood;
 pub mod pbc;
