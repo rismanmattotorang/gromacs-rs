@@ -2,10 +2,14 @@
 //! Clusters of atoms and the list of their pairs against upstream (T0).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use gmx_core::pbc::{PbcType, max_cutoff2, put_atoms_in_box};
+use gmx_core::pbc::{PbcType, calc_shifts, max_cutoff2, put_atoms_in_box};
 use gmx_nbnxm::cluster_list::{ClusterPairList, cluster_pair_list};
+use gmx_nbnxm::constants::{
+    CoulombType, InteractionConstants, Modifier, NonbondedSettings, VdwType,
+};
 use gmx_nbnxm::grid::{ClusterGrid, FILLER};
-use gmx_nbnxm::kernel_ref::INTERACTION_MASK_ALL;
+use gmx_nbnxm::kernel_ref::{CoulombKernel, INTERACTION_MASK_ALL, LjParameters, VdwKernel};
+use gmx_nbnxm::kernel_simd::{Level, VectorKernel};
 use gmx_oracle::clusters::{self, Kernel};
 use gmx_testkit::{Gen, boxes};
 use gmx_topology::ListOfLists;
@@ -32,6 +36,90 @@ fn random_exclusions(g: &mut Gen, n: usize) -> ListOfLists {
         ranges.push(elements.len() as i32);
     }
     ListOfLists::new(ranges, elements).unwrap()
+}
+
+type Entries = (Vec<[i32; 4]>, Vec<[u32; 2]>);
+
+/// The list as upstream has it.
+fn entries(list: &ClusterPairList) -> Entries {
+    let i = list.i().iter().map(|e| {
+        let flags =
+            i32::from(e.do_lj) << 7 | i32::from(e.half_lj) << 8 | i32::from(e.do_coulomb) << 9;
+        [e.cluster as i32, e.shift as i32 | flags, e.j_start as i32, e.j_end as i32]
+    });
+    (i.collect(), list.j().iter().map(|e| [e.cluster, e.interacts]).collect())
+}
+
+/// Dynamic pruning: the part of a list that is in range after atoms have moved.
+#[test]
+fn pruned_lists_are_those_of_upstream() {
+    let mut g = Gen::new(0x4102);
+    let (mut lists, mut before, mut after, mut empty) = (0, 0, 0, 0);
+    for round in 0..600 {
+        let b = match g.below(3) {
+            0 => boxes::random(&mut g, 0.5),
+            1 => boxes::truncated_octahedron(g.f32(1.0, 4.0)),
+            _ => boxes::rectangular(g.f32(1.0, 5.0), g.f32(1.0, 5.0), g.f32(1.0, 5.0)),
+        };
+        let n = g.pick(&[1, 7, 40, 200, 700]) + g.below(20) as usize;
+        let mut x = g.points_around(&b, n);
+        put_atoms_in_box(PbcType::Xyz, &b, &mut x, None).unwrap();
+        let radius = max_cutoff2(PbcType::Xyz, &b).sqrt().min(2.0) * g.pick(&[0.3, 0.6, 0.99]);
+        let inner = radius * g.pick(&[0.05, 0.7, 0.9, 1.0]);
+        let exclusions = random_exclusions(&mut g, n);
+        let yes = vec![true; n];
+        let step = g.pick(&[0.0, 0.02, 0.2]);
+        let mut moved = x.clone();
+        moved.iter_mut().flatten().for_each(|v| *v += g.f32(-step, step));
+
+        for level in [Level::native(), Level::FOUR] {
+            let kernel = if level.width() == 8 { Kernel::Simd2xNN } else { Kernel::Plain };
+            let excl = (&exclusions.ranges[..], &exclusions.elements[..]);
+            let pruning = Some((inner, &moved[..]));
+            let Some(want) =
+                clusters::pairs(kernel, 0, &b, &x, &vec![3; n], excl, radius, pruning).unwrap()
+            else {
+                continue;
+            };
+            assert_eq!(want.j_size, level.width());
+            let vector = kernel_of(level);
+            let mut grid = ClusterGrid::new(&x, &b, level.width(), &yes, &yes).unwrap();
+            let (mut outer, mut got) = <(ClusterPairList, ClusterPairList)>::default();
+            cluster_pair_list(&grid, PbcType::Xyz, &b, radius, &exclusions, &mut outer).unwrap();
+            grid.set_positions(&moved).unwrap();
+            // What is in the list before does not matter.
+            got.clone_from(&outer);
+            vector.prune(&outer, &grid, &calc_shifts(&b), inner, &mut got).unwrap();
+            assert_eq!(entries(&got), (want.i, want.j), "round {round}, {level:?}, {n} atoms");
+            lists += 1;
+            before += outer.j().len();
+            after += got.j().len();
+            empty += usize::from(got.i().len() < outer.i().len());
+        }
+    }
+    eprintln!("{lists} lists, {before} pairs before and {after} after pruning");
+    assert!(lists >= 600 && after > 10_000 && 2 * after < 3 * before && empty > 100);
+}
+
+/// A kernel, of which only the pruning is used.
+fn kernel_of(level: Level) -> VectorKernel {
+    let ic = InteractionConstants::new(&NonbondedSettings {
+        coulomb_type: CoulombType::ReactionField,
+        coulomb_modifier: Modifier::PotentialShift,
+        rcoulomb: 0.9,
+        epsilon_r: 1.0,
+        epsilon_rf: 0.0,
+        ewald_rtol: 1e-5,
+        vdw_type: VdwType::Cut,
+        vdw_modifier: Modifier::PotentialShift,
+        rvdw: 0.9,
+        rvdw_switch: 0.0,
+        ewald_rtol_lj: 1e-3,
+    })
+    .unwrap();
+    let lj = LjParameters::new(vec![0.01, 1e-5], None).unwrap();
+    let kinds = (CoulombKernel::ReactionField, VdwKernel::Cut);
+    VectorKernel::new(level, &ic, kinds, &lj).unwrap()
 }
 
 #[test]
@@ -89,7 +177,8 @@ fn clusters_and_pairs_are_those_of_upstream() {
         for kernel in [Kernel::Plain, Kernel::Simd4xN, Kernel::Simd2xNN] {
             let excl = (&exclusions.ranges[..], &exclusions.elements[..]);
             let pbc = pbc_type as i32;
-            let Some(want) = clusters::pairs(kernel, pbc, &b, &x, &flags, excl, radius).unwrap()
+            let Some(want) =
+                clusters::pairs(kernel, pbc, &b, &x, &flags, excl, radius, None).unwrap()
             else {
                 continue;
             };
@@ -108,17 +197,7 @@ fn clusters_and_pairs_are_those_of_upstream() {
             }
             let mut got = ClusterPairList::default();
             cluster_pair_list(&grid, pbc_type, &b, radius, &exclusions, &mut got).unwrap();
-            let i: Vec<[i32; 4]> = got
-                .i()
-                .iter()
-                .map(|e| {
-                    let flags = i32::from(e.do_lj) << 7
-                        | i32::from(e.half_lj) << 8
-                        | i32::from(e.do_coulomb) << 9;
-                    [e.cluster as i32, e.shift as i32 | flags, e.j_start as i32, e.j_end as i32]
-                })
-                .collect();
-            let j: Vec<[u32; 2]> = got.j().iter().map(|e| [e.cluster, e.interacts]).collect();
+            let (i, j) = entries(&got);
             if (&i, &j) != (&want.i, &want.j) {
                 eprintln!(
                     "{what} box {b:?} r {radius} dims {:?} n {} {}",

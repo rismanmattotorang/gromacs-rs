@@ -112,6 +112,7 @@ use crate::energy::data::{EnergyData, LambdaComponent, PairEnergy};
 use crate::energy::integrator;
 use crate::lambda::{Lambdas, initial_lambdas};
 use crate::leapfrog::bad;
+use crate::list_tuning::Pruning;
 use crate::pull::Pull;
 use crate::virial::calc_vir;
 
@@ -183,6 +184,8 @@ struct VectorPath {
     kernel: VectorKernel,
     /// None before the first search.
     pairs: Option<SearchedClusters>,
+    /// The inner list of dynamic pruning.
+    pruning: Option<Pruning>,
 }
 
 /// Clusters of atoms, and the list of their pairs.
@@ -190,6 +193,9 @@ struct VectorPath {
 struct SearchedClusters {
     grid: ClusterGrid,
     list: ClusterPairList,
+    /// The part of the list that is in range, and how many steps the list has been used for.
+    inner: ClusterPairList,
+    age: i32,
     atoms: ClusterAtoms,
 }
 
@@ -760,9 +766,28 @@ impl ForceCalculator {
             let reference = ReferenceKernel::new(&self.constants, &self.tables, &self.lj)?;
             let kinds = (reference.coulomb_kernel(), reference.vdw_kernel());
             self.vector = VectorKernel::new(Level::native(), &self.constants, kinds, &self.lj)
-                .map(|kernel| VectorPath { kernel, pairs: None });
+                .map(|kernel| VectorPath { kernel, pairs: None, pruning: None });
         }
         Ok(self.vector.is_some())
+    }
+
+    /// Uses a shorter list for some steps at a time, which is taken out of that of the search
+    /// (dynamic pruning), or not. Only the kernel with vector instructions does it.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an interval below one step or a radius below the cut-offs.
+    pub fn set_pruning(&mut self, pruning: Option<Pruning>) -> GmxResult<()> {
+        if let Some(p) = pruning {
+            check_list_radius(p.radius, &self.constants)?;
+            if p.interval < 1 {
+                return Err(GmxError::InvalidInput("pruning of a pair list needs steps".into()));
+            }
+        }
+        if let Some(vector) = &mut self.vector {
+            vector.pruning = pruning;
+            vector.pairs = None;
+        }
+        Ok(())
     }
 
     /// Makes a new pair list when atoms may have come into the cut-off since the last search.
@@ -997,9 +1022,10 @@ impl ForceCalculator {
             let sorted = vector.kernel.atoms(&grid, &self.charge, &self.atom_type, groups)?;
             drop(time);
             let _time = self.cycles.start(Counter::SearchLocal);
-            let mut list = vector.pairs.take().map(|p| p.list).unwrap_or_default();
+            let old = vector.pairs.take();
+            let (mut list, inner) = old.map(|p| (p.list, p.inner)).unwrap_or_default();
             cluster_pair_list(&grid, self.pbc_type, b, self.rlist, &self.top.excls, &mut list)?;
-            vector.pairs = Some(SearchedClusters { grid, list, atoms: sorted });
+            vector.pairs = Some(SearchedClusters { grid, list, inner, age: 0, atoms: sorted });
             return Ok(());
         }
         let _time = self.cycles.start(Counter::SearchLocal);
@@ -1071,10 +1097,19 @@ impl ForceCalculator {
             pairs.grid.set_positions(x)?;
         }
         let mut out = KernelOutput::new(x.len(), groups);
+        let shifts = calc_shifts(b);
+        let SearchedClusters { grid, list, inner, age, atoms } = pairs;
+        if let Some(pruning) = vector.pruning {
+            if *age % pruning.interval == 0 {
+                let _time = self.cycles.start(Counter::NonbondedPruning);
+                vector.kernel.prune(list, grid, &shifts, pruning.radius, inner)?;
+            }
+            *age += 1;
+        }
+        let list = if vector.pruning.is_some() { inner } else { list };
         let _time = self.cycles.start(Counter::NonbondedKernel);
         let energy = step.energy || step.virial;
-        let SearchedClusters { grid, list, atoms } = pairs;
-        vector.kernel.run(list, grid, atoms, &calc_shifts(b), energy, &mut out)?;
+        vector.kernel.run(list, grid, atoms, &shifts, energy, &mut out)?;
         Ok(Some(out))
     }
 

@@ -32,6 +32,7 @@
 // Ported to Rust for gromacs-rs by the Gaussian R&D Team.
 // Ported from: src/gromacs/nbnxm/simd_kernel.h @ ee69e670
 // Ported from: src/gromacs/nbnxm/simd_kernel_inner.h @ ee69e670
+// Ported from: src/gromacs/nbnxm/simd_prune_kernel.cpp @ ee69e670
 // Ported from: src/gromacs/nbnxm/simd_coulomb_functions.h @ ee69e670
 // Ported from: src/gromacs/nbnxm/simd_lennardjones_functions.h @ ee69e670
 // Ported from: src/gromacs/nbnxm/atomdata.cpp @ ee69e670
@@ -47,10 +48,13 @@
 //! One kernel stands for all: j-clusters are as long as a vector, so 4 atoms with 128 bits
 //! and 8 with 256. The four atoms of the i-cluster are taken one after the other.
 //!
+//! A list for many steps has pairs that are out of range at most of them. [`VectorKernel::prune`]
+//! takes a shorter one out of it, which is good for a few steps (T0).
+//!
 //! # Differences from upstream
 //!
-//! * The inverse square root is a square root and a division, which round correctly; upstream
-//!   refines an estimate.
+//! * The inverse square root is a square root and a division, which round correctly and are the
+//!   same on all processors; upstream refines an estimate. A refined estimate was slower here.
 //! * Energies of clusters are added up in double precision.
 //! * Without a cut-off modifier for a combination rule upstream reads the tolerance from
 //!   `GMX_LJCOMB_TOL` and the choice from `GMX_NO_LJ_COMB_RULE`; here the rule is found with
@@ -272,6 +276,27 @@ impl VectorKernel {
         })
     }
 
+    /// Takes the pairs of clusters out of `outer` that have a pair of atoms within `radius` now.
+    /// The entries keep their order.
+    ///
+    /// # Errors
+    /// `InvalidInput` when list and clusters do not belong together.
+    pub fn prune(
+        &self,
+        outer: &ClusterPairList,
+        grid: &ClusterGrid,
+        shift_vectors: &[RVec; NUM_SHIFT_VECTORS],
+        radius: f32,
+        inner: &mut ClusterPairList,
+    ) -> GmxResult<()> {
+        if grid.j_cluster_size() != self.level.width() || !outer.is_of(grid) {
+            return Err(bad("the list and the clusters do not fit together"));
+        }
+        let radius2 = radius * radius;
+        self.level.run(Prune { outer, x: grid.x(), shift_vectors, radius2, inner });
+        Ok(())
+    }
+
     /// Adds forces and shift forces of all pairs in the list, and with `energy` the energies,
     /// to `out`, whose atoms are in their own order. The list must be one of this grid: of
     /// another one only the size is noticed.
@@ -326,6 +351,47 @@ impl VectorKernel {
             }
         }
         Ok(())
+    }
+}
+
+/// The pairs of clusters with atoms in range (`nbnxmSimdPruneKernel`).
+struct Prune<'a> {
+    outer: &'a ClusterPairList,
+    x: &'a [f32],
+    shift_vectors: &'a [RVec; NUM_SHIFT_VECTORS],
+    radius2: f32,
+    inner: &'a mut ClusterPairList,
+}
+
+impl WithSimd for Prune<'_> {
+    type Output = ();
+
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, simd: S) {
+        let s = Ops(simd);
+        let n = S::F32_LANES;
+        let x = S::as_simd_f32s(self.x).0;
+        let radius2 = s.splat(self.radius2);
+        let outer = self.outer;
+        self.inner.refill(outer, |i, js| {
+            let shift = self.shift_vectors[i.shift as usize];
+            let first = i.cluster as usize * I_CLUSTER;
+            let start = first / n * 3 * n + first % n;
+            let xi: [[S::f32s; 3]; I_CLUSTER] = std::array::from_fn(|i| {
+                std::array::from_fn(|d| s.splat(self.x[start + d * n + i] + shift[d]))
+            });
+            js.in_range(|cj| {
+                let xj = &x[3 * cj..3 * cj + 3];
+                let mut nearest = radius2;
+                for xi in &xi {
+                    let (dx, dy, dz) =
+                        (s.sub(xi[0], xj[0]), s.sub(xi[1], xj[1]), s.sub(xi[2], xj[2]));
+                    let rsq = s.fma(dz, dz, s.fma(dy, dy, s.mul(dx, dx)));
+                    nearest = s.0.min_f32s(nearest, rsq);
+                }
+                s.0.first_true_m32s(s.0.less_than_f32s(nearest, radius2)) < n
+            });
+        });
     }
 }
 

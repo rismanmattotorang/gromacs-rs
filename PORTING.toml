@@ -1142,11 +1142,11 @@ note = "without transformation coordinates; findings F-153 and F-156"
 [[item]]
 rust = "crates/gmx-integrate/src/list_tuning.rs"
 upstream = ["src/gromacs/nbnxm/pairlist_tuning.cpp", "src/gromacs/nbnxm/nbnxm_geometry.cpp", "src/gromacs/mdrun/runner.cpp"]
-symbols = ["increaseNstlist", "nbnxmPairlistVolumeRadiusIncrease", "prepare_verlet_scheme"]
+symbols = ["increaseNstlist", "nbnxmPairlistVolumeRadiusIncrease", "prepare_verlet_scheme", "setupDynamicPairlistPruning"]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_tuning.rs", "crates/gmx-cli/tests/mdrun.rs"]
-note = "for lists on the CPU; without multiple time steps, dynamic pruning and the environment variables"
+note = "for lists on the CPU; without multiple time steps and the environment variables"
 
 [[item]]
 rust = "crates/gmx-integrate/src/verlet_buffer.rs"
@@ -1479,13 +1479,13 @@ symbols = ["nbnxm_make_pairlist_part", "get_cell_range", "makeClusterListSimple"
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_clusters.rs", "crates/gmx-nbnxm/tests/kernel_simd.rs"]
-note = "one list for the CPU; without perturbed atoms, pruning and balancing over threads"
+note = "one list for the CPU; without perturbed atoms and balancing over threads"
 
 [[item]]
 rust = "crates/gmx-nbnxm/src/kernel_simd.rs"
-upstream = ["src/gromacs/nbnxm/simd_kernel.h", "src/gromacs/nbnxm/simd_kernel_inner.h", "src/gromacs/nbnxm/simd_coulomb_functions.h", "src/gromacs/nbnxm/simd_lennardjones_functions.h", "src/gromacs/nbnxm/atomdata.cpp", "src/gromacs/simd/include/gromacs/simd/simd_math.h"]
-symbols = ["nbnxmKernelSimd", "CoulombCalculator", "LennardJonesCalculator", "addLennardJonesEwaldCorrections", "nbnxm_atomdata_params_init", "pmeForceCorrection", "pmePotentialCorrection"]
+upstream = ["src/gromacs/nbnxm/simd_kernel.h", "src/gromacs/nbnxm/simd_kernel_inner.h", "src/gromacs/nbnxm/simd_prune_kernel.cpp", "src/gromacs/nbnxm/simd_coulomb_functions.h", "src/gromacs/nbnxm/simd_lennardjones_functions.h", "src/gromacs/nbnxm/atomdata.cpp", "src/gromacs/simd/include/gromacs/simd/simd_math.h"]
+symbols = ["nbnxmKernelSimd", "nbnxmSimdPruneKernel", "CoulombCalculator", "LennardJonesCalculator", "addLennardJonesEwaldCorrections", "nbnxm_atomdata_params_init", "pmeForceCorrection", "pmePotentialCorrection"]
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-nbnxm/tests/kernel_simd.rs", "crates/gmx-integrate/tests/forces.rs"]
-note = "vectors of 4 and 8 numbers, analytical Ewald; compared with the reference kernel, which is T0"
+note = "vectors of 4 and 8 numbers, analytical Ewald; compared with the reference kernel, which is T0; pruning is T0 (differential_clusters.rs)"

@@ -842,8 +842,13 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     });
     let (bonded_tables, of_bonds) = read_bonded_tables(&mtop, &table_files, read_table)?;
     tables.extend(of_bonds);
-    let dynamics_options =
-        DynamicsOptions { bonded_tables, wall_tables, vector_kernel, ..DynamicsOptions::default() };
+    let dynamics_options = DynamicsOptions {
+        bonded_tables,
+        wall_tables,
+        vector_kernel,
+        dynamic_pruning: std::env::var_os("GMX_DISABLE_DYNAMICPRUNING").is_none(),
+        ..DynamicsOptions::default()
+    };
 
     // Everything is tried without output first, so that no file changes for a run that
     // cannot start.
@@ -980,6 +985,9 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         Some(c) => Dynamics::resume(c, &mtop, &input.state, dynamics_options, &mut files)?,
         None => Dynamics::new(&ir, &mtop, &input.state, dynamics_options, &mut files)?,
     };
+    if !run.pair_lists().is_empty() {
+        files.log(&format!("{}\n", run.pair_lists()))?;
+    }
     if !append {
         let mut w = XdrWriter::new();
         edr::write_names(&mut w, run.energy_names())?;

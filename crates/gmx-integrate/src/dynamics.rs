@@ -100,13 +100,14 @@ use crate::kinetic::{
 };
 use crate::lambda::{Lambdas, current_lambdas, initial_lambdas};
 use crate::leapfrog::bad;
-use crate::list_tuning::pbc_type;
+use crate::list_tuning::{self, pbc_type};
 use crate::pull::Pull;
 use crate::pull::output::{PullFile, PullOutput};
 use crate::update::{
     BdStep, BoxVelocity, SdStage, SdStep, UpdateAtoms, finish_update, have_partially_frozen_groups,
     sd_constants, update_bd, update_sd, update_vv_positions, update_vv_velocities,
 };
+use crate::verlet_buffer::effective_atom_density;
 use crate::{
     Acceleration, LeapfrogStep, PressureCoupling, SimdUpdate, TemperatureCoupling, do_per_step,
     update_md,
@@ -590,6 +591,8 @@ pub struct DynamicsOptions {
     /// Short-range forces with vector instructions, where there is a kernel for them
     /// ([`ForceCalculator::use_vector_kernel`]).
     pub vector_kernel: bool,
+    /// Shorter pair lists between searches with that kernel ([`crate::list_tuning::list_setup`]).
+    pub dynamic_pruning: bool,
 }
 
 impl Default for DynamicsOptions {
@@ -600,6 +603,7 @@ impl Default for DynamicsOptions {
             bonded_tables: BondedTables::default(),
             wall_tables: Vec::new(),
             vector_kernel: false,
+            dynamic_pruning: true,
         }
     }
 }
@@ -608,6 +612,7 @@ impl Default for DynamicsOptions {
 #[derive(Debug)]
 pub struct Dynamics<'a> {
     cycles: Arc<WallCycles>,
+    pair_lists: String,
     ir: &'a InputRec,
     mtop: &'a Mtop,
     options: DynamicsOptions,
@@ -788,7 +793,14 @@ impl<'a> Dynamics<'a> {
         let bonded_tables = std::mem::take(&mut options.bonded_tables);
         let wall_tables = std::mem::take(&mut options.wall_tables);
         let mut forces = ForceCalculator::with_tables(ir, mtop, &x, bonded_tables, wall_tables)?;
-        forces.use_vector_kernel(options.vector_kernel)?;
+        let mut pair_lists = String::new();
+        if forces.use_vector_kernel(options.vector_kernel)? {
+            let density = effective_atom_density(&x, &start.box_, ir.rcoulomb.max(ir.rvdw))?;
+            let (clusters, prune) = (list_tuning::clusters(ir, true), options.dynamic_pruning);
+            let pruning;
+            (pruning, pair_lists) = list_tuning::list_setup(ir, mtop, density, clusters, prune)?;
+            forces.set_pruning(pruning)?;
+        }
         let mut atoms = Atoms::new(ir, mtop)?;
         let has_lambda = has_lambda(ir);
         let lambda = if has_lambda { initial_lambdas(&ir.fepvals)? } else { Lambdas::default() };
@@ -942,6 +954,7 @@ impl<'a> Dynamics<'a> {
             forces,
             constraints,
             cycles,
+            pair_lists,
         })
     }
 
@@ -1186,6 +1199,13 @@ impl<'a> Dynamics<'a> {
     #[must_use]
     pub fn steps_done(&self) -> i64 {
         self.steps_done
+    }
+
+    /// What the log says about the pair lists of the kernel with vector instructions; empty
+    /// without it.
+    #[must_use]
+    pub fn pair_lists(&self) -> &str {
+        &self.pair_lists
     }
 
     /// The wall time of the activities so far.

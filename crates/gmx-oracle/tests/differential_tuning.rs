@@ -4,7 +4,7 @@
 #![cfg(gmx_oracle)]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use gmx_integrate::list_tuning::{increase_interval, radius_increase, tune_pair_list};
+use gmx_integrate::list_tuning::{increase_interval, list_setup, radius_increase, tune_pair_list};
 use gmx_integrate::verlet_buffer::{ClusterSizes, effective_atom_density};
 use gmx_io::tpr;
 use gmx_oracle::tuning::{Tuning, tune_pair_list as upstream};
@@ -49,6 +49,7 @@ fn cases(rlist: f32, efep: i32) -> Vec<Tuning> {
 
 #[test]
 fn intervals_and_cutoffs_are_those_of_upstream() {
+    let (mut pruned, mut not_pruned, mut wide) = (0, 0, 0);
     let (mut longer, mut shorter, mut same, mut errors) = (0, 0, 0, 0);
     // The protein has so many kinds of atoms that each case takes seconds without optimization.
     for (name, every) in [
@@ -100,6 +101,30 @@ fn intervals_and_cutoffs_are_those_of_upstream() {
             for ir in [&whole, &second] {
                 assert_eq!((ir.nstlist, ir.rlist), (c.nstlist_last, c.rlist_last), "{settings:?}");
             }
+            // The inner list of dynamic pruning.
+            for k in 0..2 {
+                let size = c.size_j[k] as usize;
+                if size != 4 && size != 8 {
+                    continue;
+                }
+                let sizes = ClusterSizes { i: 4, j: size };
+                // The increase of the radius is for the clusters of the build.
+                if sizes != clusters {
+                    let text = list_setup(&whole, &mtop, density, sizes, true).unwrap().1;
+                    assert!(text.contains(&format!("{}x{} pair-list", 4, size)));
+                    continue;
+                }
+                let (pruning, text) = list_setup(&whole, &mtop, density, sizes, true).unwrap();
+                let got = pruning.map_or((-1, whole.rlist), |p| (p.interval, p.radius));
+                assert_eq!(got, (c.nstlist_prune[k], c.rlist_inner[k]), "{settings:?}");
+                assert_eq!(text.trim(), c.setup_text(k).trim(), "{settings:?}");
+                if pruning.is_some() {
+                    pruned += 1
+                } else {
+                    not_pruned += 1
+                }
+                wide += usize::from(size == 8);
+            }
             assert_eq!(message.clone().unwrap_or_default(), c.message().trim_end(), "{settings:?}");
             let first = (c.rlist != c.rlist_first).then(|| {
                 assert!(messages[0].starts_with("Changing rlist from "), "{settings:?}");
@@ -113,6 +138,8 @@ fn intervals_and_cutoffs_are_those_of_upstream() {
             } += 1;
         }
     }
+    println!("inner lists: {pruned}, none: {not_pruned}, {wide} with 4x8");
+    assert!(pruned > 100 && not_pruned > 100);
     println!("{longer} longer, {shorter} shorter, {same} same, {errors} errors");
     assert!(longer > 1000 && shorter > 300 && same > 1000 && errors > 100);
 }

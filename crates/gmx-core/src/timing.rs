@@ -93,6 +93,8 @@ pub enum Counter {
     Listed,
     /// The kernel for pairs.
     NonbondedKernel,
+    /// Choice of the pairs in range from a longer list.
+    NonbondedPruning,
     /// The kernel for perturbed pairs.
     NonbondedFep,
     /// Corrections for the Ewald sum.
@@ -127,11 +129,12 @@ const MESH: [(Counter, &str); 5] = [
     (C::PmeSolve, "PME solve Elec"),
 ];
 
-const PARTS: [(Counter, &str); 7] = [
+const PARTS: [(Counter, &str); 8] = [
     (C::GridLocal, "NS grid local"),
     (C::SearchLocal, "NS search local"),
     (C::Listed, "Bonded F"),
     (C::NonbondedKernel, "NB F kernel"),
+    (C::NonbondedPruning, "NB F pruning"),
     (C::NonbondedFep, "NB FEP"),
     (C::EwaldCorrection, "Ewald F correction"),
     (C::BufferOps, "NB X buffer ops."),

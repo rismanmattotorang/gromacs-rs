@@ -63,7 +63,7 @@ pub const INTERACTION_MASK_ALL: u32 = 0xffff_ffff;
 pub const MIN_DISTANCE_SQUARED: f32 = 3.82e-07;
 
 /// A j-cluster in a pair list (`nbnxm_cj_t`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct JEntry {
     /// The cluster.
     pub cluster: u32,

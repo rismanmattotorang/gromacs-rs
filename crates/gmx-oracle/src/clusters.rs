@@ -21,6 +21,8 @@ mod sys {
             excl_ranges: *const c_int,
             excl_elements: *const c_int,
             radius: f32,
+            radius_inner: f32,
+            x_moved: *const f32,
             caps3: *const c_int,
             counts4: *mut c_int,
             atom_of_place: *mut c_int,
@@ -59,10 +61,12 @@ pub struct Clusters {
 }
 
 /// Sorts atoms into clusters and searches pairs; `None` when the build lacks the kernel.
-/// `flags` has bit 0 for Lennard-Jones interactions and bit 1 for a charge.
+/// `flags` has bit 0 for Lennard-Jones interactions and bit 1 for a charge. With `inner`, a
+/// radius and new positions, the list is pruned.
 ///
 /// # Errors
 /// `Api` for arrays that do not fit together and when upstream throws.
+#[allow(clippy::too_many_arguments)]
 pub fn pairs(
     kernel: Kernel,
     pbc_type: i32,
@@ -71,6 +75,7 @@ pub fn pairs(
     flags: &[i32],
     exclusions: (&[i32], &[i32]),
     radius: f32,
+    inner: Option<(f32, &[RVec])>,
 ) -> GmxResult<Option<Clusters>> {
     let n = x.len();
     let (ranges, elements) = exclusions;
@@ -80,6 +85,10 @@ pub fn pairs(
         && ranges[n] as usize == elements.len()
         && elements.iter().all(|&e| usize::try_from(e).is_ok_and(|e| e < n));
     if n == 0 || flags.len() != n || !ranges_fit || !x.iter().flatten().all(|v| v.is_finite()) {
+        return Err(api("the arrays do not fit together"));
+    }
+    let (radius_inner, x_moved) = inner.unwrap_or((0.0, x));
+    if x_moved.len() != n {
         return Err(api("the arrays do not fit together"));
     }
     let mut caps = [16 * n + 64, 64 * n + 64, 256 * n + 64];
@@ -109,6 +118,8 @@ pub fn pairs(
                     ranges.as_ptr(),
                     elements.as_ptr(),
                     radius,
+                    radius_inner,
+                    x_moved.as_flattened().as_ptr(),
                     caps3.as_ptr(),
                     counts.as_mut_ptr(),
                     out.atoms.as_mut_ptr(),

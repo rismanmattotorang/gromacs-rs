@@ -665,7 +665,25 @@ struct Estimate<'a> {
     repulsion: Derivatives,
 }
 
-impl Estimate<'_> {
+impl<'a> Estimate<'a> {
+    fn new(mtop: &'a Mtop, density: f32, ir: &'a InputRec, sizes: ClusterSizes) -> GmxResult<Self> {
+        let settings = Settings {
+            equal_masses: ir.e_i == BROWNIAN && ir.bd_fric > 0.0,
+            perturbed: ir.efep != 0,
+        };
+        let (dispersion, repulsion) = vdw_derivatives(ir, mtop.ffparams.reppow as f32)?;
+        Ok(Self {
+            kinds: kinds(mtop, settings)?,
+            params: &mtop.ffparams,
+            ir,
+            num_atoms: mtop.natoms,
+            density,
+            sizes,
+            dispersion,
+            repulsion,
+        })
+    }
+
     /// `energyDrift`, of the energy or of the force.
     fn drift(
         &self,
@@ -776,6 +794,26 @@ fn nonbonded_factor(ir: &InputRec) -> i32 {
     }
 }
 
+/// The error of the pressure (bar) with a pair list of radius `rlist` that is used for
+/// `nstlist` steps (`verletBufferPressureError`).
+///
+/// # Errors
+/// The interactions are not among those that the estimate is for.
+pub fn pressure_error(
+    mtop: &Mtop,
+    density: f32,
+    ir: &InputRec,
+    nstlist: i32,
+    rlist: f32,
+    temperature: f32,
+    sizes: ClusterSizes,
+) -> GmxResult<f32> {
+    if temperature <= 0.0 {
+        return Ok(0.0);
+    }
+    Estimate::new(mtop, density, ir, sizes)?.pressure_error(temperature, nstlist, rlist)
+}
+
 /// The cut-off (nm) of a pair list that is used for `nstlist` steps, so that the energy of an
 /// atom drifts by no more than `verlet-buffer-tolerance` and the error of the pressure is not
 /// more than its tolerance (`calcVerletBufferSize`).
@@ -806,19 +844,7 @@ pub fn pair_list_cutoff(
     if temperature.is_nan() || temperature < 0.0 {
         return Err(invalid("The Verlet buffer needs a temperature"));
     }
-    let settings =
-        Settings { equal_masses: ir.e_i == BROWNIAN && ir.bd_fric > 0.0, perturbed: ir.efep != 0 };
-    let (dispersion, repulsion) = vdw_derivatives(ir, mtop.ffparams.reppow as f32)?;
-    let e = Estimate {
-        kinds: kinds(mtop, settings)?,
-        params: &mtop.ffparams,
-        ir,
-        num_atoms: mtop.natoms,
-        density,
-        sizes,
-        dispersion,
-        repulsion,
-    };
+    let e = Estimate::new(mtop, density, ir, sizes)?;
     let coulomb = coulomb_derivatives(ir)?;
     let kt = displacement_variance(ir, temperature, (f64::from(lifetime) * ir.delta_t) as f32);
     let max_inv_mass = e.kinds.iter().map(|k| k.inv_mass).fold(0.0, f32::max);

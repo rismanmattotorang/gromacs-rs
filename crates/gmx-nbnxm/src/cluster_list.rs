@@ -86,9 +86,55 @@ impl ClusterPairList {
         &self.j
     }
 
+    /// Fills the list with those pairs of another one that `in_range` finds for each of its
+    /// i-clusters. An i-cluster without any is left out.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn refill(
+        &mut self,
+        outer: &Self,
+        mut in_range: impl FnMut(&IEntry, &mut Selection<'_>),
+    ) {
+        self.of = outer.of;
+        self.i.clear();
+        // Without a branch each pair is written, and stays if it is in range.
+        self.j.resize(outer.j.len(), JEntry::default());
+        let mut count = 0;
+        for i in &outer.i {
+            let from = &outer.j[i.j_start as usize..i.j_end as usize];
+            let mut selection = Selection { from, to: &mut self.j[count..], count: 0 };
+            in_range(i, &mut selection);
+            let selected = selection.count;
+            if selected > 0 {
+                let (start, end) = (count as u32, (count + selected) as u32);
+                self.i.push(IEntry { j_start: start, j_end: end, ..*i });
+                count += selected;
+            }
+        }
+        self.j.truncate(count);
+    }
+
     /// Whether the clusters are those of a grid of this size.
     pub(crate) fn is_of(&self, grid: &ClusterGrid) -> bool {
         self.of == (grid.j_cluster, grid.atom.len())
+    }
+}
+
+/// The j-clusters of an i-cluster to choose from.
+pub(crate) struct Selection<'a> {
+    from: &'a [JEntry],
+    to: &'a mut [JEntry],
+    count: usize,
+}
+
+impl Selection<'_> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn in_range(&mut self, keep: impl Fn(usize) -> bool) {
+        for j in self.from {
+            self.to[self.count] = *j;
+            self.count += usize::from(keep(j.cluster as usize));
+        }
     }
 }
 

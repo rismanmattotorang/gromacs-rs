@@ -19,6 +19,7 @@
 #include "gromacs/nbnxm/pairlistparams.h"
 #include "gromacs/nbnxm/pairlistset.h"
 #include "gromacs/nbnxm/pairsearch.h"
+#include "gromacs/pbcutil/ishift.h"
 #include "gromacs/pbcutil/pbc.h"
 #include "gromacs/utility/listoflists.h"
 #include "gromacs/utility/logger.h"
@@ -30,6 +31,7 @@ extern "C"
  *
  *  kernel: 0 plain C with 4x4 clusters, 1 SIMD 4xN, 2 SIMD 2xNN.
  *  flags: bit 0 Lennard-Jones, bit 1 charge. Exclusions as ranges (n + 1) and elements.
+ *  With radiusInner > 0 the result is what dynamic pruning leaves of the list at xMoved.
  *  caps3: room for places, i-entries and j-entries.
  *  counts4: places, i-entries, j-entries, atoms of a j-cluster.
  *  Output: the atom of each place, the box of each cluster of 4 (6 values), i-entries as
@@ -44,6 +46,8 @@ int gmxo_cluster_pairs(int          kernel,
                        const int*   exclRanges,
                        const int*   exclElements,
                        float        radius,
+                       float        radiusInner,
+                       const float* xMoved,
                        const int*   caps3,
                        int*         counts4,
                        int*         atomOfPlace,
@@ -63,7 +67,9 @@ int gmxo_cluster_pairs(int          kernel,
         const NbnxmKernelType kernelType = kernel == 0   ? NbnxmKernelType::Cpu4x4_PlainC
                                            : kernel == 1 ? NbnxmKernelType::Cpu4xN_Simd_4xN
                                                          : NbnxmKernelType::Cpu4xN_Simd_2xNN;
-        const PairlistParams  params(kernelType, {}, false, radius, false);
+        PairlistParams        params(kernelType, {}, false, radius, false);
+        params.useDynamicPruning = radiusInner > 0;
+        params.rlistInner        = radiusInner;
         PairSearch            pairSearch(
                 static_cast<PbcType>(pbcType), false, nullptr, nullptr, params.pairlistType, false, false, 1, {});
         const std::vector<real> nbfp(2, 0.0F);
@@ -98,6 +104,19 @@ int gmxo_cluster_pairs(int          kernel,
                                  0,
                                  nullptr,
                                  &cycles);
+
+        if (radiusInner > 0)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                positions[i] = { xMoved[3 * i], xMoved[3 * i + 1], xMoved[3 * i + 2] };
+            }
+            nbnxm_atomdata_copy_x_to_nbat_x(
+                    pairSearch.gridSet(), AtomLocality::Local, as_rvec_array(positions.data()), &nbat);
+            std::vector<RVec> shifts(c_numShiftVectors);
+            calc_shifts(box, shifts);
+            lists.dispatchPruneKernel(&nbat, shifts);
+        }
 
         const GridSet&          gridSet = pairSearch.gridSet();
         const Grid&             grid    = gridSet.grid(0);

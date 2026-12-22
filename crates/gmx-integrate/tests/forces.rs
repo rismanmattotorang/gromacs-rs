@@ -7,6 +7,7 @@ use gmx_bonded::{BondedTable, BondedTables};
 use gmx_core::{GmxError, Matrix3, RVec};
 use gmx_integrate::energy::data::EnergyData;
 use gmx_integrate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy};
+use gmx_integrate::list_tuning::Pruning;
 use gmx_io::kvt::{KvtObject, KvtValue};
 use gmx_io::tpr::modules::{PullCoord, PullGroup, PullParams};
 use gmx_io::tpr::{self, InputRec};
@@ -107,6 +108,41 @@ fn the_vector_kernel_gives_the_same_forces() {
         let s = system(name);
         let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
         assert!(!c.use_vector_kernel(true).unwrap(), "{name}");
+    }
+}
+
+/// The inner list of dynamic pruning leaves out pairs beyond the cut-off only, so that nothing
+/// changes, not even the last bit.
+#[test]
+fn pruning_changes_nothing() {
+    for name in ["spc216-pme", "spc216-rf", "spc216-ljpme", "runs/md-groups", "runs/md-tilted"] {
+        let s = system(name);
+        let run = |pruning: Option<Pruning>| {
+            let mut g = Gen::new(0x4302);
+            let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+            assert!(c.use_vector_kernel(true).unwrap());
+            c.set_pruning(pruning).unwrap();
+            let (mut e, mut out) =
+                (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
+            let mut x = s.x.clone();
+            let mut steps = Vec::new();
+            for step in 0..8 {
+                let step = ForceStep { search: step == 0, energy: step % 2 == 0, ..ALL };
+                c.calculate(step, 0.0, &s.b, &mut x, None, &mut e, &mut out).unwrap();
+                steps.push((out.clone(), e.term));
+                x.iter_mut().flatten().for_each(|x| *x += g.f32(-0.0005, 0.0005));
+            }
+            steps
+        };
+        let radius = s.ir.rcoulomb.max(s.ir.rvdw) + 0.005;
+        let want = run(None);
+        for interval in [1, 3] {
+            assert!(run(Some(Pruning { interval, radius })) == want, "{name} {interval}");
+        }
+        let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+        c.use_vector_kernel(true).unwrap();
+        assert!(c.set_pruning(Some(Pruning { interval: 0, radius })).is_err());
+        assert!(c.set_pruning(Some(Pruning { interval: 1, radius: 0.5 * radius })).is_err());
     }
 }
 

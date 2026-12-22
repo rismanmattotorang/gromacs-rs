@@ -14,13 +14,19 @@
 #include "gromacs/fileio/tpxio.h"
 #include "gromacs/mdlib/calc_verletbuf.h"
 #include "gromacs/mdtypes/inputrec.h"
+#include "gromacs/mdtypes/interaction_const.h"
 #include "gromacs/mdtypes/state.h"
 #include "gromacs/topology/topology.h"
 #include "gromacs/utility/fatalerror.h"
+#include "gromacs/utility/logger.h"
+#include "gromacs/utility/loggerbuilder.h"
 #include "gromacs/utility/mpicomm.h"
+#include "gromacs/utility/stringstream.h"
 
 #include "gromacs/nbnxm/nbnxm_geometry.h"
+#include "gromacs/nbnxm/nbnxm_simd.h"
 #include "gromacs/nbnxm/pairlist_tuning.h"
+#include "gromacs/nbnxm/pairlistparams.h"
 
 namespace
 {
@@ -51,6 +57,12 @@ extern "C"
         float density, rlistFirst, rlistLast, increase;
         int   nstlistLast, clusterI, clusterJ, error;
         char  log[512];
+        // The list with the kernel for 4x4 and for 4x8 clusters: steps between prunings or -1,
+        // radius of the inner list, clusters, text.
+        int   nstlistPrune[2];
+        float rlistInner[2];
+        int   sizeJ[2];
+        char  setup[2][768];
     };
 
     //! Runs all cases with one file. Returns 0, or negative on an exception elsewhere.
@@ -118,6 +130,41 @@ extern "C"
                 std::fclose(log);
                 c->rlistLast   = ir.rlist;
                 c->nstlistLast = ir.nstlist;
+                for (int k = 0; k < 2; k++)
+                {
+                    c->setup[k][0] = 0;
+                    c->sizeJ[k]    = 0;
+                    if (c->error != 0 || ir.nstlist < 1)
+                    {
+                        continue;
+                    }
+                    // The kernel for SIMD that upstream has with j-clusters of 8, or of 4.
+                    const gmx::NbnxmKernelType kernel =
+                            k == 0 ? gmx::NbnxmKernelType::Cpu4x4_PlainC
+                                   : (sc_haveNbnxmSimd2xmmKernels ? gmx::NbnxmKernelType::Cpu4xN_Simd_2xNN
+                                                                  : gmx::NbnxmKernelType::Cpu4xN_Simd_4xN);
+                    if (k == 1 && !sc_haveNbnxmSimd2xmmKernels && !sc_haveNbnxmSimd4xmKernels)
+                    {
+                        continue;
+                    }
+                    gmx::PairlistParams params(kernel, {}, false, ir.rlist, false);
+                    interaction_const_t ic;
+                    ic.coulomb.cutoff = ir.rcoulomb;
+                    ic.vdw.cutoff     = ir.rvdw;
+                    gmx::StringOutputStream stream;
+                    {
+                        gmx::LoggerBuilder builder;
+                        builder.addTargetStream(gmx::MDLogger::LogLevel::Info, &stream);
+                        gmx::LoggerOwner owner(builder.build());
+                        gmx::setupDynamicPairlistPruning(
+                                owner.logger(), ir, mtop, c->density, ic, false, &params);
+                    }
+                    c->nstlistPrune[k] = params.useDynamicPruning ? params.nstlistPrune : -1;
+                    c->rlistInner[k]   = params.rlistInner;
+                    c->sizeJ[k]        = gmx::JClusterSizePerListType[params.pairlistType];
+                    std::strncpy(c->setup[k], stream.toString().c_str(), sizeof(c->setup[k]) - 1);
+                    c->setup[k][sizeof(c->setup[k]) - 1] = 0;
+                }
             }
             return 0;
         }

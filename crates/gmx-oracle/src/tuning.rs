@@ -11,6 +11,7 @@ use crate::oracle::{api, serial};
 use crate::text::c_path;
 
 const LOG: usize = 512;
+const SETUP: usize = 768;
 
 /// Settings in place of those of a run input file, and the results.
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +53,14 @@ pub struct Tuning {
     pub error: c_int,
     #[doc(hidden)]
     pub log: [u8; LOG],
+    /// Result: steps between prunings, or -1, with 4x4 clusters and with those of SIMD.
+    pub nstlist_prune: [c_int; 2],
+    /// Result: radius of the inner list.
+    pub rlist_inner: [f32; 2],
+    /// Result: size of the j-clusters, or 0 if there is no such kernel.
+    pub size_j: [c_int; 2],
+    #[doc(hidden)]
+    pub setup: [[u8; SETUP]; 2],
 }
 
 impl Default for Tuning {
@@ -75,6 +84,10 @@ impl Default for Tuning {
             cluster_j: 0,
             error: 0,
             log: [0; LOG],
+            nstlist_prune: [0; 2],
+            rlist_inner: [0.0; 2],
+            size_j: [0; 2],
+            setup: [[0; SETUP]; 2],
         }
     }
 }
@@ -83,9 +96,19 @@ impl Tuning {
     /// What `increaseNstlist` wrote to the log.
     #[must_use]
     pub fn message(&self) -> String {
-        let end = self.log.iter().position(|&c| c == 0).unwrap_or(LOG);
-        String::from_utf8_lossy(&self.log[..end]).into_owned()
+        text(&self.log)
     }
+
+    /// What `setupDynamicPairlistPruning` wrote to the log.
+    #[must_use]
+    pub fn setup_text(&self, kernel: usize) -> String {
+        text(&self.setup[kernel])
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
 unsafe extern "C" {

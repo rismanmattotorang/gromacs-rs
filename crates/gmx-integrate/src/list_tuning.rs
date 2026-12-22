@@ -47,9 +47,12 @@
 //! builds can choose different intervals for the same input. [`PLAIN_CLUSTERS`] are those of
 //! a build without SIMD, and [`clusters`] are those of the kernel that runs here.
 //!
-//! Not ported: lists for GPUs, multiple time steps, the inner list of dynamic pruning, which
-//! the lists here do not have, and the environment variables
-//! `GMX_VERLET_BUFFER_PRESSURE_TOLERANCE` and `GMX_VERLET_BUFFER_RES`.
+//! A list for many steps is larger than needed at each of them. [`list_setup`] chooses how
+//! often a smaller list is taken out of it (dynamic pruning, `setupDynamicPairlistPruning`).
+//!
+//! Not ported: lists for GPUs, multiple time steps, and the environment variables
+//! `GMX_VERLET_BUFFER_PRESSURE_TOLERANCE`, `GMX_VERLET_BUFFER_RES` and
+//! `GMX_NSTLIST_DYNAMICPRUNING`.
 
 use gmx_core::pbc::{PbcType, max_cutoff2};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
@@ -60,7 +63,9 @@ use gmx_nbnxm::kernel_simd::Level;
 use gmx_topology::Mtop;
 
 use crate::energy::integrator;
-use crate::verlet_buffer::{ClusterSizes, effective_atom_density, pair_list_cutoff};
+use crate::verlet_buffer::{
+    ClusterSizes, effective_atom_density, pair_list_cutoff, pressure_error,
+};
 
 /// The clusters of the kernels without SIMD.
 pub const PLAIN_CLUSTERS: ClusterSizes = ClusterSizes { i: 4, j: 4 };
@@ -260,4 +265,137 @@ pub fn increase_interval(
     });
     (ir.nstlist, ir.rlist) = (steps, rlist);
     Ok(message)
+}
+
+/// The inner list of dynamic pruning.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pruning {
+    /// Steps between prunings.
+    pub interval: i32,
+    /// Radius of the inner list (nm).
+    pub radius: f32,
+}
+
+/// Cost of a pair of clusters in the pruning relative to the kernel.
+const PRUNE_COST: f32 = 0.3;
+
+fn cube(v: f32) -> f32 {
+    v * v * v
+}
+
+/// The settings of a run that need an estimate of the buffer.
+struct Buffer<'a> {
+    ir: &'a InputRec,
+    mtop: &'a Mtop,
+    density: f32,
+    temperature: f32,
+}
+
+impl Buffer<'_> {
+    fn cutoff(&self, tolerance: f32, steps: i32, sizes: ClusterSizes) -> GmxResult<f32> {
+        let mut ir = self.ir.clone();
+        ir.verlet_buffer_pressure_tolerance = tolerance;
+        let t = self.temperature;
+        pair_list_cutoff(self.mtop, self.density, &ir, steps, steps - 1, t, sizes)
+    }
+
+    /// What the outer list leaves of the tolerance for the pressure.
+    fn rest_of_tolerance(&self, rlist: f32, sizes: ClusterSizes) -> GmxResult<f32> {
+        let tolerance = self.ir.verlet_buffer_pressure_tolerance;
+        if tolerance.is_nan() || tolerance <= 0.0 {
+            return Ok(-1.0);
+        }
+        let (steps, t) = (self.ir.nstlist, self.temperature);
+        Ok(tolerance - pressure_error(self.mtop, self.density, self.ir, steps, rlist, t, sizes)?)
+    }
+
+    /// `setDynamicPairlistPruningParameters`: takes longer intervals between prunings as long
+    /// as the estimate of the cost falls.
+    fn pruning(&self, sizes: ClusterSizes) -> GmxResult<Option<Pruning>> {
+        let (steps, rlist) = (self.ir.nstlist, self.ir.rlist);
+        let tolerance = self.rest_of_tolerance(rlist, sizes)?;
+        let increase = radius_increase(sizes, self.density);
+        let settings = |interval: i32| -> GmxResult<(Pruning, f32)> {
+            let radius = self.cutoff(tolerance, interval, sizes)?;
+            let times = (steps as f32 / interval as f32).ceil();
+            let cost = steps as f32 * cube(radius + increase)
+                + times * PRUNE_COST * cube(rlist + increase);
+            Ok((Pruning { interval, radius }, cost))
+        };
+        // The next interval with fewer prunings.
+        let rounds = |interval: i32| (steps + interval - 1) / interval;
+        let longer = |interval: i32| {
+            (interval + 1..).find(|&i| rounds(i) != rounds(interval)).unwrap_or(steps)
+        };
+        let mut best = settings(1)?;
+        while best.0.interval < steps {
+            let next = settings(longer(best.0.interval))?;
+            if next.1.is_nan() || next.1 > best.1 {
+                break;
+            }
+            best = next;
+        }
+        let useful = best.0.radius + increase < 0.99 * (rlist + increase);
+        Ok((useful && best.0.interval < steps - 1).then_some(best.0))
+    }
+}
+
+/// `formatListSetup`.
+fn describe(name: &str, steps: i32, width: usize, rlist: f32, cutoff: f32) -> String {
+    let name = if name.is_empty() { String::new() } else { format!("{name} list: ") };
+    format!(
+        "  {name}updated every {steps:width$} steps, buffer {:.3} nm, rlist {rlist:.3} nm\n",
+        rlist - cutoff
+    )
+}
+
+/// Chooses the inner list for a run that starts at `x` in the box `b`, and describes the lists
+/// for the log (`setupDynamicPairlistPruning`). Without `prune` there is no inner list.
+///
+/// # Errors
+/// As [`tune_pair_list`].
+pub fn list_setup(
+    ir: &InputRec,
+    mtop: &Mtop,
+    density: f32,
+    clusters: ClusterSizes,
+    prune: bool,
+) -> GmxResult<(Option<Pruning>, String)> {
+    let estimates = integrator::is_dynamics(ir.e_i) && !keeps_energy(ir) && ir.verletbuf_tol > 0.0;
+    let buffer = Buffer { ir, mtop, density, temperature: reference_temperature(ir) };
+    let pruning = if estimates && prune { buffer.pruning(clusters)? } else { None };
+    let width = ir.nstlist.to_string().len();
+    let cutoff = ir.rcoulomb.max(ir.rvdw);
+    let lists = |outer: f32, inner: f32| match pruning {
+        None => describe("", ir.nstlist, width, outer, cutoff),
+        Some(p) => {
+            describe("outer", ir.nstlist, width, outer, cutoff)
+                + &describe("inner", p.interval, width, inner, cutoff)
+        }
+    };
+    let ClusterSizes { i, j } = clusters;
+    let mut text = match pruning {
+        Some(_) => {
+            format!("Using a dual {i}x{j} pair-list setup updated with dynamic pruning:\n")
+        }
+        None => format!("Using a {i}x{j} pair-list setup:\n"),
+    };
+    text += &lists(ir.rlist, pruning.map_or(ir.rlist, |p| p.radius));
+    if estimates {
+        let single = ClusterSizes { i: 1, j: 1 };
+        let tolerance = ir.verlet_buffer_pressure_tolerance;
+        let outer = buffer.cutoff(tolerance, ir.nstlist, single)?;
+        let inner = match pruning {
+            None => outer,
+            Some(p) => {
+                buffer.cutoff(buffer.rest_of_tolerance(outer, single)?, p.interval, single)?
+            }
+        };
+        text += &format!(
+            "At tolerance {} kJ/mol/ps per atom, equivalent classical 1x1 list would be:\n",
+            general(ir.verletbuf_tol)
+        );
+        text += &lists(outer, inner);
+    }
+    Ok((pruning, text))
 }
