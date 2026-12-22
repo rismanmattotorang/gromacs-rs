@@ -19,6 +19,13 @@ pub mod kernels;
 
 pub use pulp::{Simd, WithSimd};
 
+/// Vectors of 512 bits, for kernels that treat their halves differently.
+#[cfg(target_arch = "x86_64")]
+pub mod wide {
+    pub use pulp::x86::{V3, V4};
+    pub use pulp::{b16, cast, f32x8, f32x16};
+}
+
 /// The instructions that a kernel is compiled for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Level(Kind);
@@ -32,8 +39,12 @@ enum Kind {
 
 impl PartialEq for Kind {
     fn eq(&self, other: &Self) -> bool {
-        // A processor has one native level.
-        std::mem::discriminant(self) == std::mem::discriminant(other)
+        match (self, other) {
+            (Self::Native(a), Self::Native(b)) => {
+                std::mem::discriminant(a) == std::mem::discriminant(b)
+            }
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
     }
 }
 
@@ -58,16 +69,37 @@ impl Level {
     /// kernels for vectors of 128 bits can be tested with it on every processor.
     pub const FOUR: Self = Self(Kind::Four);
 
-    /// The best level of this processor.
+    /// The best level of this processor with vectors of up to 256 bits.
     #[must_use]
     pub fn native() -> Self {
+        let best = pulp::Arch::new();
+        #[cfg(target_arch = "x86_64")]
+        if let pulp::Arch::V4(v4) = best {
+            return Self(Kind::Native(pulp::Arch::V3(*v4)));
+        }
+        Self(Kind::Native(best))
+    }
+
+    /// The level with the widest vectors: 512 bits with AVX-512, or [`Level::native`].
+    #[must_use]
+    pub fn widest() -> Self {
         Self(Kind::Native(pulp::Arch::new()))
+    }
+
+    /// The instructions for vectors of 512 bits, at a level that has them.
+    #[cfg(target_arch = "x86_64")]
+    #[must_use]
+    pub fn wide(self) -> Option<wide::V4> {
+        match self.0 {
+            Kind::Native(pulp::Arch::V4(v4)) => Some(v4),
+            _ => None,
+        }
     }
 
     /// The levels that can be tested on this processor.
     #[must_use]
-    pub fn all() -> [Self; 3] {
-        [Self::SCALAR, Self::FOUR, Self::native()]
+    pub fn all() -> [Self; 4] {
+        [Self::SCALAR, Self::FOUR, Self::native(), Self::widest()]
     }
 
     /// Number of `f32` in a vector.

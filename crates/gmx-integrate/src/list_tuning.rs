@@ -77,14 +77,17 @@ pub const PLAIN_CLUSTERS: ClusterSizes = ClusterSizes { i: 4, j: 4 };
 pub fn uses_vector_kernel(ir: &InputRec, wanted: bool) -> bool {
     let pme = VdwType::from_i32(ir.vdwtype).is_ok_and(|v| v == VdwType::Pme);
     let lorentz_berthelot_grid = pme && ir.ljpme_combination_rule == 1;
-    wanted && ir.efep == 0 && !lorentz_berthelot_grid && matches!(Level::native().width(), 4 | 8)
+    wanted
+        && ir.efep == 0
+        && !lorentz_berthelot_grid
+        && matches!(Level::widest().width(), 4 | 8 | 16)
 }
 
 /// The clusters of the kernel of a run (`verletbufGetListSetup`); see [`uses_vector_kernel`].
 #[must_use]
 pub fn clusters(ir: &InputRec, vector_kernel: bool) -> ClusterSizes {
     if uses_vector_kernel(ir, vector_kernel) {
-        ClusterSizes { i: 4, j: Level::native().width() as _ }
+        ClusterSizes { i: 4, j: Level::widest().width().min(8) as _ }
     } else {
         PLAIN_CLUSTERS
     }

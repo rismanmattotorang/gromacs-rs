@@ -45,8 +45,9 @@
 //! in place of the table. The energy of an atom with its own Ewald charge is the exact one
 //! rather than that of the table, as upstream.
 //!
-//! One kernel stands for all: j-clusters are as long as a vector, so 4 atoms with 128 bits
-//! and 8 with 256. The four atoms of the i-cluster are taken one after the other.
+//! One kernel stands for all. With 128 and 256 bits j-clusters are as long as a vector, 4 and 8
+//! atoms, and the four atoms of the i-cluster are taken one after the other (4xM). With 512 bits
+//! two atoms of the i-cluster meet a j-cluster of 8 atoms in one vector (2xMM).
 //!
 //! A list for many steps has pairs that are out of range at most of them. [`VectorKernel::prune`]
 //! takes a shorter one out of it, which is good for a few steps (T0).
@@ -54,7 +55,8 @@
 //! # Differences from upstream
 //!
 //! * The inverse square root is a square root and a division, which round correctly and are the
-//!   same on all processors; upstream refines an estimate. A refined estimate was slower here.
+//!   same on all processors; upstream refines an estimate. A refined estimate was slower here with
+//!   256 bits, and with 512 bits no more than 3% faster.
 //! * Energies of clusters are added up in double precision.
 //! * Upstream has one list and one array of forces per thread. Here their number does not
 //!   depend on the threads, so that all sums have the same order for any number of them.
@@ -62,13 +64,16 @@
 //!   `GMX_LJCOMB_TOL` and the choice from `GMX_NO_LJ_COMB_RULE`; here the rule is found with
 //!   the default tolerance.
 //! * With negative parameters no combination rule is used (F-157).
-//! * Open: j-clusters of half a vector (2xNN), for vectors of 512 bits, and Lennard-Jones PME
-//!   with a Lorentz-Berthelot grid, which upstream does not have either.
+//! * Upstream has 2xMM for vectors of 256 bits, too, and lets the user choose. Here the layout
+//!   follows from the vectors.
+//! * There is no kernel for Lennard-Jones PME with a Lorentz-Berthelot grid, as upstream.
 
 use gmx_core::pbc::{CENTRAL_SHIFT_INDEX, NUM_SHIFT_VECTORS};
 use gmx_core::{GmxError, GmxResult, RVec};
 use gmx_parallel::Team;
 pub use gmx_simd::Level;
+#[cfg(target_arch = "x86_64")]
+use gmx_simd::wide::{V3, V4, b16, cast, f32x8, f32x16};
 use gmx_simd::{Simd, WithSimd};
 
 use crate::cluster_list::{BLOCK, ClusterPairList, diagonal_mask};
@@ -197,7 +202,7 @@ fn combination_rule(matrix: &[f32], num_types: usize) -> CombinationRule {
 impl VectorKernel {
     /// The kernel for these interactions with the instructions of `level`, or `None` when
     /// there is none: for Lennard-Jones PME with a Lorentz-Berthelot grid, and for vectors of
-    /// other than 4 or 8 numbers. `coulomb` and `vdw` are those of the reference kernel.
+    /// other than 4, 8 or 16 numbers. `coulomb` and `vdw` are those of the reference kernel.
     #[must_use]
     pub fn new(
         level: Level,
@@ -205,7 +210,7 @@ impl VectorKernel {
         (coulomb, vdw): (CoulombKernel, VdwKernel),
         lj: &LjParameters,
     ) -> Option<Self> {
-        if vdw == VdwKernel::EwaldLorentzBerthelot || !matches!(level.width(), 4 | 8) {
+        if vdw == VdwKernel::EwaldLorentzBerthelot || !matches!(level.width(), 4 | 8 | 16) {
             return None;
         }
         let n = lj.num_types();
@@ -239,7 +244,7 @@ impl VectorKernel {
     /// Atoms of a j-cluster that the kernel needs.
     #[must_use]
     pub fn j_cluster_size(&self) -> usize {
-        self.level.width()
+        self.level.width().min(8)
     }
 
     /// The combination rule found in the parameters.
@@ -293,13 +298,13 @@ impl VectorKernel {
         team: &Team,
         inner: &mut Vec<ClusterPairList>,
     ) -> GmxResult<()> {
-        if grid.j_cluster_size() != self.level.width() || !outer.iter().all(|l| l.is_of(grid)) {
+        if grid.j_cluster_size() != self.j_cluster_size() || !outer.iter().all(|l| l.is_of(grid)) {
             return Err(bad("the list and the clusters do not fit together"));
         }
         let radius2 = radius * radius;
         inner.resize_with(outer.len(), ClusterPairList::default);
         team.for_each(outer.iter().zip(inner).collect(), |(outer, inner)| {
-            self.level.run(Prune { outer, x: grid.x(), shift_vectors, radius2, inner });
+            run_at(self.level, Prune { outer, x: grid.x(), shift_vectors, radius2, inner });
         });
         Ok(())
     }
@@ -325,7 +330,7 @@ impl VectorKernel {
         out: &mut KernelOutput,
     ) -> GmxResult<()> {
         let places = grid.atoms().len();
-        if grid.j_cluster_size() != self.level.width()
+        if grid.j_cluster_size() != self.j_cluster_size()
             || !lists.iter().all(|l| l.is_of(grid))
             || (atoms.num_types, atoms.charge.len()) != (self.num_types, places)
         {
@@ -361,7 +366,7 @@ impl VectorKernel {
                 }
             }
         });
-        let (total, width) = (&*total, self.level.width());
+        let (total, width) = (&*total, self.j_cluster_size());
         let pieces = out.f.chunks_mut(ATOMS_AT_A_TIME).zip(grid.places().chunks(ATOMS_AT_A_TIME));
         team.for_each(pieces.collect(), |(f, places): (&mut [RVec], &[u32])| {
             for (f, &place) in f.iter_mut().zip(places) {
@@ -440,35 +445,212 @@ struct Prune<'a> {
     inner: &'a mut ClusterPairList,
 }
 
-impl WithSimd for Prune<'_> {
-    type Output = ();
-
+#[allow(clippy::inline_always)]
+impl Kernel for Prune<'_> {
     #[inline(always)]
-    fn with_simd<S: Simd>(self, simd: S) {
+    fn run<S: Simd, L: Layout<S>>(self, simd: S) {
         let s = Ops(simd);
-        let n = S::F32_LANES;
-        let x = S::as_simd_f32s(self.x).0;
+        let n = L::J_SIZE;
+        let x = L::packs(self.x);
         let radius2 = s.splat(self.radius2);
         let outer = self.outer;
         self.inner.refill(outer, |i, js| {
             let shift = self.shift_vectors[i.shift as usize];
             let first = i.cluster as usize * I_CLUSTER;
             let start = first / n * 3 * n + first % n;
-            let xi: [[S::f32s; 3]; I_CLUSTER] = std::array::from_fn(|i| {
-                std::array::from_fn(|d| s.splat(self.x[start + d * n + i] + shift[d]))
+            let xi: [[S::f32s; 3]; I_CLUSTER] = std::array::from_fn(|v| {
+                std::array::from_fn(|d| L::i_atoms(s, v, |i| self.x[start + d * n + i] + shift[d]))
             });
             js.in_range(|cj| {
-                let xj = &x[3 * cj..3 * cj + 3];
+                let xj: [S::f32s; 3] = std::array::from_fn(|d| L::load(s, &x[3 * cj + d]));
                 let mut any = s.0.less_than_f32s(radius2, radius2);
-                for xi in &xi {
+                for xi in &xi[..L::VECTORS] {
                     let (dx, dy, dz) =
                         (s.sub(xi[0], xj[0]), s.sub(xi[1], xj[1]), s.sub(xi[2], xj[2]));
                     let rsq = s.fma(dz, dz, s.fma(dy, dy, s.mul(dx, dx)));
                     any = s.0.or_m32s(any, s.0.less_than_f32s(rsq, radius2));
                 }
-                s.0.first_true_m32s(any) < n
+                s.0.first_true_m32s(any) < S::F32_LANES
             });
         });
+    }
+}
+
+/// A kernel for any vectors and layout.
+trait Kernel {
+    fn run<S: Simd, L: Layout<S>>(self, simd: S);
+}
+
+/// Runs a kernel with the layout that belongs to the vectors of a level.
+fn run_at(level: Level, kernel: impl Kernel) {
+    struct Narrow<K>(K);
+    #[allow(clippy::inline_always)]
+    impl<K: Kernel> WithSimd for Narrow<K> {
+        type Output = ();
+        #[inline(always)]
+        fn with_simd<S: Simd>(self, simd: S) {
+            // The wide vectors have their own layout below.
+            if S::F32_LANES <= 8 {
+                self.0.run::<S, OneAtom>(simd);
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(wide) = level.wide() {
+        return wide.vectorize(
+            #[inline(always)]
+            || kernel.run::<_, TwoAtoms>(wide),
+        );
+    }
+    level.run(Narrow(kernel));
+}
+
+/// How the atoms of a pair of clusters are put into vectors (`KernelLayout`).
+trait Layout<S: Simd> {
+    /// Atoms of a j-cluster.
+    const J_SIZE: usize = S::F32_LANES / Self::I_ATOMS;
+    /// Atoms of the i-cluster in one vector, and vectors for the cluster.
+    const I_ATOMS: usize;
+    const VECTORS: usize = I_CLUSTER / Self::I_ATOMS;
+    /// One value for each atom of a j-cluster, as they are in the memory.
+    type Pack: Copy;
+
+    fn packs(values: &[f32]) -> &[Self::Pack];
+    fn packs_mut(values: &mut [f32]) -> &mut [Self::Pack];
+    /// The j-cluster, once for each i-atom of the vector.
+    fn load(s: Ops<S>, pack: &Self::Pack) -> S::f32s;
+    /// The values of the i-atoms of vector `v`, each repeated for the whole j-cluster. Zero for
+    /// vectors that there are not.
+    fn i_atoms(s: Ops<S>, v: usize, value: impl Fn(usize) -> f32) -> S::f32s;
+    /// The pairs of vector `v` out of the bits of a pair of clusters.
+    fn mask(s: Ops<S>, bits: u32, v: usize) -> S::m32s;
+    /// `rows` has the values of a j-cluster for each i-atom of the vector.
+    fn rows(s: Ops<S>, rows: &[[f32; 8]; 2]) -> S::f32s;
+    /// Subtracts the sum over the i-atoms.
+    fn subtract(s: Ops<S>, pack: &mut Self::Pack, v: S::f32s);
+    /// Adds the first values of an array.
+    fn add(s: Ops<S>, pack: &mut Self::Pack, v: &[f32; 8]);
+    /// The sum over the j-cluster for each of the i-atoms.
+    fn sums(s: Ops<S>, v: S::f32s) -> [f32; 2];
+}
+
+/// One i-atom and a j-cluster as long as the vector (4xM).
+struct OneAtom;
+
+#[allow(clippy::inline_always)]
+impl<S: Simd> Layout<S> for OneAtom {
+    const I_ATOMS: usize = 1;
+    type Pack = S::f32s;
+
+    #[inline(always)]
+    fn packs(values: &[f32]) -> &[S::f32s] {
+        S::as_simd_f32s(values).0
+    }
+    #[inline(always)]
+    fn packs_mut(values: &mut [f32]) -> &mut [S::f32s] {
+        S::as_mut_simd_f32s(values).0
+    }
+    #[inline(always)]
+    fn load(_: Ops<S>, pack: &S::f32s) -> S::f32s {
+        *pack
+    }
+    #[inline(always)]
+    fn i_atoms(s: Ops<S>, v: usize, value: impl Fn(usize) -> f32) -> S::f32s {
+        s.splat(value(v))
+    }
+    #[inline(always)]
+    fn mask(s: Ops<S>, bits: u32, v: usize) -> S::m32s {
+        const LANES: [u32; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+        let s = s.0;
+        let lanes = s.partial_load_u32s(&LANES[..S::U32_LANES.min(8)]);
+        let bits = s.splat_u32s(bits >> (v * S::F32_LANES));
+        s.equal_u32s(s.and_u32s(bits, lanes), lanes)
+    }
+    #[inline(always)]
+    fn rows(s: Ops<S>, rows: &[[f32; 8]; 2]) -> S::f32s {
+        s.0.partial_load_f32s(&rows[0][..S::F32_LANES.min(8)])
+    }
+    #[inline(always)]
+    fn subtract(s: Ops<S>, pack: &mut S::f32s, v: S::f32s) {
+        *pack = s.sub(*pack, v);
+    }
+    #[inline(always)]
+    fn add(s: Ops<S>, pack: &mut S::f32s, v: &[f32; 8]) {
+        *pack = s.add(*pack, s.0.partial_load_f32s(&v[..S::F32_LANES.min(8)]));
+    }
+    #[inline(always)]
+    fn sums(s: Ops<S>, v: S::f32s) -> [f32; 2] {
+        [s.0.reduce_sum_f32s(v), 0.0]
+    }
+}
+
+/// Two i-atoms and a j-cluster of 8 atoms in a vector of 16 (2xMM).
+#[cfg(target_arch = "x86_64")]
+struct TwoAtoms;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::inline_always)]
+impl TwoAtoms {
+    #[inline(always)]
+    fn halves(s: Ops<V4>, v: f32x16) -> [f32x8; 2] {
+        let v = cast(v);
+        [
+            cast(s.0.avx512f._mm512_castps512_ps256(v)),
+            cast(s.0.avx512dq._mm512_extractf32x8_ps::<1>(v)),
+        ]
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::inline_always)]
+impl Layout<V4> for TwoAtoms {
+    const I_ATOMS: usize = 2;
+    type Pack = f32x8;
+
+    #[inline(always)]
+    fn packs(values: &[f32]) -> &[f32x8] {
+        V3::as_simd_f32s(values).0
+    }
+    #[inline(always)]
+    fn packs_mut(values: &mut [f32]) -> &mut [f32x8] {
+        V3::as_mut_simd_f32s(values).0
+    }
+    #[inline(always)]
+    fn load(s: Ops<V4>, pack: &f32x8) -> f32x16 {
+        cast(s.0.avx512dq._mm512_broadcast_f32x8(cast(*pack)))
+    }
+    #[inline(always)]
+    fn i_atoms(s: Ops<V4>, v: usize, value: impl Fn(usize) -> f32) -> f32x16 {
+        if v >= I_CLUSTER / 2 {
+            return s.splat(0.0);
+        }
+        let (a, b) = (s.splat(value(2 * v)), s.0.splat_f32x8(value(2 * v + 1)));
+        cast(s.0.avx512dq._mm512_insertf32x8::<1>(cast(a), cast(b)))
+    }
+    #[inline(always)]
+    fn mask(_: Ops<V4>, bits: u32, v: usize) -> b16 {
+        b16((bits >> (16 * v)) as u16)
+    }
+    #[inline(always)]
+    fn rows(_: Ops<V4>, rows: &[[f32; 8]; 2]) -> f32x16 {
+        cast(*rows)
+    }
+    #[inline(always)]
+    fn subtract(s: Ops<V4>, pack: &mut f32x8, v: f32x16) {
+        let [a, b] = Self::halves(s, v);
+        *pack = s.0.sub_f32x8(*pack, s.0.add_f32x8(a, b));
+    }
+    #[inline(always)]
+    fn add(s: Ops<V4>, pack: &mut f32x8, v: &[f32; 8]) {
+        *pack = s.0.add_f32x8(*pack, cast(*v));
+    }
+    #[inline(always)]
+    fn sums(s: Ops<V4>, v: f32x16) -> [f32; 2] {
+        let v3: V3 = *s.0;
+        Self::halves(s, v).map(
+            #[inline(always)]
+            |half| v3.reduce_sum_f32s(half),
+        )
     }
 }
 
@@ -506,20 +688,20 @@ impl Job<'_> {
         let level = self.kernel.level;
         match (self.kernel.vdw, self.kernel.rule) {
             (VdwKernel::Cut, CombinationRule::None) => {
-                level.run(Variant::<COUL, CUT_MATRIX, EN>(self));
+                run_at(level, Variant::<COUL, CUT_MATRIX, EN>(self));
             }
             (VdwKernel::Cut, CombinationRule::Geometric) => {
-                level.run(Variant::<COUL, CUT_GEOMETRIC, EN>(self));
+                run_at(level, Variant::<COUL, CUT_GEOMETRIC, EN>(self));
             }
             (VdwKernel::Cut, CombinationRule::LorentzBerthelot) => {
-                level.run(Variant::<COUL, CUT_LORENTZ_BERTHELOT, EN>(self));
+                run_at(level, Variant::<COUL, CUT_LORENTZ_BERTHELOT, EN>(self));
             }
-            (VdwKernel::ForceSwitch, _) => level.run(Variant::<COUL, FORCE_SWITCH, EN>(self)),
+            (VdwKernel::ForceSwitch, _) => run_at(level, Variant::<COUL, FORCE_SWITCH, EN>(self)),
             (VdwKernel::PotentialSwitch, _) => {
-                level.run(Variant::<COUL, POTENTIAL_SWITCH, EN>(self));
+                run_at(level, Variant::<COUL, POTENTIAL_SWITCH, EN>(self));
             }
             (VdwKernel::EwaldGeometric | VdwKernel::EwaldLorentzBerthelot, _) => {
-                level.run(Variant::<COUL, LJ_EWALD, EN>(self));
+                run_at(level, Variant::<COUL, LJ_EWALD, EN>(self));
             }
         }
     }
@@ -625,19 +807,17 @@ impl<S: Simd> Ops<S> {
 }
 
 /// What the inner loop reads.
-struct Inner<'a, S: Simd> {
+struct Inner<'a, S: Simd, L: Layout<S>> {
     s: Ops<S>,
-    x: &'a [S::f32s],
-    q: &'a [S::f32s],
+    x: &'a [L::Pack],
+    q: &'a [L::Pack],
     /// Parameters of the combination rule.
-    comb: [&'a [S::f32s]; 2],
+    comb: [&'a [L::Pack]; 2],
     types: &'a [u32],
     nbfp: &'a [f32],
     num_types: usize,
     group: &'a [u16],
     num_groups: usize,
-    /// Bit `j` of element `j`.
-    lane_bits: S::u32s,
     cutoff2: S::f32s,
     vdw_cutoff2: S::f32s,
     /// Twice the coefficient of the reaction field, or β; its shift, or β²; shift of the Ewald
@@ -659,7 +839,7 @@ struct LjConstants<S: Simd> {
     ewald: [S::f32s; 3],
 }
 
-/// The i-cluster: a vector per atom that repeats its value.
+/// The i-cluster: vectors that repeat the value of one or two atoms, zero after the last atom.
 struct ICluster<S: Simd> {
     cluster: usize,
     central: bool,
@@ -683,7 +863,7 @@ struct Row<S: Simd> {
 }
 
 #[allow(clippy::inline_always)]
-impl<'a, S: Simd> Inner<'a, S> {
+impl<'a, S: Simd, L: Layout<S>> Inner<'a, S, L> {
     fn new(s: Ops<S>, job: &Job<'a>) -> Self {
         let k = job.kernel;
         let (c, vdw) = (&k.ic.coulomb, &k.ic.vdw);
@@ -710,18 +890,16 @@ impl<'a, S: Simd> Inner<'a, S> {
             ]
         };
         let beta2 = vdw.ewald_coeff * vdw.ewald_coeff;
-        let lanes: [u32; 8] = std::array::from_fn(|i| 1 << i);
         Self {
             s,
-            x: S::as_simd_f32s(job.grid.x()).0,
-            q: S::as_simd_f32s(&job.atoms.charge).0,
-            comb: [S::as_simd_f32s(&job.atoms.comb[0]).0, S::as_simd_f32s(&job.atoms.comb[1]).0],
+            x: L::packs(job.grid.x()),
+            q: L::packs(&job.atoms.charge),
+            comb: [L::packs(&job.atoms.comb[0]), L::packs(&job.atoms.comb[1])],
             types: &job.atoms.atom_type,
             nbfp: &k.nbfp,
             num_types: k.num_types,
             group: &job.atoms.group,
             num_groups: job.groups,
-            lane_bits: s.0.partial_load_u32s(&lanes[..S::U32_LANES.min(8)]),
             cutoff2: s.splat(c.cutoff * c.cutoff),
             vdw_cutoff2: s.splat(vdw.cutoff * vdw.cutoff),
             coulomb: coulomb.map(|v| s.splat(v)),
@@ -737,22 +915,24 @@ impl<'a, S: Simd> Inner<'a, S> {
 
     #[inline(always)]
     fn mask(&self, bits: u32, i: usize) -> S::m32s {
-        let s = self.s.0;
-        let bits = s.splat_u32s(bits >> (i * S::F32_LANES));
-        s.equal_u32s(s.and_u32s(bits, self.lane_bits), self.lane_bits)
+        L::mask(self.s, bits, i)
     }
 
-    /// `6 C6` and `12 C12` of an atom of a type with a j-cluster.
+    /// `6 C6` and `12 C12` of the i-atoms of vector `v` with a j-cluster.
     #[inline(always)]
-    fn parameters(&self, i_type: usize, j_types: &[u32]) -> [S::f32s; 2] {
-        let row = &self.nbfp[2 * self.num_types * i_type..][..2 * self.num_types];
-        let mut c = [[0.0_f32; 8]; 2];
-        for (l, &t) in j_types.iter().enumerate().take(8) {
-            let at = 2 * t as usize;
-            c[0][l] = row[at];
-            c[1][l] = row[at + 1];
+    fn parameters(&self, types: &[usize; I_CLUSTER], v: usize, cj: usize) -> [S::f32s; 2] {
+        let mut c = [[[0.0_f32; 8]; 2]; 2];
+        let j_types = &self.types[cj * L::J_SIZE..(cj + 1) * L::J_SIZE];
+        for k in 0..L::I_ATOMS.min(2) {
+            let i_type = types[v * L::I_ATOMS + k];
+            let row = &self.nbfp[2 * self.num_types * i_type..][..2 * self.num_types];
+            for (l, &t) in j_types.iter().enumerate().take(8) {
+                let at = 2 * t as usize;
+                c[0][k][l] = row[at];
+                c[1][k][l] = row[at + 1];
+            }
         }
-        c.map(|c| self.s.0.partial_load_f32s(&c[..S::F32_LANES.min(8)]))
+        c.map(|c| L::rows(self.s, &c))
     }
 
     /// Force times distance and energy.
@@ -761,19 +941,20 @@ impl<'a, S: Simd> Inner<'a, S> {
         &self,
         r: &Row<S>,
         i_comb: [S::f32s; 2],
-        i_type: usize,
+        (types, v): (&[usize; I_CLUSTER], usize),
         cj: usize,
         within: S::m32s,
     ) -> (S::f32s, S::f32s) {
         let (s, k) = (self.s, &self.lj);
         let energies = EN != NO_ENERGY;
+        let comb = |k: usize| L::load(s, &self.comb[k][cj]);
         let zero = s.splat(0.0);
         let (sixth, twelfth) = (s.splat(1.0 / 6.0), s.splat(1.0 / 12.0));
         let keep = |v| if CHECK { s.keep(r.interacts, v) } else { v };
 
         if VDW == CUT_LORENTZ_BERTHELOT {
-            let sigma = s.add(i_comb[0], self.comb[0][cj]);
-            let epsilon = s.mul(i_comb[1], self.comb[1][cj]);
+            let sigma = s.add(i_comb[0], comb(0));
+            let epsilon = s.mul(i_comb[1], comb(1));
             let sr = s.mul(sigma, r.rinv);
             let sr2 = s.mul(sr, sr);
             let sr6 = keep(s.mul(s.mul(sr2, sr2), sr2));
@@ -793,10 +974,9 @@ impl<'a, S: Simd> Inner<'a, S> {
         }
 
         let [c6, c12] = if VDW == CUT_GEOMETRIC {
-            [s.mul(i_comb[0], self.comb[0][cj]), s.mul(i_comb[1], self.comb[1][cj])]
+            [s.mul(i_comb[0], comb(0)), s.mul(i_comb[1], comb(1))]
         } else {
-            let n = S::F32_LANES;
-            self.parameters(i_type, &self.types[cj * n..(cj + 1) * n])
+            self.parameters(types, v, cj)
         };
         let r6_all = s.mul(s.mul(r.rinvsq, r.rinvsq), r.rinvsq);
         let r6 = keep(r6_all);
@@ -840,7 +1020,7 @@ impl<'a, S: Simd> Inner<'a, S> {
             if VDW == LJ_EWALD {
                 let [beta2, beta6_6, shift] = k.ewald;
                 let one = s.splat(1.0);
-                let grid6 = s.mul(i_comb[0], self.comb[0][cj]);
+                let grid6 = s.mul(i_comb[0], comb(0));
                 let z2 = s.mul(beta2, s.keep(r.within, r.rsq));
                 let exp = s.exp(s.sub(zero, z2));
                 let poly = s.fma(s.fma(s.splat(0.5), z2, one), z2, one);
@@ -860,25 +1040,25 @@ impl<'a, S: Simd> Inner<'a, S> {
         &self,
         ic: &mut ICluster<S>,
         entry: &JEntry,
-        f: &mut [S::f32s],
+        f: &mut [L::Pack],
         sums: &mut Sums,
     ) {
         let s = self.s;
         let cj = entry.cluster as usize;
         let [xj, yj, zj] = {
             let x = &self.x[3 * cj..3 * cj + 3];
-            [x[0], x[1], x[2]]
+            [L::load(s, &x[0]), L::load(s, &x[1]), L::load(s, &x[2])]
         };
         // Excluded pairs feel the reaction field or the grid.
         let all = WHAT != LJ_ONLY || VDW == LJ_EWALD;
         let valid = if CHECK && all && ic.central {
-            diagonal_mask(ic.cluster, cj, S::F32_LANES)
+            diagonal_mask(ic.cluster, cj, L::J_SIZE)
         } else {
             INTERACTION_MASK_ALL
         };
         let zero = s.splat(0.0);
         let mut fj = [zero; 3];
-        for i in 0..I_CLUSTER {
+        for i in 0..L::VECTORS {
             let [xi, yi, zi] = ic.x[i];
             let (dx, dy, dz) = (s.sub(xi, xj), s.sub(yi, yj), s.sub(zi, zj));
             let rsq = s.fma(dz, dz, s.fma(dy, dy, s.mul(dx, dx)));
@@ -895,7 +1075,7 @@ impl<'a, S: Simd> Inner<'a, S> {
             let mut fr = zero;
 
             if WHAT != LJ_ONLY {
-                let qq = s.mul(ic.q[i], self.q[cj]);
+                let qq = s.mul(ic.q[i], L::load(s, &self.q[cj]));
                 let direct = if CHECK { s.keep(interacts, rinv) } else { rinv };
                 let k = self.coulomb;
                 let (force, correction) = if COUL == RF {
@@ -918,16 +1098,21 @@ impl<'a, S: Simd> Inner<'a, S> {
                     if EN == ENERGY {
                         ic.v_coulomb = s.add(ic.v_coulomb, v);
                     } else {
-                        self.add_to_groups(ic.group[i], cj, v, &mut sums.coulomb);
+                        self.add_to_groups(&ic.group, i, cj, v, &mut sums.coulomb);
                     }
                 }
             }
-            if WHAT != HALF_LJ_COULOMB || i < I_CLUSTER / 2 {
+            if WHAT != HALF_LJ_COULOMB || i < L::VECTORS / 2 {
                 let twin = COUL == EWALD_TWIN;
                 let close = if twin { s.0.less_than_f32s(rsq, self.vdw_cutoff2) } else { within };
                 let close = if twin { s.0.and_m32s(close, within) } else { close };
-                let (mut force, v) =
-                    self.lennard_jones::<VDW, EN, CHECK>(&row, ic.comb[i], ic.types[i], cj, close);
+                let (mut force, v) = self.lennard_jones::<VDW, EN, CHECK>(
+                    &row,
+                    ic.comb[i],
+                    (&ic.types, i),
+                    cj,
+                    close,
+                );
                 if twin {
                     force = s.keep(close, force);
                 }
@@ -935,7 +1120,7 @@ impl<'a, S: Simd> Inner<'a, S> {
                 if EN == ENERGY {
                     ic.v_vdw = s.add(ic.v_vdw, v);
                 } else if EN == ENERGY_GROUPS {
-                    self.add_to_groups(ic.group[i], cj, v, &mut sums.vdw);
+                    self.add_to_groups(&ic.group, i, cj, v, &mut sums.vdw);
                 }
             }
             let fscal = s.mul(rinvsq, fr);
@@ -946,17 +1131,28 @@ impl<'a, S: Simd> Inner<'a, S> {
             }
         }
         for (f, fj) in f[3 * cj..3 * cj + 3].iter_mut().zip(fj) {
-            *f = s.sub(*f, fj);
+            L::subtract(s, f, fj);
         }
     }
 
     #[inline(always)]
-    fn add_to_groups(&self, i_group: usize, cj: usize, v: S::f32s, sums: &mut [f64]) {
-        let n = S::F32_LANES.min(8);
-        let mut values = [0.0_f32; 8];
-        self.s.0.partial_store_f32s(&mut values[..n], v);
-        for (v, &g) in values.iter().zip(&self.group[cj * n..(cj + 1) * n]) {
-            sums[i_group * self.num_groups + usize::from(g)] += f64::from(*v);
+    fn add_to_groups(
+        &self,
+        i_group: &[usize; I_CLUSTER],
+        i: usize,
+        cj: usize,
+        v: S::f32s,
+        sums: &mut [f64],
+    ) {
+        let mut values = [0.0_f32; 16];
+        self.s.0.partial_store_f32s(&mut values[..S::F32_LANES.min(16)], v);
+        let j_group = &self.group[cj * L::J_SIZE..(cj + 1) * L::J_SIZE];
+        for (values, i_group) in
+            values.chunks_exact(L::J_SIZE).zip(&i_group[i * L::I_ATOMS..(i + 1) * L::I_ATOMS])
+        {
+            for (v, &g) in values.iter().zip(j_group) {
+                sums[i_group * self.num_groups + usize::from(g)] += f64::from(*v);
+            }
         }
     }
 }
@@ -969,17 +1165,15 @@ struct Sums {
 }
 
 #[allow(clippy::inline_always)]
-impl<const COUL: u8, const VDW: u8, const EN: u8> WithSimd for Variant<'_, COUL, VDW, EN> {
-    type Output = ();
-
+impl<const COUL: u8, const VDW: u8, const EN: u8> Kernel for Variant<'_, COUL, VDW, EN> {
     #[inline(always)]
-    fn with_simd<S: Simd>(self, simd: S) {
+    fn run<S: Simd, L: Layout<S>>(self, simd: S) {
         let s = Ops(simd);
-        let inner = Inner::new(s, &self.0);
+        let inner = Inner::<S, L>::new(s, &self.0);
         let Job { kernel, list, grid, atoms, shift_vectors, groups: _, out } = self.0;
         let PartOutput { f, fshift, sums } = out;
-        let f = S::as_mut_simd_f32s(f).0;
-        let n = S::F32_LANES;
+        let f = L::packs_mut(f);
+        let n = L::J_SIZE;
         let ic = &kernel.ic;
         let epsfac = ic.coulomb.epsfac;
         let self_energy = if COUL == RF {
@@ -1002,11 +1196,11 @@ impl<const COUL: u8, const VDW: u8, const EN: u8> WithSimd for Variant<'_, COUL,
                 cluster: ci,
                 central,
                 x: std::array::from_fn(|i| {
-                    std::array::from_fn(|d| s.splat(x[start + d * n + i] + shift[d]))
+                    std::array::from_fn(|d| L::i_atoms(s, i, |i| x[start + d * n + i] + shift[d]))
                 }),
-                q: std::array::from_fn(|i| s.splat(epsfac * atoms.charge[first + i])),
+                q: std::array::from_fn(|i| L::i_atoms(s, i, |i| epsfac * atoms.charge[first + i])),
                 comb: std::array::from_fn(|i| {
-                    std::array::from_fn(|c| s.splat(atoms.comb[c][first + i]))
+                    std::array::from_fn(|c| L::i_atoms(s, i, |i| atoms.comb[c][first + i]))
                 }),
                 types: std::array::from_fn(|i| atoms.atom_type[first + i] as usize),
                 group: std::array::from_fn(|i| usize::from(atoms.group[first + i])),
@@ -1058,13 +1252,15 @@ impl<const COUL: u8, const VDW: u8, const EN: u8> WithSimd for Variant<'_, COUL,
 
             let mut total = [0.0_f32; 3];
             let mut fi = [[0.0_f32; I_CLUSTER]; 3];
-            for (i, f) in ic.f.iter().enumerate() {
+            for (v, f) in ic.f[..L::VECTORS].iter().enumerate() {
                 for d in 0..3 {
-                    fi[d][i] = s.0.reduce_sum_f32s(f[d]);
-                    total[d] += fi[d][i];
+                    for (k, sum) in L::sums(s, f[d])[..L::I_ATOMS].iter().enumerate() {
+                        fi[d][v * L::I_ATOMS + k] = *sum;
+                        total[d] += *sum;
+                    }
                 }
             }
-            add_to_cluster::<S>(s, f, first, &fi);
+            add_to_cluster::<S, L>(s, f, first, &fi);
             let to = &mut fshift[e.shift as usize];
             (0..3).for_each(|d| to[d] += total[d]);
             if EN == ENERGY {
@@ -1078,13 +1274,16 @@ impl<const COUL: u8, const VDW: u8, const EN: u8> WithSimd for Variant<'_, COUL,
 /// Adds forces to those of an i-cluster, which can be half of a vector.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn add_to_cluster<S: Simd>(s: Ops<S>, f: &mut [S::f32s], first: usize, fi: &[[f32; I_CLUSTER]; 3]) {
-    let n = S::F32_LANES.min(8);
-    let (pack, offset) = (first / n, first % n);
+fn add_to_cluster<S: Simd, L: Layout<S>>(
+    s: Ops<S>,
+    f: &mut [L::Pack],
+    first: usize,
+    fi: &[[f32; I_CLUSTER]; 3],
+) {
+    let (pack, offset) = (first / L::J_SIZE, first % L::J_SIZE);
     for (d, fi) in fi.iter().enumerate() {
         let mut v = [0.0_f32; 8];
         v[offset..offset + I_CLUSTER].copy_from_slice(fi);
-        let to = &mut f[3 * pack + d];
-        *to = s.add(*to, s.0.partial_load_f32s(&v[..n]));
+        L::add(s, &mut f[3 * pack + d], &v);
     }
 }

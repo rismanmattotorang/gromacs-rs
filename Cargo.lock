@@ -127,6 +127,7 @@ dependencies = [
  "gmx-io",
  "gmx-parallel",
  "gmx-prep",
+ "gmx-simd",
  "gmx-testkit",
  "gmx-topology",
  "rustix",

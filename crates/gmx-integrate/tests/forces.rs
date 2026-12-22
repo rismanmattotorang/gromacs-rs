@@ -144,7 +144,7 @@ fn pruning_changes_nothing() {
         };
         let radius = s.ir.rcoulomb.max(s.ir.rvdw) + 0.005;
         let want = run(None);
-        for interval in [1, 3] {
+        for interval in [1, 3, 4] {
             assert!(run(Some(Pruning { interval, radius })) == want, "{name} {interval}");
         }
         let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();

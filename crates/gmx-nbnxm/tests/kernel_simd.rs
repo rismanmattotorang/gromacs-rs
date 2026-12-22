@@ -133,7 +133,7 @@ fn forces_and_energies_are_those_of_the_reference_kernel() {
     let mut rules = [0; 3];
     let mut half = 0;
     for round in 0..24 {
-        let level = if round % 4 < 3 { Level::native() } else { Level::FOUR };
+        let level = [Level::native(), Level::widest(), Level::widest(), Level::FOUR][round % 4];
         let b = match round % 3 {
             0 => boxes::rectangular(2.4, 2.6, 2.3),
             1 => boxes::rhombic_dodecahedron(2.6),
@@ -434,7 +434,12 @@ fn threads_change_nothing() {
     let teams = [1, 2, 3, 7].map(|n| Team::new(n).unwrap());
     // The same buffers for all, so that something left in them would be seen.
     let mut buffers = KernelBuffers::default();
-    for (level, n) in [(Level::native(), 6000), (Level::FOUR, 3000), (Level::native(), 700)] {
+    for (level, n) in [
+        (Level::native(), 6000),
+        (Level::widest(), 5000),
+        (Level::FOUR, 3000),
+        (Level::widest(), 700),
+    ] {
         let b = boxes::rectangular(4.0, 3.0, 5.0);
         let x: Vec<RVec> =
             (0..n).map(|_| [g.f32(0.0, 4.0), g.f32(0.0, 3.0), g.f32(0.0, 5.0)]).collect();

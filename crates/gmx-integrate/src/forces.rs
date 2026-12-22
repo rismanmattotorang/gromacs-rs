@@ -769,7 +769,7 @@ impl ForceCalculator {
         if wanted && self.perturbation.is_none() {
             let reference = ReferenceKernel::new(&self.constants, &self.tables, &self.lj)?;
             let kinds = (reference.coulomb_kernel(), reference.vdw_kernel());
-            self.vector = VectorKernel::new(Level::native(), &self.constants, kinds, &self.lj)
+            self.vector = VectorKernel::new(Level::widest(), &self.constants, kinds, &self.lj)
                 .map(|kernel| VectorPath { kernel, pairs: None, pruning: None });
         }
         Ok(self.vector.is_some())

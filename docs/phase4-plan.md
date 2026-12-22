@@ -46,7 +46,7 @@ With units 4-3 and 4-4 in the evening of the same day, on an idle machine: 23.8 
 (short-range forces 16.2, spreading 2.2, gathering 1.3, Fourier transforms 1.7, solving 0.6,
 pair search 0.7, constraints 0.8), and 11.2 ms for the production build of GROMACS. With
 dynamic pruning, which upstream uses with the same settings here, 20.9 ms (short-range forces
-12.9). GROMACS has vectors of 512 bits in its kernel and in PME; the port has 256.
+12.9). GROMACS has vectors of 512 bits in its kernel and in PME; the port had 256 in both.
 
 With threads (unit 4-6, first part), same input and machine, four cores, idle, ms per step:
 
@@ -61,13 +61,19 @@ with four, because the system hands them out page by page; the team of threads k
 With four threads the short-range forces take 3.9 ms, PME 2.6, SETTLE 0.5 and all that is not
 yet divided 0.3.
 
+With the kernel for vectors of 512 bits (2×MM), measured alternately with the one for 256 bits:
+16.4 ms per step instead of 20.0 with one thread (short-range forces 9.2 instead of 12.7), and
+6.7 instead of 7.8 with four (3.0 instead of 4.0). A square root and a division of 16 numbers
+take as long as two of 8, so the gain is less than two. An estimate with one step of Newton
+and Raphson, as upstream, gained no more than 3% and was left out.
+
 ## Units
 
 | # | Unit | Upstream | Crate | Verification |
 |---|---|---|---|---|
 | 4-0 | Table of times; production build of the oracle (`cargo xtask oracle build production`) | `timing/wallcycle.cpp`, `gmxlib/nrnb.cpp` (`print_perf`) | `gmx-core`, `xtask` | format of the table; **done** |
-| 4-1 | Grid of clusters and cluster pair list, 4×4 first, then 4×8 and 2×(4+4); exclusions; pruning (**done** but for 2×(4+4)) | `nbnxm/grid.cpp`, `gridset.cpp`, `pairlist.cpp`, `atomdata.cpp`, `boundingbox*.h` | `gmx-nbnxm` | order of atoms and lists T0 against upstream; the pairs inside the cut-off equal those of the search by atoms |
-| 4-2 | Vector kernels 4×M and 2×MM for every electrostatics and Lennard-Jones form; energy groups; pruning kernel (**done** but for 2×MM) | `nbnxm/simd_*.h`, `kernels_simd_*` | `gmx-simd`, `gmx-nbnxm` | T1 against the reference kernel, which is T0; whole runs against `gmx mdrun`; mutation check |
+| 4-1 | Grid of clusters and cluster pair list, 4×4 first, then 4×8 and 2×(4+4); exclusions; pruning (**done**) | `nbnxm/grid.cpp`, `gridset.cpp`, `pairlist.cpp`, `atomdata.cpp`, `boundingbox*.h` | `gmx-nbnxm` | order of atoms and lists T0 against upstream; the pairs inside the cut-off equal those of the search by atoms |
+| 4-2 | Vector kernels 4×M and 2×MM for every electrostatics and Lennard-Jones form; energy groups; pruning kernel (**done**) | `nbnxm/simd_*.h`, `kernels_simd_*` | `gmx-simd`, `gmx-nbnxm` | T1 against the reference kernel, which is T0; whole runs against `gmx mdrun`; mutation check |
 | 4-3 | Fourier transforms: `rustfft` behind `gmx-fft`, ADR 0009 (**done**) | `fft/fft5d.cpp` (serial) | `gmx-fft`, `gmx-pme` | T1 against the transforms of Phase 3, which stay as reference |
 | 4-4 | Vector code for spreading, solving and gathering (**done** for spreading and gathering, with code that the compiler turns into vectors; the solver is open) | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
 | 4-5 | Vector code for bonds, angles, dihedrals; LINCS, SETTLE | `listed_forces/bonded.cpp`, `mdlib/lincs.cpp`, `settle.cpp` | `gmx-simd`, `gmx-bonded`, `gmx-constraints` | T1 against Phase 3; residuals of constraints |

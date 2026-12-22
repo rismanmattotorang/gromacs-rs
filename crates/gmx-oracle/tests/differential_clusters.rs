@@ -73,8 +73,8 @@ fn pruned_lists_are_those_of_upstream() {
         let mut moved = x.clone();
         moved.iter_mut().flatten().for_each(|v| *v += g.f32(-step, step));
 
-        for level in [Level::native(), Level::FOUR] {
-            let kernel = if level.width() == 8 { Kernel::Simd2xNN } else { Kernel::Plain };
+        for level in [Level::native(), Level::widest(), Level::FOUR] {
+            let kernel = if level.width() >= 8 { Kernel::Simd2xNN } else { Kernel::Plain };
             let excl = (&exclusions.ranges[..], &exclusions.elements[..]);
             let pruning = Some((inner, &moved[..]));
             let Some(want) =
@@ -82,9 +82,9 @@ fn pruned_lists_are_those_of_upstream() {
             else {
                 continue;
             };
-            assert_eq!(want.j_size, level.width());
+            assert_eq!(want.j_size, level.width().min(8));
             let vector = kernel_of(level);
-            let mut grid = ClusterGrid::new(&x, &b, level.width(), &yes, &yes).unwrap();
+            let mut grid = ClusterGrid::new(&x, &b, want.j_size, &yes, &yes).unwrap();
             let mut outer = [ClusterPairList::default()];
             let list = &mut outer[0];
             cluster_pair_list(&grid, PbcType::Xyz, &b, radius, &exclusions, list).unwrap();

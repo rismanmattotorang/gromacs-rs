@@ -23,7 +23,8 @@ State of 2026-12-22, runs with the reference kernel on one thread, commit `20ab1
 | `ens_argon_md_pme_vr_cr` | ensemble (NPT, C-rescale) | passed, at most 1.8; p = 0.54 |
 | `ens_argon_md-vv_pme_vr` | ensemble (NVT, v-rescale) | passed, 0.8; p = 0.22 |
 | `ens_argon_md-vv_pme_nh_mttk` | ensemble (NPT, Nosé-Hoover, MTTK) | passed, at most 1.2; p = 0.34 |
-| six systems `ens_water_*` | ensemble | open: 20 runs of 500,000 to 750,000 steps |
+| `ens_water_md-vv_none_pme_nh_mttk` | ensemble (NPT, Nosé-Hoover, MTTK) | passed, at most 2.4; p = 0.86 |
+| five other systems `ens_water_*` | ensemble | open: 5 of 16 runs of 500,000 to 750,000 steps are done |
 
 The gate C8 asks for the verdicts of GROMACS. All of them are expected to be "passed"; the
 runs were not repeated with GROMACS itself.

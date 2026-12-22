@@ -995,7 +995,11 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     );
     files.log(&title)?;
     say(files.messages, &title)?;
-    let kernel = if uses_vector_kernel(run_input, vector_kernel) { "SIMD4xM" } else { "plain-C" };
+    let kernel = match gmx_simd::Level::widest().width() {
+        _ if !uses_vector_kernel(run_input, vector_kernel) => "plain-C",
+        16 => "SIMD2xMM",
+        _ => "SIMD4xM",
+    };
     files.log(&format!(
         "Using {kernel} {}x{} nonbonded short-range kernels\n\n",
         clusters.i, clusters.j

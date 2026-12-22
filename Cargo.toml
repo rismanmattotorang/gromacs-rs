@@ -25,7 +25,7 @@ gmx-pme = { path = "crates/gmx-pme", version = "0.1.0" }
 gmx-prep = { path = "crates/gmx-prep", version = "0.1.0" }
 gmx-simd = { path = "crates/gmx-simd", version = "0.1.0" }
 gmx-testkit = { path = "crates/gmx-testkit" }
-pulp = { version = "0.22.3", default-features = false, features = ["std", "x86-v3"] }
+pulp = { version = "0.22.3", default-features = false, features = ["std", "x86-v3", "x86-v4"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"
