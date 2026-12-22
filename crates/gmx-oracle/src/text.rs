@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Safe wrappers over `shim/gmxo_text.cpp`: index files, default index groups and
-//! GROMOS-96 files. Every wrapper holds the process-wide oracle lock.
+//! Safe wrappers over `shim/gmxo_text.cpp` and `shim/gmxo_edr.cpp`: index files,
+//! default index groups, GROMOS-96 files and energy files. Every wrapper holds the process-wide oracle lock.
 //!
 //! Results come as text: a group per line, `[name] 0 1 2`; for a G96 file lines `title`,
 //! `frame`, `step`, one line per atom, and `x`, `v` and `box` with the bits of each value.
@@ -42,6 +42,13 @@ mod sys {
             resind: *const c_int,
             atom_names: *const *const c_char,
             res_names: *const *const c_char,
+            out: *mut u8,
+            cap: c_int,
+        ) -> c_int;
+        pub(super) fn gmxo_edr_read(
+            path: *const c_char,
+            rewrite: *const c_char,
+            force_nsum: c_int,
             out: *mut u8,
             cap: c_int,
         ) -> c_int;
@@ -220,4 +227,35 @@ pub unsafe fn g96_read(path: &Path, rewrite: Option<&Path>) -> GmxResult<String>
     let to = rewrite.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
     // SAFETY: the buffer has the size passed; no block has more atoms than the file lines.
     text(|out, cap| unsafe { sys::gmxo_g96_read(path.as_ptr(), to, lines, out, cap) })
+}
+
+/// `open_enx`, `readEnxNames` and `do_enx` until the end. With `rewrite` all frames are also
+/// written to that file, with `nsum` replaced by the number given, if any.
+///
+/// The text has a line `single` or `double`, `name|unit` per term, and per frame `frame`
+/// (time, step, steps, time step, number of steps in the sums), `e` per energy (with the sums
+/// if there are any), `block` with the id and `sub` with the type and the values.
+///
+/// # Safety
+/// The file must be an energy file that GROMACS can open: it exits on others. After the
+/// header of the first frame it may end anywhere except inside the header of a frame, and
+/// it must not have string subblocks, which GROMACS reads into the wrong memory.
+///
+/// # Errors
+/// [`gmx_core::GmxError::Api`] if GROMACS throws or a name is not UTF-8.
+pub unsafe fn edr_read(
+    path: &Path,
+    rewrite: Option<&Path>,
+    force_nsum: Option<u16>,
+) -> GmxResult<String> {
+    let path = c_path(path)?;
+    let rewrite = rewrite.map(c_path).transpose()?;
+    let rewrite = rewrite.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+    let nsum = force_nsum.map_or(-1, c_int::from);
+    let _guard = serial();
+    text(|out, cap| {
+        // SAFETY: the strings are NUL-terminated, `out` has `cap` bytes, and the caller
+        // vouches for the file.
+        unsafe { sys::gmxo_edr_read(path.as_ptr(), rewrite, nsum, out, cap) }
+    })
 }

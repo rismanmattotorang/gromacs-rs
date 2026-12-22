@@ -451,6 +451,18 @@ tests = ["crates/gmx-io/tests/index_g96.rs", "crates/gmx-oracle/tests/differenti
 note = "Interactive splitting of groups, rd_index and cluster_index are not ported. Residue types are matched by exact name (F-45); over-long lines are an error (F-42)"
 
 [[item]]
+rust = "crates/gmx-io/src/edr.rs"
+upstream = ["src/gromacs/fileio/enxio.cpp", "src/gromacs/fileio/enxio.h", "src/gromacs/trajectory/energyframe.h"]
+symbols = [
+    "gmx_enxnm_t", "t_enxblock", "t_enxsubblock", "t_enxframe", "t_energy", "open_enx", "readEnxNames",
+    "writeEnxNames", "do_enx", "do_eheader", "convert_full_sums", "find_block_id_enxframe", "find_energy",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-io/tests/edr.rs", "crates/gmx-oracle/tests/differential_edr.rs"]
+note = "Precision kept as stored; blocks of old files in the precision of the file (F-60); strings work (F-61). get_enx_state and comp_enx are not ported"
+
+[[item]]
 rust = "crates/gmx-io/src/g96.rs"
 upstream = ["src/gromacs/fileio/g96io.cpp"]
 symbols = ["read_g96_conf", "write_g96_conf", "read_g96_pos", "read_g96_vel"]

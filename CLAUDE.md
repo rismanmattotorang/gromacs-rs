@@ -19,7 +19,7 @@ it is normative. `paper/gromacs-rs.pdf` holds the proofs behind the design rules
 crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-core     L0    errors, units, math, Threefry RNG, PBC, reproducible sum
                gmx-topology L0    interaction functions, parameters, atoms, molecule types, mtop
-               gmx-io       L0    XDR, XTC, TRR, GRO, G96, index files, TPR reader (Phase 2 in progress)
+               gmx-io       L0    XDR, XTC, TRR, EDR, GRO, G96, index files, TPR reader (Phase 2 in progress)
                gmx-bonded   L1    scalar bonded kernels, pairs, restraints, listed-forces driver
                gmx-nbnxm    L1    non-bonded parameters, tables, pair search, reference kernel (Phase 3 in progress)
                gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3)
@@ -40,7 +40,7 @@ PORTING.toml ledger of every ported file → upstream file, symbols, tolerance, 
 
 Current state (2026-12-22): **Phases 0 and 1 are done** (SPECS §15); **Phase 2 is in
 progress**. Bit-exact against the oracle: Threefry, the distributions, all of `pbc.cpp`
-that needs no topology, XDR, the XTC codec, XTC/TRR/GRO/G96 and index files, the
+that needs no topology, XDR, the XTC codec, XTC/TRR/EDR/GRO/G96 and index files, the
 topology data model (`gmx-topology`), the run input file **reader** (`gmx-io::tpr`,
 versions 58–140) and, from Phase 3, the local topology, all listed forces except
 distance and orientation restraints (`gmx-bonded`), the non-bonded constants, tables and

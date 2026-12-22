@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ctext;
+pub mod edr;
 pub mod g96;
 pub mod gro;
 pub mod index;
