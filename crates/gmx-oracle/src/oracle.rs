@@ -1526,6 +1526,26 @@ pub unsafe fn tpr_dump(path: &std::path::Path, with_ir: bool) -> GmxResult<Vec<u
     take_dump(size, "read_tpx_state")
 }
 
+/// Reads `input` with `read_tpx_state` and writes it to `output` with `write_tpx_state`.
+///
+/// # Safety
+/// As [`tpr_dump`].
+///
+/// # Errors
+/// [`GmxError::Api`] if the file does not exist or GROMACS threw.
+pub unsafe fn tpr_rewrite(input: &std::path::Path, output: &std::path::Path) -> GmxResult<()> {
+    if !input.is_file() {
+        return Err(api("no such file (GROMACS would abort)"));
+    }
+    let (input, output) = (c_path(input)?, c_path(output)?);
+    let _guard = serial();
+    // SAFETY: NUL-terminated paths; the caller guarantees a well-formed file.
+    match unsafe { ffi::gmxo_tpr_rewrite(input.as_ptr(), output.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(api("write_tpx_state failed")),
+    }
+}
+
 /// What `calculateSimpleBond` returned and accumulated.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BondedOut {

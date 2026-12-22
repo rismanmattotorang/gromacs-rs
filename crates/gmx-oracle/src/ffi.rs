@@ -335,6 +335,7 @@ unsafe extern "C" {
     ) -> c_int;
     pub(crate) fn gmxo_out_copy(buf: *mut c_char, cap: usize) -> i64;
     pub(crate) fn gmxo_ifunc_dump() -> i64;
+    pub(crate) fn gmxo_tpr_rewrite(input: *const c_char, output: *const c_char) -> c_int;
     pub(crate) fn gmxo_tpr_dump(path: *const c_char, with_ir: c_int) -> i64;
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gmxo_bonded(

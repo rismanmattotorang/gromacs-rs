@@ -62,7 +62,7 @@
 //! checkpoint, checksums of output files.
 
 use crate::kvt::{self, KvtObject};
-use crate::serializer::Decoder;
+use crate::serializer::{Decoder, Encoder};
 use crate::xtc::io_error;
 use crate::{XdrWriter, tpr::NUM_FEP_COMPONENTS};
 use gmx_core::{DVec, GmxError, GmxResult, Matrix3, RVec};
@@ -1394,8 +1394,10 @@ impl Writer {
             self.int(f.checksum_size);
             f.checksum.iter().for_each(|&b| self.w.write_u32(u32::from(b)));
         }
-        kvt::write_object(&mut self.w, &c.md_modules, 0)?;
-        kvt::write_object(&mut self.w, &c.modular_simulator, 0)?;
+        let mut trees = Encoder::new(true);
+        kvt::write_object(&mut trees, &c.md_modules, 0)?;
+        kvt::write_object(&mut trees, &c.modular_simulator, 0)?;
+        self.w.write_opaque(&trees.into_bytes());
         self.int(MAGIC_END);
         Ok(self.w.into_bytes())
     }

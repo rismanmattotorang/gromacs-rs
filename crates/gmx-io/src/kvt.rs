@@ -33,8 +33,7 @@
 
 //! Key-value trees as run input files and checkpoints store them.
 
-use crate::XdrWriter;
-use crate::serializer::Decoder;
+use crate::serializer::{Decoder, Encoder};
 use gmx_core::{GmxError, GmxResult};
 use std::collections::HashSet;
 
@@ -145,22 +144,9 @@ fn check_keys(object: &KvtObject) -> GmxResult<()> {
     }
 }
 
-/// `XdrSerializer::doString`: the length plus one, then an XDR string.
-fn write_string(w: &mut XdrWriter, s: &str) -> GmxResult<()> {
-    if s.contains('\0') {
-        return Err(GmxError::InvalidInput(format!("NUL in a string of a key-value tree: {s:?}")));
-    }
-    w.write_i32(count(s.len() + 1)?);
-    w.write_string(s.as_bytes())
-}
-
-fn count(n: usize) -> GmxResult<i32> {
-    i32::try_from(n).map_err(|_| GmxError::InvalidInput(format!("{n} items in a key-value tree")))
-}
-
-fn write_value(w: &mut XdrWriter, value: &KvtValue, depth: usize) -> GmxResult<()> {
+fn write_value(w: &mut Encoder, value: &KvtValue, depth: usize) -> GmxResult<()> {
     check_depth(depth)?;
-    let mut tag = |t: u8| w.write_u32(u32::from(t));
+    let mut tag = |t: u8| w.uchar(t);
     match value {
         KvtValue::Object(o) => {
             tag(b'O');
@@ -168,53 +154,53 @@ fn write_value(w: &mut XdrWriter, value: &KvtValue, depth: usize) -> GmxResult<(
         }
         KvtValue::Array(items) => {
             tag(b'A');
-            w.write_i32(count(items.len())?);
+            w.count(items.len())?;
             for item in items {
                 write_value(w, item, depth + 1)?;
             }
         }
         KvtValue::String(s) => {
             tag(b's');
-            write_string(w, s)?;
+            w.string(s)?;
         }
         KvtValue::Bool(v) => {
             tag(b'b');
-            w.write_i32(i32::from(*v));
+            w.bool(*v);
         }
         KvtValue::Char(v) => {
             tag(b'c');
-            w.write_i32(i32::from(*v));
+            w.char(*v);
         }
         KvtValue::UChar(v) => {
             tag(b'u');
-            w.write_u32(u32::from(*v));
+            w.uchar(*v);
         }
         KvtValue::Int(v) => {
             tag(b'i');
-            w.write_i32(*v);
+            w.int(*v);
         }
         KvtValue::Int64(v) => {
             tag(b'l');
-            w.write_i64(*v);
+            w.int64(*v);
         }
         KvtValue::Float(v) => {
             tag(b'f');
-            w.write_f32(*v);
+            w.real(*v);
         }
         KvtValue::Double(v) => {
             tag(b'd');
-            w.write_f64(*v);
+            w.double(*v);
         }
     }
     Ok(())
 }
 
-/// `serializeKeyValueTree` in XDR. Trees that cannot be read again are errors.
-pub(crate) fn write_object(w: &mut XdrWriter, object: &KvtObject, depth: usize) -> GmxResult<()> {
+/// `serializeKeyValueTree`. Trees that cannot be read again are errors.
+pub(crate) fn write_object(w: &mut Encoder, object: &KvtObject, depth: usize) -> GmxResult<()> {
     check_keys(object)?;
-    w.write_i32(count(object.properties.len())?);
+    w.count(object.properties.len())?;
     for (key, value) in &object.properties {
-        write_string(w, key)?;
+        w.string(key)?;
         write_value(w, value, depth)?;
     }
     Ok(())

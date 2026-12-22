@@ -34,10 +34,11 @@
 //! The simulation parameters of a run input file (`do_inputrec` and what it calls).
 //!
 //! Enumerations are kept as the integers of the file, named after the upstream field;
-//! typed enumerations come with the modules that interpret them. Pulling, AWH, enforced
-//! rotation and computational electrophysiology are not read yet: a file that uses one of
-//! them gives [`GmxError::NotImplemented`].
+//! typed enumerations come with the modules that interpret them.
 
+use super::modules::{
+    AwhParams, PullParams, RotationParams, SwapParams, do_awh, do_pull, do_rot, do_swap,
+};
 use super::version::tpxv;
 use crate::kvt::{KvtObject, KvtValue, read_object};
 use crate::serializer::Decoder;
@@ -247,8 +248,14 @@ pub struct InputRec {
     pub userreal: [f32; 4],
     pub adress: bool,
     pub pull: bool,
+    /// Set if `pull` is.
+    pub pull_params: Option<PullParams>,
     pub do_awh: bool,
+    /// Set if `do_awh` is.
+    pub awh_params: Option<AwhParams>,
     pub rot: bool,
+    /// Set if `rot` is.
+    pub rot_params: Option<RotationParams>,
     pub imd: bool,
     /// Atoms of the interactive MD group (`t_IMD::ind`).
     pub imd_atoms: Vec<i32>,
@@ -261,6 +268,8 @@ pub struct InputRec {
     pub wall_density: [f32; 2],
     pub wall_ewald_zfac: f32,
     pub e_swap_coords: i32,
+    /// Set unless `e_swap_coords` is 0.
+    pub swap_params: Option<SwapParams>,
     pub qmmm: bool,
     /// Parameters of the mdrun modules and, since 2026, output control (`params`).
     pub params: KvtObject,
@@ -268,10 +277,6 @@ pub struct InputRec {
     pub internal_parameters: KvtObject,
     pub pbc_type: i32,
     pub periodic_mols: bool,
-}
-
-fn not_yet(what: &str) -> GmxError {
-    GmxError::NotImplemented(format!("run input files with {what} are not read yet"))
 }
 
 fn bad(msg: impl Into<String>) -> GmxError {
@@ -719,18 +724,24 @@ pub(crate) fn do_inputrec(d: &mut Decoder<'_>, fv: i32) -> GmxResult<InputRec> {
         ir.pull = d.int()? != 0;
     }
     if ir.pull {
-        return Err(not_yet("pulling"));
+        let mut pull = PullParams::default();
+        do_pull(d, &mut pull, fv)?;
+        ir.pull_params = Some(pull);
     }
     if fv >= tpxv::ACCELERATED_WEIGHT_HISTOGRAM {
         ir.do_awh = d.bool()?;
         if ir.do_awh {
-            return Err(not_yet("the accelerated weight histogram method"));
+            let mut awh = AwhParams::default();
+            do_awh(d, &mut awh, fv)?;
+            ir.awh_params = Some(awh);
         }
     }
     if fv >= tpxv::PRE96_VERSION74 {
         ir.rot = d.bool()?;
         if ir.rot {
-            return Err(not_yet("enforced rotation"));
+            let mut rot = RotationParams::default();
+            do_rot(d, &mut rot)?;
+            ir.rot_params = Some(rot);
         }
     }
     if fv >= tpxv::INTERACTIVE_MOLECULAR_DYNAMICS {
@@ -788,7 +799,9 @@ pub(crate) fn do_inputrec(d: &mut Decoder<'_>, fv: i32) -> GmxResult<InputRec> {
     if fv >= tpxv::COMPUTATIONAL_ELECTROPHYSIOLOGY {
         ir.e_swap_coords = d.int()?;
         if ir.e_swap_coords != 0 {
-            return Err(not_yet("computational electrophysiology"));
+            let mut swap = SwapParams::default();
+            do_swap(d, &mut swap, fv)?;
+            ir.swap_params = Some(swap);
         }
     }
     // QM/MM: only the flag and the group count are kept.

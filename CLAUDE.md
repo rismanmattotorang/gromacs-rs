@@ -19,7 +19,7 @@ it is normative. `paper/gromacs-rs.pdf` holds the proofs behind the design rules
 crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-core     L0    errors, units, math, Threefry RNG, PBC, reproducible sum
                gmx-topology L0    interaction functions, parameters, atoms, molecule types, mtop
-               gmx-io       L0    XDR, XTC, TRR, EDR, CPT, GRO, G96, PDB, index files, TPR reader (Phase 2 in progress)
+               gmx-io       L0    XDR, XTC, TRR, EDR, CPT, GRO, G96, PDB, index files, TPR (Phase 2 in progress)
                gmx-bonded   L1    scalar bonded kernels, pairs, restraints, listed-forces driver
                gmx-nbnxm    L1    non-bonded parameters, tables, pair search, reference kernel (Phase 3 in progress)
                gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3)
@@ -42,15 +42,15 @@ PORTING.toml ledger of every ported file → upstream file, symbols, tolerance, 
 Current state (2026-12-22): **Phases 0 and 1 are done** (SPECS §15); **Phase 2 is in
 progress**. Bit-exact against the oracle: Threefry, the distributions, all of `pbc.cpp`
 that needs no topology, XDR, the XTC codec, XTC/TRR/EDR/CPT/GRO/G96/PDB and index files, the
-topology data model (`gmx-topology`), the run input file **reader** (`gmx-io::tpr`,
-versions 58–140) and, from Phase 3, the local topology, all listed forces except
+topology data model (`gmx-topology`), run input files (`gmx-io::tpr`, reading
+versions 58–140 and writing 140) and, from Phase 3, the local topology, all listed forces except
 distance and orientation restraints (`gmx-bonded`), the non-bonded constants, tables and
 reference kernel (`gmx-nbnxm`, with a pair search whose pair set is exact), PME and the
 plain Ewald sum (`gmx-pme`; transform and solver T1, the rest bit-exact), SETTLE,
 SHAKE, LINCS and virtual sites (`gmx-constraints`), the integrators (leap-frog, velocity
-Verlet, SD, BD), temperature and pressure coupling, removal of centre-of-mass motion
+Verlet, SD, BD), temperature and pressure coupling, removal of centre-of-mass motion,
 energy output and the step loop with checkpoints (`gmx-integrate`), and `gmx mdrun` on one
-thread (`gmx-cli`). Not started: TPR writing, pull/AWH/rotation/swap parameters, and all of 2d
+thread (`gmx-cli`). Not started: all of 2d
 (`grompp`, `pdb2gmx`). `docs/parity.md` says what exists; `docs/phase3-plan.md` is the
 plan for the reference engine.
 

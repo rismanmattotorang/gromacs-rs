@@ -1425,6 +1425,23 @@ std::int64_t gmxo_ifunc_dump()
 /*! read_tpx_state as a dump; with \p withIr 0 the parameters are not read.
  * Returns the size of the dump, or a negative number if GROMACS threw.
  * The file must be one GROMACS reads without a fatal error. */
+int gmxo_tpr_rewrite(const char* in, const char* out)
+{
+    try
+    {
+        t_inputrec ir;
+        t_state    state;
+        gmx_mtop_t mtop;
+        read_tpx_state(in, &ir, &state, &mtop);
+        write_tpx_state(out, &ir, &state, mtop);
+        return 0;
+    }
+    catch (...)
+    {
+        return 1;
+    }
+}
+
 std::int64_t gmxo_tpr_dump(const char* path, int withIr)
 {
     g_out.clear();

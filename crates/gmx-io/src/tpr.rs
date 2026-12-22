@@ -31,22 +31,23 @@
 //
 // Ported from: src/gromacs/fileio/tpxio.cpp @ ee69e670
 
-//! Run input files (`.tpr`), reading.
+//! Run input files (`.tpr`).
 //!
 //! A run input file holds a header, the box, the topology, coordinates and velocities,
 //! and the simulation parameters. Files written since GROMACS 2020 (version 119) store
 //! everything after the header as one block in a second encoding; both encodings are
 //! read. Versions 58 (GROMACS 4.0) to 140 (the pinned GROMACS) are accepted, as upstream.
 //!
-//! Writing is not ported yet.
+//! Files are written in the current version only, as upstream does.
 //!
 //! # Deviations from upstream
 //!
 //! * Every `gmx_fatal`, assertion or out-of-bounds read on damaged input is an error.
 //!   Counts are checked against the data that is left before anything is allocated.
-//! * Pulling, AWH, enforced rotation and computational electrophysiology give
-//!   [`GmxError::NotImplemented`] from [`read`]; [`read_without_inputrec`] reads the rest
-//!   of such files, since the simulation parameters come last.
+//! * Files older than version 107 with pulling and older than version 105 with computational
+//!   electrophysiology give [`GmxError::NotImplemented`] from [`read`];
+//!   [`read_without_inputrec`] reads the rest of such files, since the simulation parameters
+//!   come last.
 //! * A file whose header says it has no topology is an error (upstream: fatal whenever
 //!   the caller asks for the topology, as every reader of a whole file does).
 //! * `GMX_MAXRESRENUM` is not read from the environment ([`Mtop::finalize`]).
@@ -54,8 +55,10 @@
 //! * The notes upstream prints to `stderr` are not printed.
 
 mod inputrec;
+pub mod modules;
 mod topology;
 pub mod version;
+mod write;
 
 pub use inputrec::{
     ExpandedVals, FepVals, GroupOptions, InputRec, MtsLevel, NUM_FEP_COMPONENTS, SimTempVals,
@@ -63,7 +66,7 @@ pub use inputrec::{
 
 pub use crate::kvt::{KvtObject, KvtValue};
 
-use crate::serializer::Decoder;
+use crate::serializer::{Decoder, Encoder};
 use crate::xtc::io_error;
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_topology::{InteractionFunction, Mtop};
@@ -405,4 +408,41 @@ pub fn read_without_inputrec(data: &[u8]) -> GmxResult<Tpr> {
 pub fn read_file(path: impl AsRef<Path>) -> GmxResult<Tpr> {
     let path = path.as_ref();
     read(&std::fs::read(path).map_err(|e| io_error(path, "read", &e))?)
+}
+
+/// Writes a run input file in the current version (`write_tpx_state`). Of the header, only
+/// the number of atoms and coupling groups, λ and its state are used; `program` is the
+/// version that the file names, for example `2027.0`.
+///
+/// # Errors
+/// [`GmxError::InvalidInput`] if there is no topology or the lengths of lists do not fit
+/// each other.
+pub fn write(tpr: &Tpr, program: &str) -> GmxResult<Vec<u8>> {
+    let mut body = Encoder::new(false);
+    write::do_body(&mut body, tpr)?;
+    let body = body.into_bytes();
+    // do_tpxheader
+    let mut e = Encoder::new(true);
+    e.string(&format!("VERSION {program}"))?;
+    e.ints(&[4, TPX_VERSION, TPX_GENERATION]);
+    e.string(TPX_TAG_RELEASE)?;
+    let h = &tpr.header;
+    e.ints(&[h.natoms, h.ngtc, h.fep_state]);
+    e.real(h.lambda);
+    let state = &tpr.state;
+    for has in [tpr.ir.is_some(), true, state.x.is_some(), state.v.is_some(), false, true] {
+        e.bool(has);
+    }
+    e.int64(body.len() as i64);
+    e.opaque(&body);
+    Ok(e.into_bytes())
+}
+
+/// Writes the run input file `path`, see [`write()`].
+///
+/// # Errors
+/// [`GmxError::FileIo`] if the file cannot be written, and the errors of [`write()`].
+pub fn write_file(path: impl AsRef<Path>, tpr: &Tpr, program: &str) -> GmxResult<()> {
+    let path = path.as_ref();
+    std::fs::write(path, write(tpr, program)?).map_err(|e| io_error(path, "write", &e))
 }

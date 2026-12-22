@@ -224,12 +224,36 @@ rust = "crates/gmx-io/src/tpr.rs"
 upstream = ["src/gromacs/fileio/tpxio.cpp"]
 symbols = [
     "do_tpxheader", "readTpxHeader", "read_tpx_state", "readTpxBody", "do_tpx_body",
-    "do_tpx_state_first", "do_tpx_state_second", "do_tpx_ir", "do_tpx_finalize",
+    "do_tpx_state_first", "do_tpx_state_second", "do_tpx_ir", "do_tpx_finalize", "write_tpx_state",
 ]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-io/tests/tpr.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
-note = "reading only; verified on versions 73, 110, 111, 129, 140; branches for other versions 58..139 are transcribed and reviewed but have no test file; reserialisation side effects mirrored (findings F-15)"
+note = "reading verified on versions 73, 110, 111, 129, 140; branches for other versions 58..139 are transcribed and reviewed but have no test file; reserialisation side effects mirrored (findings F-15). Writes the current version only, as upstream"
+
+[[item]]
+rust = "crates/gmx-io/src/tpr/write.rs"
+upstream = ["src/gromacs/fileio/tpxio.cpp"]
+symbols = [
+    "do_tpx_body", "do_mtop", "do_symtab", "do_ffparams", "do_iparams", "do_moltype", "do_atoms",
+    "do_groups", "do_inputrec", "do_fepvals", "do_expandedvals",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "81 files byte for byte"
+
+[[item]]
+rust = "crates/gmx-io/src/tpr/modules.rs"
+upstream = ["src/gromacs/fileio/tpxio.cpp", "src/gromacs/applied_forces/awh/read_params.cpp"]
+symbols = [
+    "do_pull", "do_pull_group", "do_pull_coord", "do_rot", "do_rotgrp", "do_swapcoords_tpx",
+    "do_swapgroup", "AwhParams::serialize", "AwhBiasParams::serialize", "AwhDimParams::serialize",
+]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_tpr.rs"]
+note = "current version, read and written; branches for older files have no test file. Not ported: do_pullgrp_tpx_pre95 and pulling before version 107, swapping before version 105"
 
 [[item]]
 rust = "crates/gmx-io/src/tpr/version.rs"
@@ -246,11 +270,11 @@ upstream = [
     "src/gromacs/serialization/inmemoryserializer.cpp",
     "src/gromacs/fileio/xdr_serializer.cpp",
 ]
-symbols = ["InMemoryDeserializer", "XdrSerializer"]
+symbols = ["InMemoryDeserializer", "InMemorySerializer", "XdrSerializer"]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-io/src/serializer.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
-note = "reading side of both encodings; counts are checked against the remaining data"
+note = "both encodings; counts are checked against the remaining data"
 
 [[item]]
 rust = "crates/gmx-io/src/tpr/topology.rs"
@@ -275,7 +299,7 @@ symbols = [
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-io/tests/tpr.rs", "crates/gmx-oracle/tests/differential_tpr.rs"]
-note = "do_pull, do_rot, do_swapcoords_tpx and AwhParams are not ported: such files give NotImplemented; enumerations kept as integers; verified on versions 73, 110, 111, 129, 140 only"
+note = "enumerations kept as integers; verified on versions 73, 110, 111, 129, 140 only"
 
 [[item]]
 rust = "crates/gmx-bonded/src/kernels.rs"

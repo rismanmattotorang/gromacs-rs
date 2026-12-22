@@ -561,3 +561,56 @@ fn run_input_files_read_identically() {
         files.len()
     );
 }
+
+/// What the port reads and writes is, byte for byte, what GROMACS reads and writes. Files of
+/// the current version come out as they were.
+#[test]
+fn run_input_files_are_written_identically() {
+    let files = tpr_files();
+    let runs = std::fs::read_dir(repo().join("tests/refdata/runs")).unwrap();
+    let runs = runs.map(|e| e.unwrap().path());
+    let runs = runs.filter(|p| p.extension().is_some_and(|e| e == "tpr"));
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rewritten.tpr");
+    let (mut unchanged, mut bytes) = (0, 0);
+    let mut modules = [0; 4];
+    for path in files.into_iter().chain(runs) {
+        let data = std::fs::read(&path).unwrap();
+        let ours = tpr::read(&data).unwrap();
+        let ir = ours.ir.as_ref().unwrap();
+        let used = [ir.pull, ir.do_awh, ir.rot, ir.e_swap_coords != 0];
+        modules.iter_mut().zip(used).for_each(|(n, used)| *n += i32::from(used));
+        // SAFETY: files written by GROMACS, which reads them without a fatal error.
+        unsafe { oracle::tpr_rewrite(&path, &out) }.unwrap();
+        let theirs = std::fs::read(&out).unwrap();
+        let write_as = |tpr: &Tpr, version: &str| {
+            tpr::write(tpr, version.strip_prefix("VERSION ").unwrap()).unwrap()
+        };
+        let current = ours.header.file_version == tpr::version::TPX_VERSION;
+        let copy = write_as(&ours, &ours.header.version_string);
+        assert!(!current || copy == data, "{}", path.display());
+        unchanged += usize::from(current);
+        // Reading leaves the lambda state of the header out of the state, from which
+        // GROMACS writes it.
+        let mut plain = ours.clone();
+        (plain.header.fep_state, plain.header.lambda) = (0, 0.0);
+        let written = write_as(&plain, &tpr::read_header(&theirs).unwrap().version_string);
+        let at = written.iter().zip(&theirs).position(|(a, b)| a != b);
+        let part = |b: &[u8]| at.map(|a| b[a.saturating_sub(12)..(a + 24).min(b.len())].to_vec());
+        let shown = (part(&written), part(&theirs));
+        assert_eq!((written.len(), at), (theirs.len(), None), "{}: {shown:02x?}", path.display());
+        let again = tpr::read(&written).unwrap();
+        assert!(again.state == ours.state && again.mtop == ours.mtop, "{}", path.display());
+        // The groups of parameters that are made up for old files are sorted in new ones.
+        let sorted = |t: &Tpr| {
+            let mut ir = t.ir.clone().unwrap();
+            ir.params.properties.sort_by(|a, b| a.0.cmp(&b.0));
+            ir
+        };
+        assert!(sorted(&again) == sorted(&ours), "{}", path.display());
+        bytes += written.len();
+    }
+    std::fs::remove_file(&out).unwrap();
+    assert!(modules.iter().all(|&n| n > 0), "{modules:?}");
+    println!("tpr: {bytes} bytes written identically, {unchanged} files as they were");
+    assert!(unchanged > 60, "{unchanged}");
+}

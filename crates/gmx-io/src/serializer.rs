@@ -31,9 +31,9 @@
 //
 // Ported from: src/gromacs/serialization/inmemoryserializer.cpp @ ee69e670
 
-//! The two encodings of a run input file body, reading side: XDR (files older than
-//! GROMACS 2020, `XdrSerializer`) and the in-memory big-endian encoding
-//! (`InMemoryDeserializer`) of the body that newer files embed as one opaque block.
+//! The two encodings of a run input file: XDR (`XdrSerializer`; the header, and all of files
+//! older than GROMACS 2020) and the in-memory big-endian encoding (`InMemorySerializer`,
+//! `InMemoryDeserializer`) of the body that newer files embed as one opaque block.
 
 use gmx_core::{GmxError, GmxResult, RVec};
 
@@ -217,6 +217,209 @@ impl<'a> Decoder<'a> {
     }
 }
 
+/// A writer of one of the two encodings, in single precision.
+pub(crate) struct Encoder {
+    data: Vec<u8>,
+    /// XDR encoding; otherwise the in-memory encoding.
+    xdr: bool,
+}
+
+/// A number of items as the `int` that the files have.
+fn stored_count(n: usize) -> GmxResult<i32> {
+    i32::try_from(n).map_err(|_| GmxError::InvalidInput(format!("{n} items are too many")))
+}
+
+impl Encoder {
+    pub(crate) fn new(xdr: bool) -> Self {
+        Self { data: Vec::new(), xdr }
+    }
+
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.data
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        self.data.extend_from_slice(bytes);
+    }
+
+    pub(crate) fn int(&mut self, v: i32) {
+        self.put(&v.to_be_bytes());
+    }
+
+    pub(crate) fn int64(&mut self, v: i64) {
+        self.put(&v.to_be_bytes());
+    }
+
+    pub(crate) fn count(&mut self, n: usize) -> GmxResult<()> {
+        self.int(stored_count(n)?);
+        Ok(())
+    }
+
+    pub(crate) fn uchar(&mut self, v: u8) {
+        if self.xdr { self.int(i32::from(v)) } else { self.put(&[v]) }
+    }
+
+    /// `doChar`: `xdr_char` stores an `int`.
+    pub(crate) fn char(&mut self, v: i8) {
+        if self.xdr { self.int(i32::from(v)) } else { self.put(&v.to_be_bytes()) }
+    }
+
+    pub(crate) fn bool(&mut self, v: bool) {
+        self.uchar(u8::from(v));
+    }
+
+    pub(crate) fn ushort(&mut self, v: u16) {
+        if self.xdr { self.int(i32::from(v)) } else { self.put(&v.to_be_bytes()) }
+    }
+
+    pub(crate) fn real(&mut self, v: f32) {
+        self.put(&v.to_be_bytes());
+    }
+
+    pub(crate) fn double(&mut self, v: f64) {
+        self.put(&v.to_be_bytes());
+    }
+
+    pub(crate) fn ints(&mut self, v: &[i32]) {
+        v.iter().for_each(|&v| self.int(v));
+    }
+
+    pub(crate) fn reals(&mut self, v: &[f32]) {
+        v.iter().for_each(|&v| self.real(v));
+    }
+
+    pub(crate) fn doubles(&mut self, v: &[f64]) {
+        v.iter().for_each(|&v| self.double(v));
+    }
+
+    pub(crate) fn rvecs(&mut self, v: &[RVec]) {
+        self.reals(v.as_flattened());
+    }
+
+    /// `doOpaque`.
+    pub(crate) fn opaque(&mut self, v: &[u8]) {
+        self.put(v);
+        if self.xdr {
+            self.put(&[0; 3][..(4 - v.len() % 4) % 4]);
+        }
+    }
+
+    /// `doString`. A string with a NUL could not be read again.
+    pub(crate) fn string(&mut self, v: &str) -> GmxResult<()> {
+        if v.contains('\0') {
+            return Err(GmxError::InvalidInput(format!("NUL in a string: {v:?}")));
+        }
+        if self.xdr {
+            self.count(v.len() + 1)?;
+            self.count(v.len())?;
+        } else {
+            self.put(&(v.len() as u64).to_be_bytes());
+        }
+        self.opaque(v.as_bytes());
+        Ok(())
+    }
+}
+
+/// Items that are read or written by the same code (`ISerializer`).
+pub(crate) trait Codec {
+    fn do_int(&mut self, v: &mut i32) -> GmxResult<()>;
+    fn do_int64(&mut self, v: &mut i64) -> GmxResult<()>;
+    fn do_bool(&mut self, v: &mut bool) -> GmxResult<()>;
+    fn do_real(&mut self, v: &mut f32) -> GmxResult<()>;
+    fn do_double(&mut self, v: &mut f64) -> GmxResult<()>;
+    fn do_string(&mut self, v: &mut String) -> GmxResult<()>;
+    /// The length of a list with items of at least `item_bytes`: `n` when writing.
+    fn do_count(&mut self, n: usize, item_bytes: usize, what: &str) -> GmxResult<usize>;
+    /// Fails if fewer than `n` items of at least `item_bytes` can follow.
+    fn expect(&self, n: usize, item_bytes: usize, what: &str) -> GmxResult<()>;
+
+    fn do_rvec(&mut self, v: &mut RVec) -> GmxResult<()> {
+        v.iter_mut().try_for_each(|v| self.do_real(v))
+    }
+
+    /// A list after its length.
+    fn do_list<T: Default + Clone>(
+        &mut self,
+        list: &mut Vec<T>,
+        item_bytes: usize,
+        what: &str,
+        mut item: impl FnMut(&mut Self, &mut T) -> GmxResult<()>,
+    ) -> GmxResult<()>
+    where
+        Self: Sized,
+    {
+        let n = self.do_count(list.len(), item_bytes, what)?;
+        list.resize(n, T::default());
+        list.iter_mut().try_for_each(|v| item(self, v))
+    }
+}
+
+impl Codec for Decoder<'_> {
+    fn do_int(&mut self, v: &mut i32) -> GmxResult<()> {
+        *v = self.int()?;
+        Ok(())
+    }
+    fn do_int64(&mut self, v: &mut i64) -> GmxResult<()> {
+        *v = self.int64()?;
+        Ok(())
+    }
+    fn do_bool(&mut self, v: &mut bool) -> GmxResult<()> {
+        *v = self.bool()?;
+        Ok(())
+    }
+    fn do_real(&mut self, v: &mut f32) -> GmxResult<()> {
+        *v = self.real()?;
+        Ok(())
+    }
+    fn do_double(&mut self, v: &mut f64) -> GmxResult<()> {
+        *v = self.double()?;
+        Ok(())
+    }
+    fn do_string(&mut self, v: &mut String) -> GmxResult<()> {
+        *v = self.string()?;
+        Ok(())
+    }
+    fn do_count(&mut self, _: usize, item_bytes: usize, what: &str) -> GmxResult<usize> {
+        self.count(item_bytes, what)
+    }
+    fn expect(&self, n: usize, item_bytes: usize, what: &str) -> GmxResult<()> {
+        self.check_count(n as i64, item_bytes, what).map(|_| ())
+    }
+}
+
+impl Codec for Encoder {
+    fn do_int(&mut self, v: &mut i32) -> GmxResult<()> {
+        self.int(*v);
+        Ok(())
+    }
+    fn do_int64(&mut self, v: &mut i64) -> GmxResult<()> {
+        self.int64(*v);
+        Ok(())
+    }
+    fn do_bool(&mut self, v: &mut bool) -> GmxResult<()> {
+        self.bool(*v);
+        Ok(())
+    }
+    fn do_real(&mut self, v: &mut f32) -> GmxResult<()> {
+        self.real(*v);
+        Ok(())
+    }
+    fn do_double(&mut self, v: &mut f64) -> GmxResult<()> {
+        self.double(*v);
+        Ok(())
+    }
+    fn do_string(&mut self, v: &mut String) -> GmxResult<()> {
+        self.string(v)
+    }
+    fn do_count(&mut self, n: usize, _: usize, _: &str) -> GmxResult<usize> {
+        self.count(n)?;
+        Ok(n)
+    }
+    fn expect(&self, _: usize, _: usize, _: &str) -> GmxResult<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +439,30 @@ mod tests {
         assert_eq!(m.int().unwrap(), 2);
         assert_eq!(m.ushort().unwrap(), 0x1234);
         assert_eq!(m.remaining(), 0);
+    }
+
+    #[test]
+    fn what_is_written_is_read_again() {
+        for xdr in [true, false] {
+            let mut e = Encoder::new(xdr);
+            e.uchar(200);
+            e.bool(true);
+            e.ushort(65_000);
+            e.string("five!").unwrap();
+            e.rvecs(&[[1.0, -2.0, 0.5]]);
+            e.string("").unwrap();
+            e.int64(-3);
+            assert!(e.string("a\0b").is_err());
+            let bytes = e.into_bytes();
+            assert!(!xdr || bytes.len().is_multiple_of(4));
+            let mut d = Decoder::new(&bytes, xdr, false);
+            assert_eq!((d.uchar().unwrap(), d.bool().unwrap()), (200, true));
+            assert_eq!(d.ushort().unwrap(), 65_000);
+            assert_eq!(d.string().unwrap(), "five!");
+            assert_eq!(d.rvec().unwrap(), [1.0, -2.0, 0.5]);
+            assert_eq!((d.string().unwrap(), d.int64().unwrap()), (String::new(), -3));
+            assert_eq!(d.remaining(), 0);
+        }
     }
 
     #[test]
