@@ -292,3 +292,11 @@ upstream accepts; that is restored.
 | ID | Where upstream | Behaviour | In the port | Test |
 |---|---|---|---|---|
 | F-130 | `count_tables` (`forcerec.cpp`), `bonded_tab` (`bonded.cpp`) | Tables are read for the interactions in molecules only. A tabulated interaction in `[ intermolecular_interactions ]` uses a table that is not there, unless one with the same number is in a molecule, and `mdrun` crashes. | an error that names the table | `gmx-integrate/tests/forces.rs` |
+
+## Phase 3: walls (2026-12-22)
+
+| ID | Where upstream | Behaviour | In the port | Test |
+|---|---|---|---|---|
+| F-131 | `ewald_LRcorrection` (`long_range_correction.cpp`), `ewald_charge_correction` (`ewald.cpp`) | Between two walls the cell of the Ewald sum is made longer by `wall-ewald-zfac`. The uniform background of a net charge is that of the longer cell in the grid part and in the volume of the correction for the dipole, but its energy and virial, and the height in the term for a charged slab, are computed with the box as it is. The height alone changes the energy of a small system with a net charge by 56 kJ/mol (`fep-walls`); the pressure is concerned too, the forces are not. | the same | `differential_pme.rs`, `gmx-integrate/tests/runs.rs` (`fep_walls`) |
+| F-132 | `do_walls` (`wall.cpp`) | Closer to a wall than `wall-r-linpot` the potential goes on as a line, with the force that already has the weight of the λ state. The sum is multiplied by the weight again. For perturbed atoms there the energy has the linear part times the square of the weight, also when both states are the same, and is not that of the forces; dV/dλ is wrong as well. | the same | `differential_walls.rs`, `gmx-integrate::walls` |
+| F-133 | `make_wall_tables` (`wall.cpp`), `mdrun` | The tables of walls are looked for under the name given with `-table`, with the names of an energy group and a wall added. The file of that name itself is not read, but the option is refused if it is not there. | the same | `gmx-cli/tests/mdrun.rs` |

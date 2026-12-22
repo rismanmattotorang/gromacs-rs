@@ -380,6 +380,38 @@ fn tables_of_bonded_interactions_are_read() {
     assert!(error.contains("'_b0.xvg'"), "{error}");
 }
 
+#[test]
+fn tables_of_walls_are_read() {
+    let dir = Scratch::new("walls");
+    for wall in ["wall0", "wall1"] {
+        let name = format!("table_System_{wall}.xvg");
+        std::fs::copy(input(&name), dir.path(&name)).unwrap();
+    }
+    let base = dir.path("table.xvg");
+    let option = format!("-table {}", base.display());
+    // The file is not used, but upstream wants to have it.
+    let error = dir.mdrun("sd-walls-tables", &option).unwrap_err();
+    assert!(error.contains("does not exist"), "{error}");
+    std::fs::write(&base, "").unwrap();
+    dir.mdrun("sd-walls-tables", &option).unwrap();
+    let log = dir.log("md.log");
+    let file = |wall: u8| dir.path(&format!("table_System_wall{wall}.xvg"));
+    // As in the log of upstream.
+    for expected in [
+        "Reading user tables for 1 energy groups with 2 walls\n".to_owned(),
+        format!("Read user tables from {} with 301 data points.\n", file(0).display()),
+        "Tabscale = 100 points/nm\n".to_owned(),
+        "Generating forces for table 2, boundary conditions: V''' at 0, V''' at 3\n".to_owned(),
+    ] {
+        assert!(log.contains(&expected), "{expected}{log}");
+    }
+    // Without the option they are looked for in the directory.
+    dir.mdrun("sd-walls-tables", "").unwrap();
+    std::fs::remove_file(file(0)).unwrap();
+    let error = dir.mdrun("sd-walls-tables", "").unwrap_err();
+    assert!(error.contains("table_System_wall0.xvg"), "{error}");
+}
+
 /// The lines are those in the log files of upstream, compiled without SIMD, for the same
 /// inputs and options.
 #[test]

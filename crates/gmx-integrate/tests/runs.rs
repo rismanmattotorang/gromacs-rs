@@ -10,6 +10,7 @@ use gmx_integrate::SimdUpdate;
 use gmx_integrate::dynamics::{
     Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice, TrajectoryFrame,
 };
+use gmx_integrate::walls::read_wall_tables;
 use gmx_io::cpt::Checkpoint;
 use gmx_io::edr::{Block, EdrFrame, SubBlock, block_id};
 use gmx_io::tpr::{InputRec, TprState};
@@ -97,7 +98,10 @@ fn tables(mtop: &Mtop) -> BondedTables {
 fn compare(name: &str, energy: f64, position: f64, velocity: f64) -> Record {
     let (ir, mtop, state) = load(name);
     let mut out = Record::default();
-    let options = DynamicsOptions { bonded_tables: tables(&mtop), ..options() };
+    let read = |file: &str| xvg::read(&std::fs::read(file).unwrap());
+    let walls = refdata::path("runs/table.xvg");
+    let (wall_tables, _) = read_wall_tables(&ir, &mtop, walls.to_str().unwrap(), read).unwrap();
+    let options = DynamicsOptions { bonded_tables: tables(&mtop), wall_tables, ..options() };
     let dynamics = Dynamics::new(&ir, &mtop, &state, options, &mut out).unwrap();
     compare_run(dynamics, out, name, &state.box_, [energy, position, velocity])
 }
@@ -158,7 +162,10 @@ fn compare_run(
     // From kJ/mol to bar.
     let to_pressure = 2.0 * 16.6054 / volume;
     let small = name.contains("nmr") || name.contains("fep");
+    // The dipole is a sum that can cancel: of 0.8 e times the rounding of positions, 1.2e-7 nm.
+    let dipole = 48.0 * 0.8 * 1.2e-7 * (3.0 * out.x[0].len() as f64).sqrt();
     let bound = |unit: &str, value: f64| match unit {
+        "D" => (5.0 * energy * value.abs()).max(dipole),
         "kJ/mol" => energy * largest,
         "bar" => energy * largest * to_pressure,
         "bar nm" => 2.0 * energy * largest * to_pressure * f64::from(b[2][2]),
@@ -304,6 +311,7 @@ runs! {
     fep_vdw: "fep-vdw",
     fep_vdw_alone: "fep-vdw-alone",
     fep_vv: "fep-vv",
+    fep_walls: "fep-walls",
     fep_vv_mttk: "fep-vv-mttk",
     md_angular_solute: "md-angular-solute",
     md_annealing: "md-annealing",
@@ -327,8 +335,11 @@ runs! {
     md_tilted: "md-tilted",
     md_vrescale: "md-vrescale",
     md_vsite_step: "md-vsite-step",
+    md_walls: "md-walls",
+    md_walls_ewald: "md-walls-ewald",
     sd: "sd",
     sd_flexible: "sd-flexible",
+    sd_walls_tables: "sd-walls-tables",
     vv_andersen: "vv-andersen",
     vv_continuation: "vv-continuation",
     vv_init_step: "vv-init-step",
@@ -338,6 +349,7 @@ runs! {
     vv_nosehoover: "vv-nosehoover",
     vv_nve: "vv-nve",
     vv_vrescale: "vv-vrescale",
+    vv_walls: "vv-walls",
 }
 
 /// Largest difference of two lists of numbers relative to the largest of them.

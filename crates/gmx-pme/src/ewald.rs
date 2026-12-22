@@ -306,6 +306,22 @@ pub struct DipoleSettings {
     /// Relative permittivity around a sphere; 0 stands for infinite, which needs no
     /// correction.
     pub epsilon_surface: f32,
+    /// Between two walls, how many times longer the cell of the Ewald sum is than the box along
+    /// z (`wall_ewald_zfac`). The background of a net charge has the height of the box, as
+    /// upstream (F-131).
+    pub wall_scale: Option<f32>,
+}
+
+impl DipoleSettings {
+    fn volume(&self, b: &Matrix3) -> GmxResult<f32> {
+        let [x, y, z] = diagonal(b)?;
+        let volume = x * y * self.wall_scale.map_or(z, |scale| scale * z);
+        if positive(volume) {
+            Ok(volume)
+        } else {
+            Err(invalid(format!("Ewald cell of {volume} nm³")))
+        }
+    }
 }
 
 /// The dipole correction of one state (`dipcorr`, `chargecorr`).
@@ -316,6 +332,7 @@ struct SurfaceField {
     force: RVec,
     /// The force on a unit charge per distance along z, of a net charge.
     charge_factor: f32,
+    volume: f32,
 }
 
 impl SurfaceField {
@@ -327,7 +344,7 @@ impl SurfaceField {
                 let c = (2.0 * PI * ONE_4PI_EPS0
                     / f64::from((2.0 * settings.epsilon_surface + settings.epsilon_r) * volume))
                     as f32;
-                Self { coefficient: c, force: mu.map(|m| 2.0 * c * m), charge_factor: 0.0 }
+                Self { coefficient: c, force: mu.map(|m| 2.0 * c * m), charge_factor: 0.0, volume }
             }
             Geometry::ThreeDC => {
                 let c = (2.0 * PI * f64::from(one_4pi_eps) / f64::from(volume)) as f32;
@@ -337,6 +354,7 @@ impl SurfaceField {
                     force: [0.0, 0.0, 2.0 * c * mu[2]],
                     // Not for a net charge that is near zero.
                     charge_factor: if charge_sum.abs() > 1e-4 { factor } else { 0.0 },
+                    volume,
                 }
             }
         }
@@ -372,7 +390,7 @@ impl SurfaceField {
                 energy
             }
         };
-        let per_volume = weight / (b[0][0] * b[1][1] * b[2][2]);
+        let per_volume = weight / self.volume;
         let virial = std::array::from_fn(|d| {
             let v = -per_volume * energy;
             match geometry {
@@ -418,10 +436,9 @@ pub fn dipole_correction(
     f: &mut [RVec],
 ) -> GmxResult<(f32, RVec)> {
     check_atoms(x, charge, f)?;
-    let size = diagonal(b)?;
     check_dipole_settings(settings)?;
     let mu = from_debye(dipole);
-    let field = SurfaceField::new(settings, mu, charge_sum, size[0] * size[1] * size[2]);
+    let field = SurfaceField::new(settings, mu, charge_sum, settings.volume(b)?);
     if field.coefficient == 0.0 {
         return Ok((0.0, [0.0; 3]));
     }
@@ -456,9 +473,8 @@ pub fn dipole_correction_perturbed(
     f: &mut [RVec],
 ) -> GmxResult<(f32, f32, RVec)> {
     charge.iter().try_for_each(|charge| check_atoms(x, charge, f))?;
-    let size = diagonal(b)?;
     check_dipole_settings(settings)?;
-    let volume = size[0] * size[1] * size[2];
+    let volume = settings.volume(b)?;
     let mu = dipole.map(from_debye);
     let fields: [_; 2] =
         std::array::from_fn(|s| SurfaceField::new(settings, mu[s], charge_sum[s], volume));

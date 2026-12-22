@@ -298,6 +298,7 @@ fn plain_ewald_and_corrections_are_identical() {
             geometry: if slab { Geometry::ThreeDC } else { Geometry::ThreeD },
             epsilon_r,
             epsilon_surface: g.pick(&[0.0, 1.0, 78.0]),
+            wall_scale: g.pick(&[None, Some(1.0), Some(3.0), Some(2.7)]),
         };
         let mu: RVec = std::array::from_fn(|d| {
             let m: f64 = s.x.iter().zip(&s.q).map(|(x, q)| f64::from(x[d] * q)).sum();
@@ -308,8 +309,15 @@ fn plain_ewald_and_corrections_are_identical() {
         let mut f = vec![[0.0; 3]; s.x.len()];
         let (e, v) =
             ewald::dipole_correction(&s.x, &s.q, qsum, mu, &s.b, &settings, &mut f).unwrap();
-        let (e2, v2, f2) =
-            oracle::ewald_dipole(&input, slab, settings.epsilon_surface, qsum, mu).unwrap();
+        let (e2, v2, f2) = oracle::ewald_dipole(
+            &input,
+            slab,
+            settings.epsilon_surface,
+            settings.wall_scale,
+            qsum,
+            mu,
+        )
+        .unwrap();
         assert_eq!(e.to_bits(), e2.to_bits(), "round {round} {settings:?}");
         assert_eq!(v, v2, "round {round} {settings:?}");
         assert_eq!(f, f2, "round {round} {settings:?}");
@@ -342,15 +350,25 @@ fn perturbed_ewald_is_identical() {
         let sum = |q: &[f32]| q.iter().map(|&q| f64::from(q)).sum::<f64>();
         let qsum = charge.map(|q| g.pick(&[sum(q), 0.0, 9e-5, 2e-4]));
         let epsilon_surface = g.pick(&[0.0, 1.0, 78.0]);
-        let perturbation =
-            EwaldPerturbation { charge_b: &charge_b, lambda, qsum, dipole, slab, epsilon_surface };
+        let wall_scale = g.pick(&[None, Some(1.0), Some(3.0), Some(2.7)]);
+        let perturbation = EwaldPerturbation {
+            charge_b: &charge_b,
+            lambda,
+            qsum,
+            dipole,
+            slab,
+            epsilon_surface,
+            wall_scale,
+        };
+        let mut long = s.b;
+        long[2][2] *= wall_scale.unwrap_or(1.0);
         let input = PmeInput { epsilon_r, ..s.input() };
         let ([sum, net, surface], [f, f_surface]) =
             oracle::ewald_perturbed(&input, &perturbation).unwrap();
         let n = s.x.len();
         let mut ours = vec![[0.0; 3]; n];
         let (e, dvdl, v) = ewald::ewald_reciprocal_perturbed(
-            &s.x, charge, lambda, &s.b, s.grid, s.beta, epsilon_r, &mut ours,
+            &s.x, charge, lambda, &long, s.grid, s.beta, epsilon_r, &mut ours,
         )
         .unwrap();
         assert_eq!(bits(&[e, 0.0 + dvdl]), bits(&[sum.0, sum.1]), "round {round}");
@@ -361,7 +379,7 @@ fn perturbed_ewald_is_identical() {
         // Upstream adds dV/dλ to zero, which has no sign then.
         assert_eq!(bits(&[e, 0.0 + dvdl, v]), bits(&[net.0, net.1, net.2[0][0]]), "round {round}");
         let geometry = if slab { Geometry::ThreeDC } else { Geometry::ThreeD };
-        let settings = DipoleSettings { geometry, epsilon_r, epsilon_surface };
+        let settings = DipoleSettings { geometry, epsilon_r, epsilon_surface, wall_scale };
         let mut ours = vec![[0.0; 3]; n];
         let (e, dvdl, v) = ewald::dipole_correction_perturbed(
             &s.x, charge, qsum, dipole, lambda, &s.b, &settings, &mut ours,

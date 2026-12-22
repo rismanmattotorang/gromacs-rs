@@ -36,7 +36,7 @@
 
 //! All forces of a step, with the energies and the virial (`do_force`).
 //!
-//! The order is that of upstream on one rank without a GPU: short-range non-bonded, listed,
+//! The order is that of upstream on one rank without a GPU: short-range non-bonded, walls, listed,
 //! long-range, dispersion correction, applied field. Forces whose virial is not that of
 //! pairs (the grid, position restraints, the field) are kept apart in a step that needs the
 //! virial. Then the forces on virtual sites are spread, the virial is put together and the
@@ -52,10 +52,15 @@
 //! With free-energy perturbation dV/dλ and the energies at foreign λ are computed together
 //! with the energies.
 //!
-//! Not ported, and refused by [`ForceCalculator::new`]: multiple time steps, walls,
-//! pulling, AWH, enforced rotation, P3M, a finite permittivity at the surface (it needs
-//! whole molecules), boxes that are not periodic in all dimensions, shells, test-particle insertion, density-guided simulation, QM/MM, Colvars and neural
-//! network potentials. Essential dynamics and interactive MD are options of `mdrun`.
+//! Between two walls the box is periodic in x and y only, and long-range interactions are
+//! computed in a box that `wall_ewald_zfac` makes longer. `grompp` refuses other boxes that are
+//! not periodic in all dimensions.
+//!
+//! Not ported, and refused by [`ForceCalculator::new`]: multiple time steps, pulling, AWH,
+//! enforced rotation, P3M, a finite permittivity at the surface (it needs whole molecules),
+//! boxes that are not periodic in all dimensions without two walls, shells, test-particle
+//! insertion, density-guided simulation, QM/MM, Colvars and neural network potentials.
+//! Essential dynamics and interactive MD are options of `mdrun`.
 
 use gmx_bonded::distance_restraints::{
     DistanceHistory, DistanceRestraintSettings, DistanceRestraints,
@@ -66,6 +71,7 @@ use gmx_bonded::orientation_restraints::{
 };
 use gmx_bonded::pairs::PairTable;
 use gmx_bonded::posres::{RefCoordScaling, RestraintFrame};
+use gmx_bonded::table_files::WallTable;
 use gmx_bonded::{BondedTables, Flavor};
 use gmx_constraints::vsite::{VirtualSites, VsiteVirial};
 use gmx_core::pbc::{Pbc, PbcType, calc_shifts, ivec_to_shift_index, put_atoms_in_box};
@@ -98,6 +104,7 @@ use crate::energy::integrator;
 use crate::lambda::{Lambdas, initial_lambdas};
 use crate::leapfrog::bad;
 use crate::virial::calc_vir;
+use crate::walls::{WallOutput, Walls};
 
 mod free_energy;
 use free_energy::Perturbation;
@@ -209,6 +216,7 @@ impl SearchedPairs {
 /// (`t_forcerec`).
 #[derive(Debug, Clone)]
 pub struct ForceCalculator {
+    pbc_type: PbcType,
     /// Velocities of the box vectors.
     deform: Matrix3,
     top: LocalTopology,
@@ -233,6 +241,9 @@ pub struct ForceCalculator {
     epsilon_r: f32,
     surface: Option<DipoleSettings>,
     dispersion: Option<DispersionCorrection>,
+    walls: Option<Walls>,
+    /// How much longer the box is for long-range interactions.
+    ewald_box_scale: Option<f32>,
     vsites: VirtualSites,
     refcoord_scaling: RefCoordScaling,
     restraint_com: [Vec<RVec>; 2],
@@ -267,12 +278,20 @@ fn check_list_radius(rlist: f32, constants: &InteractionConstants) -> GmxResult<
     Err(bad("the radius of the pair list is shorter than a cut-off"))
 }
 
+/// Periodic in all dimensions, or between two walls (`inputrecPbcXY2Walls`).
+fn has_supported_box(ir: &InputRec) -> bool {
+    match ir.nwall {
+        0 => ir.pbc_type == PbcType::Xyz as i32,
+        2 => ir.pbc_type == PbcType::XY as i32,
+        _ => false,
+    }
+}
+
 /// Refuses what the module does not have.
 fn check_supported(ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
     let params = &ir.params;
     for (used, what) in [
         (ir.use_mts, "a multiple time step"),
-        (ir.nwall != 0, "an interaction with walls"),
         (ir.pull, "pulling"),
         (ir.do_awh, "AWH"),
         (ir.rot, "enforced rotation"),
@@ -286,8 +305,8 @@ fn check_supported(ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
         (matches!(ir.e_i, integrator::TPI | integrator::TPIC), "test-particle insertion"),
         (mtop.atoms().any(|a| a.atom.ptype == ParticleType::Shell), "a shell particle"),
         ((mtop.ffparams.reppow - 12.0).abs() > 1e-10, "a repulsion power other than 12"),
-        // `grompp` wants walls for the others.
-        (ir.pbc_type != 0, "a box that is not periodic in all dimensions"),
+        // `grompp` refuses these.
+        (!has_supported_box(ir), "a box that is not periodic, without two walls,"),
         (mtop.ffparams.functype.first() == Some(&F::BuckinghamShortRange), "Buckingham"),
     ] {
         if used {
@@ -389,13 +408,13 @@ impl ForceCalculator {
     /// # Errors
     /// `NotImplemented` for what the module description names; `InvalidInput` or
     /// `InconsistentInput` for settings and topologies that make no sense, and for tabulated
-    /// bonded interactions, which [`ForceCalculator::with_tables`] is for.
+    /// interactions, which [`ForceCalculator::with_tables`] is for.
     pub fn new(ir: &InputRec, mtop: &Mtop, x: &[RVec]) -> GmxResult<Self> {
-        Self::with_tables(ir, mtop, x, BondedTables::default())
+        Self::with_tables(ir, mtop, x, BondedTables::default(), Vec::new())
     }
 
     /// As [`ForceCalculator::new`], with tables for bonded interactions
-    /// ([`gmx_bonded::table_files::read_bonded_tables`]).
+    /// ([`gmx_bonded::table_files::read_bonded_tables`]) and for walls ([`crate::walls::read_wall_tables`]).
     ///
     /// # Errors
     /// As [`ForceCalculator::new`], and `InvalidInput` when a table is missing.
@@ -404,6 +423,7 @@ impl ForceCalculator {
         mtop: &Mtop,
         x: &[RVec],
         bonded_tables: BondedTables,
+        wall_tables: Vec<Vec<WallTable>>,
     ) -> GmxResult<Self> {
         check_supported(ir, mtop)?;
         check_tables(mtop, &bonded_tables)?;
@@ -457,6 +477,7 @@ impl ForceCalculator {
             return Err(bad("an atom type without parameters"));
         }
         let nbfp = nonbonded_parameters(num_types, false, &mtop.ffparams.iparams)?;
+        let walls = Walls::new(ir, &nbfp, num_types, num_energy_groups, wall_tables)?;
         let has_lj = atom_type
             .iter()
             .map(|&t| nbfp[2 * num_types * t as usize..][..2 * num_types].iter().any(|&c| c != 0.0))
@@ -492,6 +513,7 @@ impl ForceCalculator {
             geometry,
             epsilon_r: ir.epsilon_r,
             epsilon_surface: ir.epsilon_surface,
+            wall_scale: walls.as_ref().map(|_| ir.wall_ewald_zfac),
         });
         let kind = DispersionCorrectionType::from_i32(ir.e_disp_corr)?;
         let dispersion = if kind == DispersionCorrectionType::No {
@@ -509,6 +531,8 @@ impl ForceCalculator {
         let restraints = mtop.ftype_count(F::PositionRestraints)
             + mtop.ftype_count(F::FlatBottomedPositionRestraints);
         Ok(Self {
+            pbc_type: if walls.is_some() { PbcType::XY } else { PbcType::Xyz },
+            ewald_box_scale: walls.as_ref().map(|_| ir.wall_ewald_zfac),
             deform: ir.deform,
             energy_group,
             num_energy_groups,
@@ -520,7 +544,10 @@ impl ForceCalculator {
             rlist: ir.rlist,
             pair_table: PairTable::plain(ir.rlist + ir.tabext, mtop.ffparams.reppow)?,
             bonded_tables,
-            separate_virial: long_range.is_some() || restraints > 0 || field.is_some(),
+            separate_virial: long_range.is_some()
+                || restraints > 0
+                || field.is_some()
+                || walls.is_some(),
             long_range,
             lj_grid,
             lj_rule,
@@ -528,6 +555,7 @@ impl ForceCalculator {
             epsilon_r: ir.epsilon_r,
             surface,
             dispersion,
+            walls,
             vsites: VirtualSites::new(&top.il, &mtop.ffparams.iparams, n)?,
             refcoord_scaling: RefCoordScaling::from_i32(ir.refcoord_scaling)
                 .ok_or_else(|| bad("the scaling of reference coordinates is unknown"))?,
@@ -661,7 +689,7 @@ impl ForceCalculator {
             return Ok(());
         }
         let mut inside = x.to_vec();
-        put_atoms_in_box(PbcType::Xyz, b, &mut inside, None)?;
+        put_atoms_in_box(self.pbc_type, b, &mut inside, None)?;
         // How often each box vector was added; the last component has only the last vector.
         let shifts = x
             .iter()
@@ -733,7 +761,25 @@ impl ForceCalculator {
         add_group_energies(energies, PairEnergy::CoulombShortRange, &nonbonded.coulomb);
         add_group_energies(energies, PairEnergy::LennardJonesShortRange, &nonbonded.vdw);
 
-        let pbc = Pbc::new(PbcType::Xyz, b)?;
+        let apart = step.virial && self.separate_virial;
+        let mut direct = if apart { vec![[0.0; 3]; n] } else { Vec::new() };
+        let mut direct_virial = [[0.0; 3]; 3];
+        if let Some(walls) = &self.walls {
+            let to = WallOutput {
+                energies: &mut energies.group_pairs[PairEnergy::LennardJonesShortRange as usize],
+                num_groups: self.num_energy_groups,
+                f: if apart { &mut direct } else { &mut out.f },
+            };
+            let types = (&self.atom_type[..], self.perturbation.as_ref().and_then(|p| p.types_b()));
+            let (virial, dvdl) =
+                walls.calculate(b, x, types, self.lambda[VDW], &self.energy_group, to)?;
+            if step.virial {
+                direct_virial[2][2] += virial;
+            }
+            energies.dvdl_linear[VDW] += f64::from(dvdl);
+        }
+
+        let pbc = Pbc::new(self.pbc_type, b)?;
         if let Some(restraints) = &mut self.orientation_restraints {
             let iparams = &self.ffparams.iparams;
             energies.term[F::OrientationRestraintDeviations.index()] =
@@ -757,9 +803,9 @@ impl ForceCalculator {
             }
         }
 
-        let apart = step.virial && self.separate_virial;
-        let mut direct = if apart { self.listed.f_restraints.clone() } else { Vec::new() };
-        let mut direct_virial = [[0.0; 3]; 3];
+        if apart {
+            add(&mut direct, &self.listed.f_restraints);
+        }
         if step.virial {
             for d in 0..3 {
                 direct_virial[d][d] += self.listed.restraint_virial[d];
@@ -810,11 +856,19 @@ impl ForceCalculator {
     /// `doPairSearch`.
     fn search(&mut self, b: &Matrix3, x: &mut [RVec], v: Option<&mut [RVec]>) -> GmxResult<()> {
         let deforms = self.deform != [[0.0; 3]; 3];
-        put_atoms_in_box(PbcType::Xyz, b, x, v.filter(|_| deforms).map(|v| (&self.deform, v)))?;
+        put_atoms_in_box(self.pbc_type, b, x, v.filter(|_| deforms).map(|v| (&self.deform, v)))?;
         if let Some(graph) = &self.graph {
-            self.whole_shifts = graph.shifts(PbcType::Xyz, b, x)?.0;
+            self.whole_shifts = graph.shifts(self.pbc_type, b, x)?.0;
         }
         self.search_in_box(b, x.to_vec(), Vec::new())
+    }
+
+    /// The number of energy groups of pairs of atoms. If there is only one next to those of the
+    /// walls, energies are summed as without groups; otherwise those of the walls stay in the
+    /// matrix, without atoms.
+    fn num_atom_groups(&self) -> usize {
+        let of_walls = if self.walls.is_some() { 2 } else { 0 };
+        if self.num_energy_groups - of_walls == 1 { 1 } else { self.num_energy_groups }
     }
 
     /// Makes the pair list for positions in the box.
@@ -824,16 +878,17 @@ impl ForceCalculator {
             has_charge: &self.has_charge,
             exclusions: &self.top.excls,
         };
-        let mut list = atom_pair_list(&x, PbcType::Xyz, b, self.rlist, &atoms)?;
+        let mut list = atom_pair_list(&x, self.pbc_type, b, self.rlist, &atoms)?;
         let perturbed = match &self.perturbation {
             Some(p) => p.take_pairs(
                 &mut list,
                 &x,
+                self.pbc_type,
                 b,
                 self.rlist,
                 &self.top.excls,
                 &self.energy_group,
-                self.num_energy_groups,
+                self.num_atom_groups(),
             )?,
             None => PerturbedList::default(),
         };
@@ -877,7 +932,7 @@ impl ForceCalculator {
             GmxError::InconsistentInput("the first step needs a pair search".to_owned())
         })?;
         let shifted = pairs.positions(b, x);
-        let mut out = KernelOutput::new(x.len(), self.num_energy_groups);
+        let mut out = KernelOutput::new(x.len(), self.num_atom_groups());
         let atoms = KernelAtoms {
             x: shifted.as_deref().unwrap_or(x),
             charge: &self.charge,
@@ -929,7 +984,7 @@ impl ForceCalculator {
         };
         let frame = RestraintFrame {
             pbc,
-            pbc_type: PbcType::Xyz,
+            pbc_type: self.pbc_type,
             box_: b,
             scaling: self.refcoord_scaling,
             com_a: &self.restraint_com[0],
@@ -970,6 +1025,10 @@ impl ForceCalculator {
         energies: &mut EnergyData,
     ) -> GmxResult<()> {
         let Some(long_range) = &self.long_range else { return Ok(()) };
+        let mut long_box = *b;
+        if let Some(scale) = self.ewald_box_scale {
+            long_box[2].iter_mut().for_each(|c| *c *= scale);
+        }
         let (coulomb, vdw) = (&self.constants.coulomb, &self.constants.vdw);
         let wanted = step.energy || step.virial;
         let mut add_virial = |v: [[f64; 3]; 3]| {
@@ -1016,6 +1075,7 @@ impl ForceCalculator {
                 add_virial(diagonal(v));
             }
             let beta = coulomb.ewald_coeff;
+            // As upstream with the box as it is (F-131).
             let (energy, slope, v) =
                 charge_correction_perturbed(charge_sums, lambda_q, b, beta, self.epsilon_r)?;
             correction += energy;
@@ -1024,7 +1084,7 @@ impl ForceCalculator {
         }
         match long_range {
             LongRange::Ewald(kmax) => {
-                let (beta, eps) = (coulomb.ewald_coeff, self.epsilon_r);
+                let (b, beta, eps) = (&long_box, coulomb.ewald_coeff, self.epsilon_r);
                 let (energy, slope, v) = if state_b.is_some() {
                     let charge = [&self.charge[..], charge_b];
                     ewald_reciprocal_perturbed(x, charge, lambda_q, b, *kmax, beta, eps, f)?
@@ -1037,7 +1097,7 @@ impl ForceCalculator {
                 add_virial(v.map(|row| row.map(f64::from)));
             }
             LongRange::Pme(pme) => {
-                let atoms = pme.place(x, b)?;
+                let atoms = pme.place(x, &long_box)?;
                 if coulomb.type_ == CoulombType::Ewald {
                     let (beta, eps) = (coulomb.ewald_coeff, self.epsilon_r);
                     let mut states = MeshStates::new(charges.len(), lambda_q, wanted);
@@ -1163,13 +1223,14 @@ fn add_listed_energies(energies: &mut EnergyData, listed: &ListedOutput) {
     }
 }
 
-/// Adds energies between groups; those of `i` and `j` may stand in either place.
+/// Adds energies between groups; those of `i` and `j` may stand in either place. `e` can be
+/// for fewer groups than there are, the first ones.
 fn add_group_energies(energies: &mut EnergyData, pair: PairEnergy, e: &[f32]) {
-    let n = energies.num_groups;
+    let (n, num_from) = (energies.num_groups, e.len().isqrt());
     let to = &mut energies.group_pairs[pair as usize];
-    for i in 0..n {
-        for j in 0..n {
-            to[i.min(j) * n + i.max(j)] += e[i * n + j];
+    for i in 0..num_from {
+        for j in 0..num_from {
+            to[i.min(j) * n + i.max(j)] += e[i * num_from + j];
         }
     }
 }

@@ -61,6 +61,7 @@ mod sys {
             box9: *const f32,
             epsilon_r: f32,
             epsilon_surface: f32,
+            wall_scale: f32,
             qsum: f64,
             mu3: *const f32,
             x3: *const f32,
@@ -76,6 +77,7 @@ mod sys {
             beta: f32,
             epsilon_r: f32,
             epsilon_surface: f32,
+            wall_scale: f32,
             lambda: f32,
             qsum2: *const f64,
             mu6: *const f32,
@@ -328,6 +330,7 @@ pub fn ewald_dipole(
     input: &PmeInput<'_>,
     slab: bool,
     epsilon_surface: f32,
+    wall_scale: Option<f32>,
     qsum: f64,
     dipole: RVec,
 ) -> GmxResult<(f32, RVec, Vec<RVec>)> {
@@ -346,6 +349,7 @@ pub fn ewald_dipole(
             input.box_.as_ptr().cast(),
             input.epsilon_r,
             epsilon_surface,
+            wall_scale.unwrap_or(0.0),
             qsum,
             dipole.as_ptr(),
             input.x.as_ptr().cast(),
@@ -375,6 +379,8 @@ pub struct EwaldPerturbation<'a> {
     pub slab: bool,
     /// Permittivity at the surface.
     pub epsilon_surface: f32,
+    /// Between two walls, how many times longer the cell of the Ewald sum is.
+    pub wall_scale: Option<f32>,
 }
 
 /// Energy, dV/dλ and virial of the reciprocal sum, of the net charge and of the dipole, and
@@ -413,6 +419,7 @@ pub fn ewald_perturbed(
             input.beta,
             input.epsilon_r,
             p.epsilon_surface,
+            p.wall_scale.unwrap_or(0.0),
             p.lambda,
             p.qsum.as_ptr(),
             p.dipole.as_ptr().cast(),

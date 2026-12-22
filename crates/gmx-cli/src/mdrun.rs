@@ -62,14 +62,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gmx_bonded::table_files::{TableKind, TableReport, read_bonded_tables};
-use gmx_core::pbc::PbcType;
 use gmx_core::{GmxError, GmxResult, RVec};
 use gmx_integrate::dynamics::{
     Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice,
     TrajectoryFrame, writes_dhdl_file,
 };
 use gmx_integrate::energy::dhdl::dhdl_header;
-use gmx_integrate::list_tuning::{PLAIN_CLUSTERS, tune_pair_list};
+use gmx_integrate::list_tuning::{PLAIN_CLUSTERS, pbc_type, tune_pair_list};
+use gmx_integrate::walls::read_wall_tables;
 use gmx_io::cpt::{Checkpoint, OutputFile};
 use gmx_io::ctext::format_general;
 use gmx_io::edr::{self, EdrFrame};
@@ -87,7 +87,7 @@ use gmx_topology::whole::make_molecules_whole;
 
 use crate::options::{Kind, Opt, Options, help, say};
 
-const OPTIONS: [Opt; 30] = [
+const OPTIONS: [Opt; 31] = [
     Opt { name: "s", kind: Kind::Value(Some("topol.tpr")), help: "run input" },
     Opt { name: "cpi", kind: Kind::OptionalValue("state.cpt"), help: "checkpoint to go on from" },
     Opt { name: "o", kind: Kind::Value(Some("traj.trr")), help: "trajectory" },
@@ -97,6 +97,7 @@ const OPTIONS: [Opt; 30] = [
     Opt { name: "e", kind: Kind::Value(Some("ener.edr")), help: "energies" },
     Opt { name: "dhdl", kind: Kind::Value(Some("dhdl.xvg")), help: "dH/dlambda and energies" },
     Opt { name: "g", kind: Kind::Value(Some("md.log")), help: "log" },
+    Opt { name: "table", kind: Kind::Value(None), help: "table_*_*.xvg are those of walls" },
     Opt { name: "tableb", kind: Kind::Values(None), help: "tables of bonded interactions" },
     Opt { name: "deffnm", kind: Kind::Value(None), help: "name for all files not given" },
     Opt { name: "nsteps", kind: Kind::Value(Some("-2")), help: "steps, -1: no end, -2: input" },
@@ -650,12 +651,13 @@ fn library_file(name: &str) -> PathBuf {
 fn describe_table(t: &TableReport) -> String {
     let general = |v: f64| format_general(v, 6, false);
     let mut out = format!("Read user tables from {} with {} data points.\n", t.file, t.points);
-    if t.kind == TableKind::Bond {
+    if matches!(t.kind, TableKind::Bond | TableKind::Wall) {
         out += &format!("Tabscale = {} points/nm\n", general(t.scale));
     }
-    if let Some((start, end, fitted)) = t.forces_made {
+    for &(k, start, end, fitted) in &t.forces_made {
         out += &format!(
-            "Generating forces for table 1, boundary conditions: V''' at {}, {} at {}\n",
+            "Generating forces for table {}, boundary conditions: V''' at {}, {} at {}\n",
+            k + 1,
             general(start),
             if fitted { "V'''" } else { "V'=0" },
             general(end)
@@ -667,11 +669,11 @@ fn describe_table(t: &TableReport) -> String {
     out
 }
 
-/// A warning about forces that are not those of the potential.
-fn table_warning(t: &TableReport) -> Option<String> {
-    t.deviation.map(|(n, percent)| {
+/// Warnings about forces that are not those of the potential.
+fn table_warnings(t: &TableReport) -> impl Iterator<Item = String> {
+    t.deviation.iter().map(|(k, n, percent)| {
         format!(
-            "\nWARNING: For the {n} non-zero entries for table 0 in {} the forces deviate on \
+            "\nWARNING: For the {n} non-zero entries for table {k} in {} the forces deviate on \
              average {percent}% from minus the numerical derivative of the potential\n\n",
             t.file
         )
@@ -756,11 +758,24 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     let table_files: Vec<String> = options
         .value("tableb")
         .map_or_else(Vec::new, |v| v.split(' ').map(str::to_owned).collect());
-    let (bonded_tables, tables) = read_bonded_tables(&mtop, &table_files, |file| {
+    let read_table = |file: &str| {
         let path = library_file(file);
         xvg::read(&std::fs::read(&path).map_err(failed("read", &path))?)
-    })?;
-    let dynamics_options = DynamicsOptions { bonded_tables, ..DynamicsOptions::default() };
+    };
+    let wall_file = options.value("table").unwrap_or("table.xvg");
+    if options.value("table").is_some() && !library_file(wall_file).exists() {
+        // It only gives the names of the others, but upstream wants to have it.
+        return Err(invalid(format!("File '{wall_file}' does not exist or is not accessible.")));
+    }
+    let (wall_tables, mut tables) = read_wall_tables(run_input, &mtop, wall_file, read_table)?;
+    let reading_walls = (!wall_tables.is_empty()).then(|| {
+        let (groups, walls) = (wall_tables[0].len(), wall_tables.len());
+        format!("Reading user tables for {groups} energy groups with {walls} walls\n")
+    });
+    let (bonded_tables, of_bonds) = read_bonded_tables(&mtop, &table_files, read_table)?;
+    tables.extend(of_bonds);
+    let dynamics_options =
+        DynamicsOptions { bonded_tables, wall_tables, ..DynamicsOptions::default() };
 
     // Everything is tried without output first, so that no file changes for a run that
     // cannot start.
@@ -858,9 +873,12 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         files.log(&message)?;
         say(files.messages, &message)?;
     }
+    if let Some(text) = reading_walls {
+        files.log(&text)?;
+    }
     for table in &tables {
         files.log(&describe_table(table))?;
-        if let Some(warning) = table_warning(table) {
+        for warning in table_warnings(table) {
             files.log(&warning)?;
             say(files.messages, &warning)?;
         }
@@ -999,7 +1017,7 @@ fn write_structure(files: &mut Files<'_>, ir: &InputRec, mtop: &Mtop) -> GmxResu
     let Some(state) = files.last.take() else { return Ok(()) };
     let (mut x, b) = (state.x, state.barostat.box_);
     if !ir.periodic_mols && ir.deform == [[0.0; 3]; 3] {
-        make_molecules_whole(mtop, PbcType::Xyz, &b, &mut x, None)?;
+        make_molecules_whole(mtop, pbc_type(ir)?, &b, &mut x, None)?;
     }
     let atoms: Vec<GroAtom> = mtop
         .residue_of_atoms()

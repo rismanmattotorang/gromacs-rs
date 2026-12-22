@@ -129,4 +129,6 @@ pub mod tuning;
 pub mod update;
 #[cfg(gmx_oracle)]
 pub mod vsite;
+#[cfg(gmx_oracle)]
+pub mod walls;
 pub mod whole;

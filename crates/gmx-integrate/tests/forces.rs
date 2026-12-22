@@ -164,7 +164,7 @@ fn tabulated_interactions_need_their_table() {
         let mut between = InteractionLists::default();
         between[F::TabulatedBondsNoCoupling].iatoms = vec![first + i as i32, 0, 3];
         s.mtop.intermolecular_ilist = Some(between);
-        let with = ForceCalculator::with_tables(&s.ir, &s.mtop, &s.x, tables.clone());
+        let with = ForceCalculator::with_tables(&s.ir, &s.mtop, &s.x, tables.clone(), Vec::new());
         assert_eq!(with.is_ok(), there, "{:?}", with.err());
         assert!(ForceCalculator::new(&s.ir, &s.mtop, &s.x).is_err());
     }

@@ -608,7 +608,7 @@ symbols = ["PmeSolve::solveCoulombYZX", "PmeSolve::solveLJYZX"]
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "Sums in double precision (F-48). P3M and scaling for walls are not ported. Not benchmarked"
+note = "Sums in double precision (F-48). P3M is not ported. The longer cell between walls is made by the caller. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-pme/src/pme.rs"
@@ -626,7 +626,7 @@ symbols = ["do_ewald", "ewald_charge_correction", "ewald_LRcorrection"]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-pme/tests/physics.rs", "crates/gmx-oracle/tests/differential_pme.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "Virials of the corrections as upstream, which are not the derivative of the energy (F-47). Sums in single precision, as T0 requires; an independent check of PME, not meant for runs. Scaling for walls is not ported"
+note = "Virials of the corrections as upstream, which are not the derivative of the energy (F-47). Sums in single precision, as T0 requires; an independent check of PME, not meant for runs. Between walls the background of a net charge has the height of the box (F-131)"
 
 [[item]]
 rust = "crates/gmx-nbnxm/src/dispersion.rs"
@@ -860,7 +860,7 @@ symbols = ["do_force", "doPairSearch", "calc_virial", "postProcessForceWithShift
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/forces.rs", "crates/gmx-integrate/tests/free_energy.rs", "crates/gmx-oracle/tests/whole_systems.rs"]
-note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Free-energy perturbation is in forces/free_energy.rs. Not ported and refused: multiple time steps, walls, pull, AWH, rotation, P3M, epsilon-surface other than 0, tabulated bonded interactions, shells, test-particle insertion, boxes not periodic in all dimensions, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
+note = "one rank, no GPU. T1 against gmx mdrun of the oracle: another order of the pair sum. Free-energy perturbation is in forces/free_energy.rs. Not ported and refused: multiple time steps, pull, AWH, rotation, P3M, epsilon-surface other than 0, shells, test-particle insertion, boxes not periodic in all dimensions without two walls, density-guided simulation, QM/MM, Colvars, neural network potentials. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-prep/src/cpp.rs"
@@ -1088,11 +1088,20 @@ note = "without pulling, AWH, enforced rotation, MiMiC and the modules for speci
 [[item]]
 rust = "crates/gmx-bonded/src/table_files.rs"
 upstream = ["src/gromacs/mdlib/forcerec.cpp", "src/gromacs/tables/forcetable.cpp"]
-symbols = ["make_bonded_tables", "make_bonded_table", "read_tables", "set_forces", "spline_forces", "copy2table"]
+symbols = ["make_bonded_tables", "make_bonded_table", "read_tables", "set_forces", "spline_forces", "copy2table", "make_tables (GMX_MAKETABLES_FORCEUSER)"]
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_table.rs", "crates/gmx-bonded/src/table_files.rs", "crates/gmx-integrate/tests/runs.rs", "crates/gmx-cli/tests/mdrun.rs"]
-note = "for bonded interactions; tables for non-bonded ones are not used with the Verlet scheme"
+note = "for bonded interactions and walls; tables for non-bonded ones are not used with the Verlet scheme"
+
+[[item]]
+rust = "crates/gmx-integrate/src/walls.rs"
+upstream = ["src/gromacs/mdlib/wall.cpp"]
+symbols = ["do_walls", "make_wall_tables", "tableForce", "wall_error"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_walls.rs", "crates/gmx-integrate/src/walls.rs", "crates/gmx-integrate/tests/runs.rs", "crates/gmx-cli/tests/mdrun.rs"]
+note = "findings F-132 and F-133; without energy-group exclusions, which the Verlet scheme does not have. Not benchmarked"
 
 [[item]]
 rust = "crates/gmx-integrate/src/list_tuning.rs"

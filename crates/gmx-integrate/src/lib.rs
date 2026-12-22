@@ -12,6 +12,7 @@
 //! * [`deform`] — continuous deformation of the box;
 //! * [`verlet_buffer`] — the cut-off of the pair list for a tolerance of the energy drift;
 //! * [`list_tuning`] — the pair list and the interval between searches that a run uses;
+//! * [`walls`] — the interaction of atoms with walls;
 //! * [`virial`] — the virial from positions and forces.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -29,6 +30,7 @@ pub mod list_tuning;
 pub mod update;
 pub mod verlet_buffer;
 pub mod virial;
+pub mod walls;
 
 pub use leapfrog::{
     Acceleration, LeapfrogStep, PressureCoupling, SimdUpdate, TemperatureCoupling, do_per_step,

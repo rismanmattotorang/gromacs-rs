@@ -192,6 +192,7 @@ impl Perturbation {
         &self,
         list: &mut PairList,
         x: &[RVec],
+        pbc: PbcType,
         b: &Matrix3,
         rlist: f32,
         exclusions: &ListOfLists,
@@ -203,7 +204,6 @@ impl Perturbation {
         }
         let perturbed = &self.is_perturbed;
         let mut taken = take_perturbed_pairs(list, perturbed, energy_group, num_groups)?;
-        let pbc = PbcType::Xyz;
         let radii = [rlist, perturbed_list_radius(x, pbc, b, rlist)];
         add_distant_exclusions(
             &mut taken,
@@ -293,6 +293,11 @@ impl Perturbation {
             energies.foreign.accumulate(i, total(&mut terms), &dvdl);
         }
         Ok(())
+    }
+
+    /// The types of state B if any atom is perturbed.
+    pub(super) fn types_b(&self) -> Option<&[u32]> {
+        self.any_atom.then_some(&self.atom_type)
     }
 
     pub(super) fn listed(&self) -> ListedPerturbation<'_> {

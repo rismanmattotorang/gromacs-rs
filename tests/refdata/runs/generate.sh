@@ -23,6 +23,7 @@ COMMON="dt=0.002;nsteps=20;nstxout=20;nstvout=20;nstenergy=1;nstcalcenergy=1;nst
 verlet-buffer-tolerance=-1;nstlist=10;rlist=0.9;rcoulomb=0.8;rvdw=0.8;\
 coulombtype=Reaction-Field;epsilon-rf=0;gen-vel=yes;gen-temp=300;gen-seed=1993;ld-seed=1993;\
 nstcomm=10;ref-t=300;tau-t=0.1;tc-grps=System;tau-p=1;ref-p=1;compressibility=4.5e-5"
+PLAIN=$COMMON
 
 # name system "mdp lines separated by ;", which replace those above
 make() {
@@ -49,7 +50,7 @@ make() {
         part=".part0002"
     fi
     "$GMX" -quiet mdrun -s "$name.tpr" -deffnm "$name.run" -ntmpi 1 -ntomp 1 -reprod \
-        ${TABLES:+-tableb $TABLES} \
+        ${TABLES:+-tableb $TABLES} ${WALLS:+-table $WALLS} \
         ${HALF:+-cpi "$name.run.cpt" -noappend} > "$name.md.log" 2>&1 \
         || { echo "FAIL  $name"; tail -30 "$name.md.log"; return 0; }
     cp "$name.tpr" "$OUT/$name.tpr"
@@ -291,5 +292,49 @@ HALF=10
 fep cpt-fep-vv        transformAtoB "integrator=md-vv;tcoupl=v-rescale;init-lambda-state=1;delta-lambda=0.02;nstdhdl=5"
 fep cpt-fep           transformAtoB "init-lambda-state=1;delta-lambda=0.02;nstdhdl=5"
 HALF=""
+
+# Systems between two walls, with some space at both ends: file, space (nm), new file.
+slab() {
+    awk -v space="$2" 'NR == FNR { last = FNR; next }
+        FNR == last { printf "%10.5f%10.5f%10.5f\n", $1, $2, $3 + 2 * space; next }
+        FNR < 3 { print; next }
+        { printf "%s%8.3f%s\n", substr($0, 1, 36), substr($0, 37, 8) + space, substr($0, 45) }' \
+        "$1" "$1" > "$3"
+}
+DB="$ROOT/vendors/gromacs/src/testutils/simulationdatabase"
+mkdir walls
+for sys in spc216 spc-and-methanol; do
+    slab "$DB/$sys.gro" 0.25 "walls/$sys.gro"
+    cp "$DB/$sys.top" "$DB/$sys.ndx" walls/
+done
+SLAB="pbc=xy;nwall=2;wall-density=60 80;ewald-geometry=3dc"
+WATER="$SLAB;wall-atomtype=opls_116 opls_135"
+DB="$WORK/walls"
+COMMON=$PLAIN
+make md-walls         spc216 "integrator=md;$PME;$WATER;tcoupl=v-rescale;nstfout=20"
+make md-walls-ewald   spc-and-methanol "integrator=md;coulombtype=Ewald;fourier-spacing=0.3;$SLAB;wall-atomtype=OW CMet;wall-type=10-4;wall-ewald-zfac=2;energygrps=SOL Methanol;tcoupl=berendsen;pcoupl=c-rescale;pcoupltype=semiisotropic;compressibility=4.5e-5 0;ref-p=1 1;nstpcouple=5"
+make vv-walls         spc216 "integrator=md-vv;$WATER;wall-type=12-6;wall-r-linpot=0.35;tcoupl=nose-hoover;nsttcouple=1;pcoupl=no"
+# The tables have the shape of 9-3 and the size of 12-6 interactions, one without forces.
+for wall in 0 1; do
+    awk -v made="$wall" 'BEGIN { for (i = 0; i <= 300; i++) { r = i * 0.01; s = r < 0.1 ? 0.1 : r
+        d = r < 0.1 ? 0 : 1
+        printf "%.3f 0 0 %.8e %.8e %.8e %.8e\n", r, -30 / s^3, made ? 0 : -90 * d / s^4,
+            5 / s^9, 45 * d / s^10 } }' > "$OUT/table_System_wall$wall.xvg"
+done
+# This file has to be there, too, though it is not used.
+WALLS="$OUT/table.xvg"
+touch "$WALLS"
+make sd-walls-tables  spc216 "integrator=sd;tau-t=1;$PME;$WATER;wall-type=table;energygrps=System;nstfout=20"
+rm "$WALLS"
+WALLS=""
+fep_slab() {
+    [ -d "fep-$2" ] || {
+        cp -R "$ROOT/vendors/gromacs/src/testutils/simulationdatabase/freeenergy/$1" "fep-$2"
+        slab "fep-$2/conf.gro" 0.25 "fep-$2/fep.gro"
+        mv "fep-$2/topol.top" "fep-$2/fep.top"
+    }
+}
+fep_slab coulandvdwtogether-net-charge net-charge-slab
+fep fep-walls         net-charge-slab "$SLAB;wall-atomtype=opls_116 opls_136;nstdhdl=5"
 
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

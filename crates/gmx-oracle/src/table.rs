@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Wrapper over `make_bonded_table` of the pinned GROMACS (`shim/gmxo_table.cpp`).
+//! Wrapper over `make_bonded_table` and `make_tables` of the pinned GROMACS
+//! (`shim/gmxo_table.cpp`).
 
 use core::ffi::{c_char, c_int};
 use std::path::Path;
@@ -30,14 +31,14 @@ pub struct Table {
     pub n: usize,
     /// Points per nm or radian.
     pub scale: f32,
-    /// Four numbers per point.
+    /// Four numbers per point, eight for a wall.
     pub data: Vec<f32>,
     /// What the log has of it.
     pub log: String,
 }
 
-/// Reads a table for bonds (0), angles (1) or dihedrals (2) with up to `most` points. The
-/// inner error is the message of a fatal error.
+/// Reads a table for bonds (0), angles (1), dihedrals (2) or a wall (3) with up to `most`
+/// points. The inner error is the message of a fatal error.
 ///
 /// # Safety
 /// The caller makes sure that the file has a potential or force that is not zero if all forces
@@ -51,7 +52,8 @@ pub unsafe fn bonded_table(
     most: usize,
 ) -> GmxResult<Result<Table, String>> {
     let file = c_path(file)?;
-    let mut data = vec![0.0; 4 * most];
+    let per_point = if angle == 3 { 8 } else { 4 };
+    let mut data = vec![0.0; per_point * most];
     let mut text = vec![0_u8; TEXT];
     let mut scale = 0.0;
     let _guard = serial();
@@ -72,7 +74,7 @@ pub unsafe fn bonded_table(
     let text = String::from_utf8_lossy(&text[..end]).into_owned();
     match usize::try_from(n) {
         Ok(n) => {
-            data.truncate(4 * n);
+            data.truncate(per_point * n);
             Ok(Ok(Table { n, scale, data, log: text }))
         }
         Err(_) if n == -1 => Ok(Err(text)),

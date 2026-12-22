@@ -53,11 +53,12 @@
 use gmx_bonded::BondedTables;
 use gmx_bonded::distance_restraints::DistanceRestraints;
 use gmx_bonded::orientation_restraints::OrientationRestraints;
+use gmx_bonded::table_files::WallTable;
 use gmx_constraints::all::{
     ConstraintAlgorithm, ConstraintReport, ConstraintSettings, ConstraintStep, ConstraintVariable,
     Constraints,
 };
-use gmx_core::pbc::{Pbc, PbcType, correct_box};
+use gmx_core::pbc::{Pbc, correct_box};
 use gmx_core::{GmxResult, Matrix3, RVec};
 use gmx_io::cpt::{Checkpoint, EnergyHistory};
 use gmx_io::edr::{EdrFrame, EnergyName};
@@ -94,6 +95,7 @@ use crate::kinetic::{
 };
 use crate::lambda::{Lambdas, current_lambdas, initial_lambdas};
 use crate::leapfrog::bad;
+use crate::list_tuning::pbc_type;
 use crate::update::{
     BdStep, BoxVelocity, SdStage, SdStep, UpdateAtoms, finish_update, have_partially_frozen_groups,
     sd_constants, update_bd, update_sd, update_vv_positions, update_vv_velocities,
@@ -510,6 +512,8 @@ pub struct DynamicsOptions {
     pub max_constraint_warnings: i32,
     /// Tables for bonded interactions.
     pub bonded_tables: BondedTables,
+    /// Tables of the interaction with walls ([`crate::walls::read_wall_tables`]).
+    pub wall_tables: Vec<Vec<WallTable>>,
 }
 
 impl Default for DynamicsOptions {
@@ -518,6 +522,7 @@ impl Default for DynamicsOptions {
             simd: SimdUpdate::Unfused,
             max_constraint_warnings: 999,
             bonded_tables: BondedTables::default(),
+            wall_tables: Vec::new(),
         }
     }
 }
@@ -620,7 +625,7 @@ fn constraint_settings(ir: &InputRec, options: &DynamicsOptions) -> GmxResult<Co
         average_kinetic: ir.e_i == integrator::VV_AVEK,
         mttk: ir.epc == PressureCoupling::Mttk as i32,
         delta_t: ir.delta_t,
-        pbc_type: PbcType::Xyz,
+        pbc_type: pbc_type(ir)?,
         lincs_iter: size(ir.n_lincs_iter)?,
         lincs_order: size(ir.n_proj_order)?,
         lincs_warn_angle: ir.lincs_warn_angle,
@@ -688,8 +693,9 @@ impl<'a> Dynamics<'a> {
     ) -> GmxResult<Self> {
         check_supported(ir)?;
         let Some(x) = start.x.clone() else { return Err(bad("a run needs positions")) };
-        let forces =
-            ForceCalculator::with_tables(ir, mtop, &x, std::mem::take(&mut options.bonded_tables))?;
+        let bonded_tables = std::mem::take(&mut options.bonded_tables);
+        let wall_tables = std::mem::take(&mut options.wall_tables);
+        let forces = ForceCalculator::with_tables(ir, mtop, &x, bonded_tables, wall_tables)?;
         let mut atoms = Atoms::new(ir, mtop)?;
         let has_perturbation = ir.efep != 0;
         let lambda =
@@ -762,7 +768,7 @@ impl<'a> Dynamics<'a> {
         let com_kind = AtomGroupType::MassCenterVelocityRemoval;
         let com = ComRemoval::new(
             com_mode,
-            com_dimensions(false, false),
+            com_dimensions(ir.nwall > 0, false),
             ir.nstcomm,
             ir.delta_t,
             mtop.groups.groups[com_kind as usize].len(),
@@ -827,7 +833,7 @@ impl<'a> Dynamics<'a> {
             let state = &mut self.state;
             let deformation = self.deform.as_ref().map(|_| (&ir.deform, &mut state.v[..]));
             let b = &state.barostat.box_;
-            make_molecules_whole(self.mtop, PbcType::Xyz, b, &mut state.x, deformation)?;
+            make_molecules_whole(self.mtop, pbc_type(ir)?, b, &mut state.x, deformation)?;
             self.construct_virtual_sites(false)?;
         }
         self.anneal(ir.init_t as f32)?;
@@ -1301,7 +1307,7 @@ impl<'a> Dynamics<'a> {
             return Ok(());
         }
         let state = &mut self.state;
-        let pbc = Pbc::new(PbcType::Xyz, &state.barostat.box_)?;
+        let pbc = Pbc::new(pbc_type(self.ir)?, &state.barostat.box_)?;
         if velocities {
             sites.construct(&mut state.x, &mut state.v, Some(&pbc))
         } else {
@@ -1324,7 +1330,7 @@ impl<'a> Dynamics<'a> {
         }
         let state = &mut self.state;
         if v && !self.forces.virtual_sites().is_empty() {
-            let pbc = Pbc::new(PbcType::Xyz, &state.barostat.box_)?;
+            let pbc = Pbc::new(pbc_type(self.ir)?, &state.barostat.box_)?;
             let sites = self.forces.virtual_sites();
             sites.construct_velocities(&state.x, &mut state.v, Some(&pbc))?;
         }

@@ -88,7 +88,11 @@ fn general(v: f32) -> String {
     format_general(f64::from(v), 6, false)
 }
 
-fn pbc_type(ir: &InputRec) -> GmxResult<PbcType> {
+/// The periodicity of a run.
+///
+/// # Errors
+/// `InvalidInput` for one that does not exist.
+pub fn pbc_type(ir: &InputRec) -> GmxResult<PbcType> {
     [PbcType::Xyz, PbcType::No, PbcType::XY, PbcType::Screw]
         .into_iter()
         .find(|t| *t as i32 == ir.pbc_type)

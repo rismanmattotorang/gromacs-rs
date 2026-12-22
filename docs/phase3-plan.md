@@ -26,9 +26,9 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-11 | done, T0, for one thread: leap-frog, velocity Verlet, SD, BD, all of temperature and pressure coupling, kinetic energy, COM removal, box deformation, virial |
 | 3-7 | pair search done (exact pair set); size of the Verlet buffer done, T0 in `grompp` and, with the choice of `nstlist`, in `mdrun`; lists for perturbed atoms done |
 | 3-8 | done, T0, perturbed atoms with soft cores included. Gate G3b holds for water and argon. A protein in vacuum at an energy minimum exceeds T1 by the rounding explained in F-41, as builds of GROMACS among themselves do (3-14) |
-| 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. P3M and walls are not ported |
+| 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. Between two walls the cell is longer, as upstream. P3M is not ported |
 | 3-12 | done, T0: energy files, checkpoints, energy bookkeeping and output |
-| 3-13 | the forces of a step (`do_force`) done, T1 against `mdrun`; the loop done for `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`: 70 short runs agree with `mdrun` to rounding, 28 of them with free-energy perturbation. Checkpoints done, 15 runs. The command (`gmx-cli`) done for one thread: files, restarts and `-append` work both ways with `gmx mdrun`. Expanded ensembles, pulling and AWH are open |
+| 3-13 | the forces of a step (`do_force`) done, T1 against `mdrun`; the loop done for `md`, `sd`, `bd`, `md-vv` and `md-vv-avek`: 75 short runs agree with `mdrun` to rounding, 29 of them with free-energy perturbation. Systems between two walls (`pbc = xy`, `nwall = 2`) done; `grompp` accepts no other box without full periodicity. Checkpoints done, 15 runs. The command (`gmx-cli`) done for one thread: files, restarts and `-append` work both ways with `gmx mdrun`. Expanded ensembles, pulling and AWH are open |
 | 3-14 | done: [tolerance-calibration.md](tolerance-calibration.md), 14 systems with four builds or kernels of GROMACS and this port |
 
 ## Two oracles

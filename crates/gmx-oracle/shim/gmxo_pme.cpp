@@ -257,13 +257,14 @@ int gmxo_ewald(const int*   k3,
     });
 }
 
-/*! ewald_LRcorrection without perturbation. energy_virial: energy and diagonal of the
+/*! ewald_LRcorrection without perturbation, between walls if wall_scale > 0. energy_virial: energy and diagonal of the
  *  virial. */
 int gmxo_ewald_dipole(int          slab,
                       int          n,
                       const float* box9,
                       float        epsilon_r,
                       float        epsilon_surface,
+                      float        wall_scale,
                       double       qsum,
                       const float* mu3,
                       const float* x3,
@@ -283,7 +284,7 @@ int gmxo_ewald_dipole(int          slab,
         gmx::ForceWithVirial       out(f, true);
         real                       energy = 0, dvdl = 0;
         ewald_LRcorrection(n, comm, 1, 0, epsilon_r, qsums, slab ? EwaldGeometry::ThreeDC : EwaldGeometry::ThreeD,
-                           epsilon_surface, false, 1, gmx::constArrayRefFromArray(q, n), {}, false, x, box,
+                           epsilon_surface, wall_scale > 0, wall_scale, gmx::constArrayRefFromArray(q, n), {}, false, x, box,
                            mus, &out, &energy, 0, &dvdl);
         energy_virial[0] = energy;
         for (int d = 0; d < DIM; d++)
@@ -306,6 +307,7 @@ int gmxo_ewald_dipole(int          slab,
                              float         beta,
                              float         epsilon_r,
                              float         epsilon_surface,
+                             float         wall_scale,
                              float         lambda,
                              const double* qsum2,
                              const float*  mu6,
@@ -335,7 +337,7 @@ int gmxo_ewald_dipole(int          slab,
                     const auto   yes       = FreeEnergyPerturbationType::Yes;
                     const double qsums[2]  = { qsum2[0], qsum2[1] };
                     energy[0]              = do_ewald(
-                            false, 1, epsilon_r, yes, x, f, qA, qB, box, nullptr, n, vir[0], beta, lambda, &dvdl[0], &table);
+                            wall_scale > 0, wall_scale, epsilon_r, yes, x, f, qA, qB, box, nullptr, n, vir[0], beta, lambda, &dvdl[0], &table);
                     energy[1] = ewald_charge_correction(
                             nullptr, epsilon_r, beta, qsums, lambda, box, &dvdl[1], vir[1]);
                     const gmx::RVec mus[2] = { { mu6[0], mu6[1], mu6[2] }, { mu6[3], mu6[4], mu6[5] } };
@@ -350,8 +352,8 @@ int gmxo_ewald_dipole(int          slab,
                                        qsums,
                                        geometry,
                                        epsilon_surface,
-                                       false,
-                                       1,
+                                       wall_scale > 0,
+                                       wall_scale,
                                        qA,
                                        qB,
                                        true,

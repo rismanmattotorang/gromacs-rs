@@ -244,7 +244,8 @@ fn two_states_are_mixed() {
             close(*f, mix(*a, *b), 1e3);
         }
         for (geometry, epsilon_surface) in [(Geometry::ThreeD, 1.0), (Geometry::ThreeDC, 0.0)] {
-            let settings = DipoleSettings { geometry, epsilon_r: 1.0, epsilon_surface };
+            let settings =
+                DipoleSettings { geometry, epsilon_r: 1.0, epsilon_surface, wall_scale: None };
             for sums in [[0.0, 0.0], [0.5, 0.0]] {
                 let one = |q: &[f32], sum: f64| {
                     let mut f = vec![[0.0; 3]; 12];
@@ -302,7 +303,8 @@ fn dipole_correction_derivatives() {
     let volume = 15.0;
     for (geometry, epsilon_surface) in [(Geometry::ThreeD, 1.0), (Geometry::ThreeDC, 0.0)] {
         let (x, q) = system(&mut g, 12, &b);
-        let settings = DipoleSettings { geometry, epsilon_r: 1.0, epsilon_surface };
+        let settings =
+            DipoleSettings { geometry, epsilon_r: 1.0, epsilon_surface, wall_scale: None };
         let run = |x: &[RVec], b: &Matrix3| {
             let mut f = vec![[0.0; 3]; 12];
             let (e, v) =
@@ -409,7 +411,7 @@ fn bad_input_is_refused() {
     for (epsilon_r, epsilon_surface) in [(0.0, 1.0), (f32::NAN, 1.0), (1.0, -0.5), (1.0, f32::NAN)]
     {
         for geometry in [Geometry::ThreeD, Geometry::ThreeDC] {
-            let s = DipoleSettings { geometry, epsilon_r, epsilon_surface };
+            let s = DipoleSettings { geometry, epsilon_r, epsilon_surface, wall_scale: None };
             let mut f = [[0.0; 3]; 2];
             let out = ewald::dipole_correction(&x, &[1.0, -1.0], 0.0, [1.0; 3], &b, &s, &mut f);
             assert!(out.is_err(), "{s:?}");

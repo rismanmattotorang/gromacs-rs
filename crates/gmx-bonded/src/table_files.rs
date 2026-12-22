@@ -34,11 +34,13 @@
 // Ported from: src/gromacs/tables/forcetable.cpp @ ee69e670
 
 //! Tables of bonded interactions from the files that `mdrun -tableb` names
-//! (`make_bonded_tables`, `make_bonded_table`).
+//! (`make_bonded_tables`, `make_bonded_table`), and those of the interaction with walls
+//! (`make_tables`, `make_wall_tables`).
 //!
 //! A file has the coordinate, the potential and the force, or a force that is zero everywhere,
 //! which is then computed from the potential with cubic splines. Angles and dihedrals are in
-//! degrees.
+//! degrees. Files for walls have the potential and force of the charges, the dispersion and
+//! the repulsion; those of the charges are not used.
 //!
 //! Upstream looks at any file; here one whose first coordinates do not grow is an error, as
 //! nothing can be looked up in it.
@@ -63,6 +65,8 @@ pub enum TableKind {
     Angle,
     /// Dihedrals from -180 to 180 degrees.
     Dihedral,
+    /// Distances from a wall in nm.
+    Wall,
 }
 
 /// What is worth telling about a table.
@@ -76,12 +80,13 @@ pub struct TableReport {
     pub points: usize,
     /// Points per nm or degree.
     pub scale: f64,
-    /// The first and last coordinate of the range for which forces were computed, and whether
-    /// the third derivative was fitted at its end, or the force is zero there.
-    pub forces_made: Option<(f64, f64, bool)>,
-    /// If the forces are not those of the potential: number of points that are not zero, and
-    /// their mean deviation in percent.
-    pub deviation: Option<(usize, i64)>,
+    /// For each potential whose forces were computed, which can be only one unless the table is
+    /// for walls: its number, the first and last coordinate of the range, and whether the third
+    /// derivative was fitted at its end, or the force is zero there.
+    pub forces_made: Vec<(usize, f64, f64, bool)>,
+    /// For each potential that the forces do not belong to: its number, how many points are not
+    /// zero, and their mean deviation in percent.
+    pub deviation: Vec<(usize, usize, i64)>,
     /// The table is zero everywhere.
     pub all_zero: bool,
 }
@@ -146,10 +151,14 @@ fn set_forces(h: f64, v: &[f64], f: &mut [f64]) -> GmxResult<(usize, usize, bool
 
 /// `copy2table` for a table of its own.
 fn spline_table(x: &[f64], v: &[f64], f: &[f64]) -> Vec<f32> {
+    spline_points(x, v, f).flatten().map(|c| c as f32).collect()
+}
+
+/// The numbers of each point of a table (`copy2table`).
+fn spline_points(x: &[f64], v: &[f64], f: &[f64]) -> impl Iterator<Item = [f64; 4]> {
     let n = x.len();
-    let mut out = Vec::with_capacity(4 * n);
     let mut h = 0.0;
-    for i in 0..n {
+    (0..n).map(move |i| {
         let g_h = if i + 1 < n {
             h = x[i + 1] - x[i];
             [
@@ -160,9 +169,108 @@ fn spline_table(x: &[f64], v: &[f64], f: &[f64]) -> Vec<f32> {
             // Rounding of an angle can lead there.
             [0.0; 2]
         };
-        out.extend([v[i], -f[i] * h, g_h[0], g_h[1]].map(|c| c as f32));
+        [v[i], -f[i] * h, g_h[0], g_h[1]]
+    })
+}
+
+/// What a file has: the coordinates, the potentials with their forces, and the scale.
+struct Columns {
+    x: Vec<f64>,
+    tables: Vec<[Vec<f64>; 2]>,
+    scale: f64,
+}
+
+/// `read_tables`
+fn read_columns(
+    kind: TableKind,
+    rows: &[Vec<f64>],
+    file: &str,
+) -> GmxResult<(Columns, TableReport)> {
+    let num_tables = if kind == TableKind::Wall { 3 } else { 1 };
+    let (columns, wanted) = (rows.first().map_or(0, Vec::len), 2 * num_tables + 1);
+    if columns != wanted || rows.iter().any(|r| r.len() != wanted) {
+        return Err(invalid(format!(
+            "Trying to read file {file}, but nr columns = {columns}, should be {wanted}"
+        )));
     }
-    out
+    let column = |k: usize| rows.iter().map(|r| r[k]).collect::<Vec<f64>>();
+    let x = column(0);
+    let nx = x.len();
+    let (first, last) = (x[0], x[nx - 1]);
+    let start = if kind == TableKind::Dihedral { -180.0 } else { 0.0 };
+    if matches!(kind, TableKind::Bond | TableKind::Wall) {
+        if first != 0.0 {
+            return Err(invalid(format!(
+                "The first distance in file {file} is {first:.6} nm instead of 0.000000 nm"
+            )));
+        }
+    } else if first != start || last != 180.0 {
+        return Err(invalid(format!(
+            "The angles in file {file} should go from {start:.6} to 180.000000 instead of \
+             {first:.6} to {last:.6}"
+        )));
+    }
+    let scale = (nx - 1) as f64 / (last - first);
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err(invalid(format!("The x values in table file '{file}' do not grow")));
+    }
+    for (i, &[a, b, c]) in x.windows(3).filter_map(<[f64]>::first_chunk).enumerate() {
+        let (dx0, dx1) = (b - a, c - b);
+        if (dx1 - dx0).abs() >= 0.005 * (dx0.abs() + dx1.abs()) {
+            // The points before are looked at first.
+            check_range(&rows[..i + 2], 1, file)?;
+            return Err(invalid(format!(
+                "In table file '{file}' the x values are not equally spaced: {a:.6} {b:.6} {c:.6}"
+            )));
+        }
+    }
+    check_range(rows, num_tables, file)?;
+    let mut report = TableReport {
+        file: file.to_owned(),
+        kind,
+        points: nx,
+        scale,
+        forces_made: Vec::new(),
+        deviation: Vec::new(),
+        all_zero: rows.iter().all(|r| r[1..].iter().all(|&v| v == 0.0)),
+    };
+    let mut tables = Vec::with_capacity(num_tables);
+    for k in 0..num_tables {
+        let (v, mut f) = (column(1 + 2 * k), column(2 + 2 * k));
+        if v.iter().any(|&v| v != 0.0) && f.iter().all(|&f| f == 0.0) {
+            if kind == TableKind::Dihedral {
+                return Err(invalid(
+                    "Force generation for dihedral tables is not (yet) implemented".to_owned(),
+                ));
+            }
+            let h = 1.0 / scale;
+            let (start, end, fitted) = set_forces(h, &v, &mut f)?;
+            report.forces_made.push((k, start as f64 * h, (end - 1) as f64 * h, fitted));
+        } else if let Some((n, mean)) = deviation(&v, &f, scale).filter(|&(_, mean)| mean > 0.2) {
+            // Halves are rounded away from zero.
+            report.deviation.push((k, n, (100.0 * mean).round() as i64));
+        }
+        tables.push([v, f]);
+    }
+    Ok((Columns { x, tables, scale }, report))
+}
+
+/// Refuses values that are too large in the first `num_tables` potentials and their forces. Not
+/// a number is no value either.
+fn check_range(rows: &[Vec<f64>], num_tables: usize, file: &str) -> GmxResult<()> {
+    const LARGEST: f64 = 0.01 * f32::MAX as f64;
+    for k in 0..num_tables {
+        for row in rows {
+            for (what, value) in [("potential", row[1 + 2 * k]), ("force", row[2 + 2 * k])] {
+                if value.is_nan() || value.abs() > LARGEST {
+                    return Err(invalid(format!(
+                        "Out of range {what} value {value} in file '{file}'"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 impl BondedTable {
@@ -172,89 +280,65 @@ impl BondedTable {
     /// # Errors
     /// `InvalidInput` if the file does not have three columns, the coordinates are not those of
     /// `kind` or not equally spaced, values are too large, or forces are missing and cannot be
-    /// computed.
+    /// computed, and for the kind of walls.
     pub fn from_rows(
         kind: TableKind,
         rows: &[Vec<f64>],
         file: &str,
     ) -> GmxResult<(Self, TableReport)> {
-        const LARGEST: f64 = 0.01 * f32::MAX as f64;
-        let columns = rows.first().map_or(0, Vec::len);
-        if columns != 3 || rows.iter().any(|r| r.len() != 3) {
-            return Err(invalid(format!(
-                "Trying to read file {file}, but nr columns = {columns}, should be 3"
-            )));
+        if kind == TableKind::Wall {
+            return Err(invalid(format!("the table {file} is for a wall, not for bonds")));
         }
-        let column = |k: usize| rows.iter().map(|r| r[k]).collect::<Vec<f64>>();
-        let (mut x, v, mut f) = (column(0), column(1), column(2));
-        let nx = x.len();
-        let (first, last) = (x[0], x[nx - 1]);
-        let start = if kind == TableKind::Dihedral { -180.0 } else { 0.0 };
-        if kind == TableKind::Bond {
-            if first != 0.0 {
-                return Err(invalid(format!(
-                    "The first distance in file {file} is {first:.6} nm instead of 0.000000 nm"
-                )));
-            }
-        } else if first != start || last != 180.0 {
-            return Err(invalid(format!(
-                "The angles in file {file} should go from {start:.6} to 180.000000 instead of \
-                 {first:.6} to {last:.6}"
-            )));
-        }
-        let mut scale = (nx - 1) as f64 / (last - first);
-        if !(scale.is_finite() && scale > 0.0) {
-            return Err(invalid(format!("The x values in table file '{file}' do not grow")));
-        }
-        for i in 0..nx {
-            if let Some([a, b, c]) = i.checked_sub(2).and_then(|j| x[j..].first_chunk()) {
-                let (dx0, dx1) = (b - a, c - b);
-                if (dx1 - dx0).abs() >= 0.005 * (dx0.abs() + dx1.abs()) {
-                    return Err(invalid(format!(
-                        "In table file '{file}' the x values are not equally spaced: {a:.6} \
-                         {b:.6} {c:.6}"
-                    )));
-                }
-            }
-            for (what, value) in [("potential", v[i]), ("force", f[i])] {
-                // Not a number is no value either.
-                if value.is_nan() || value.abs() > LARGEST {
-                    return Err(invalid(format!(
-                        "Out of range {what} value {value} in file '{file}'"
-                    )));
-                }
-            }
-        }
-        let mut report = TableReport {
-            file: file.to_owned(),
-            kind,
-            points: nx,
-            scale,
-            forces_made: None,
-            deviation: None,
-            all_zero: v.iter().chain(&f).all(|&v| v == 0.0),
-        };
-        if f.iter().all(|&f| f == 0.0) && !report.all_zero {
-            if kind == TableKind::Dihedral {
-                return Err(invalid(
-                    "Force generation for dihedral tables is not (yet) implemented".to_owned(),
-                ));
-            }
-            let h = 1.0 / scale;
-            let (start, end, fitted) = set_forces(h, &v, &mut f)?;
-            report.forces_made = Some((start as f64 * h, (end - 1) as f64 * h, fitted));
-        } else {
-            report.deviation = deviation(&v, &f, scale).filter(|&(_, mean)| mean > 0.2).map(
-                // Halves are rounded away from zero.
-                |(n, mean)| (n, (100.0 * mean).round() as i64),
-            );
-        }
+        let (Columns { mut x, mut tables, mut scale }, report) = read_columns(kind, rows, file)?;
+        let [v, f] = &mut tables[0];
         if kind != TableKind::Bond {
             x.iter_mut().for_each(|x| *x *= DEG2RAD);
             f.iter_mut().for_each(|f| *f *= RAD2DEG);
             scale *= RAD2DEG;
         }
-        Ok((Self { n: nx, scale: scale as f32, data: spline_table(&x, &v, &f) }, report))
+        Ok((Self { n: x.len(), scale: scale as f32, data: spline_table(&x, v, f) }, report))
+    }
+}
+
+/// The dispersion and repulsion of a wall as functions of the distance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WallTable {
+    /// Points per nm.
+    pub scale: f32,
+    /// Eight numbers per point: value and derivatives of the dispersion and of the repulsion,
+    /// with the factors 1/6 and 1/12.
+    pub data: Vec<f32>,
+}
+
+impl WallTable {
+    /// Makes a table from the rows of a file (`make_tables` with `GMX_MAKETABLES_FORCEUSER`).
+    /// `file` is its name for messages.
+    ///
+    /// # Errors
+    /// As [`BondedTable::from_rows`], for seven columns.
+    pub fn from_rows(rows: &[Vec<f64>], file: &str) -> GmxResult<(Self, TableReport)> {
+        let (Columns { x, tables, scale }, report) = read_columns(TableKind::Wall, rows, file)?;
+        let mut data = vec![0.0; 8 * x.len()];
+        for (k, factor) in [(0, 1.0 / 6.0), (1, 1.0 / 12.0)] {
+            let [v, f] = &tables[k + 1];
+            for (i, point) in spline_points(&x, v, f).enumerate() {
+                let factor = f64::from(factor as f32);
+                let to = &mut data[8 * i + 4 * k..][..4];
+                to.iter_mut().zip(point).for_each(|(to, c)| *to = (factor * c) as f32);
+            }
+        }
+        Ok((Self { scale: scale as f32, data }, report))
+    }
+
+    /// The four numbers of the dispersion and of the repulsion at the point below the distance
+    /// `r`, and the fraction of the interval; `None` beyond the table.
+    #[must_use]
+    pub fn point(&self, r: f32) -> Option<([[f32; 4]; 2], f32)> {
+        let rt = r * self.scale;
+        // Not a number becomes 0, and the fraction stays what it was.
+        let n = rt as usize;
+        let (dispersion, rest) = self.data.get(n.checked_mul(8)?..)?.split_first_chunk()?;
+        Some(([*dispersion, *rest.first_chunk()?], rt - n as f32))
     }
 }
 
@@ -308,7 +392,7 @@ pub fn read_bonded_tables(
             }
         }
         let tables = match kind {
-            TableKind::Bond => &mut out.bond,
+            TableKind::Bond | TableKind::Wall => &mut out.bond,
             TableKind::Angle => &mut out.angle,
             TableKind::Dihedral => &mut out.dihedral,
         };
