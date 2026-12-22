@@ -61,6 +61,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use gmx_bonded::table_files::{TableKind, TableReport, read_bonded_tables};
 use gmx_core::pbc::PbcType;
 use gmx_core::{GmxError, GmxResult, RVec};
 use gmx_integrate::dynamics::{
@@ -70,6 +71,7 @@ use gmx_integrate::dynamics::{
 use gmx_integrate::energy::dhdl::dhdl_header;
 use gmx_integrate::list_tuning::{PLAIN_CLUSTERS, tune_pair_list};
 use gmx_io::cpt::{Checkpoint, OutputFile};
+use gmx_io::ctext::format_general;
 use gmx_io::edr::{self, EdrFrame};
 use gmx_io::gro::{self, GroAtom};
 use gmx_io::kvt::KvtValue;
@@ -78,14 +80,14 @@ use gmx_io::tpr::{self, InputRec};
 use gmx_io::trr::{self, TrrFrame, TrrVecs};
 use gmx_io::xdr::XdrWriter;
 use gmx_io::xtc;
-use gmx_io::xvg::XvgFormat;
+use gmx_io::xvg::{self, XvgFormat};
 use gmx_topology::Mtop;
 use gmx_topology::mtop::AtomGroupType;
 use gmx_topology::whole::make_molecules_whole;
 
 use crate::options::{Kind, Opt, Options, help, say};
 
-const OPTIONS: [Opt; 29] = [
+const OPTIONS: [Opt; 30] = [
     Opt { name: "s", kind: Kind::Value(Some("topol.tpr")), help: "run input" },
     Opt { name: "cpi", kind: Kind::OptionalValue("state.cpt"), help: "checkpoint to go on from" },
     Opt { name: "o", kind: Kind::Value(Some("traj.trr")), help: "trajectory" },
@@ -95,6 +97,7 @@ const OPTIONS: [Opt; 29] = [
     Opt { name: "e", kind: Kind::Value(Some("ener.edr")), help: "energies" },
     Opt { name: "dhdl", kind: Kind::Value(Some("dhdl.xvg")), help: "dH/dlambda and energies" },
     Opt { name: "g", kind: Kind::Value(Some("md.log")), help: "log" },
+    Opt { name: "tableb", kind: Kind::Values(None), help: "tables of bonded interactions" },
     Opt { name: "deffnm", kind: Kind::Value(None), help: "name for all files not given" },
     Opt { name: "nsteps", kind: Kind::Value(Some("-2")), help: "steps, -1: no end, -2: input" },
     Opt { name: "nstlist", kind: Kind::Value(Some("0")), help: "steps between pair searches" },
@@ -633,6 +636,48 @@ fn describe(notice: &Notice) -> String {
     }
 }
 
+/// The path of a file here or in a directory of `GMXLIB` (`findLibraryFile`).
+fn library_file(name: &str) -> PathBuf {
+    let path = PathBuf::from(name);
+    if path.exists() {
+        return path;
+    }
+    let directories = std::env::var_os("GMXLIB").unwrap_or_default();
+    std::env::split_paths(&directories).map(|d| d.join(name)).find(|p| p.exists()).unwrap_or(path)
+}
+
+/// What the log tells of a table that was read (`read_tables`).
+fn describe_table(t: &TableReport) -> String {
+    let general = |v: f64| format_general(v, 6, false);
+    let mut out = format!("Read user tables from {} with {} data points.\n", t.file, t.points);
+    if t.kind == TableKind::Bond {
+        out += &format!("Tabscale = {} points/nm\n", general(t.scale));
+    }
+    if let Some((start, end, fitted)) = t.forces_made {
+        out += &format!(
+            "Generating forces for table 1, boundary conditions: V''' at {}, {} at {}\n",
+            general(start),
+            if fitted { "V'''" } else { "V'=0" },
+            general(end)
+        );
+    }
+    if t.all_zero {
+        out += &format!("\nNOTE: All elements in table {} are zero\n\n", t.file);
+    }
+    out
+}
+
+/// A warning about forces that are not those of the potential.
+fn table_warning(t: &TableReport) -> Option<String> {
+    t.deviation.map(|(n, percent)| {
+        format!(
+            "\nWARNING: For the {n} non-zero entries for table 0 in {} the forces deviate on \
+             average {percent}% from minus the numerical derivative of the potential\n\n",
+            t.file
+        )
+    })
+}
+
 /// Runs `gmx mdrun`.
 ///
 /// # Errors
@@ -708,13 +753,20 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     };
     let with_trajectory = writes(&["nstxout", "nstvout", "nstfout"]);
     let with_compressed = writes(&["nstxout-compressed"]);
-    let dynamics_options = DynamicsOptions::default();
+    let table_files: Vec<String> = options
+        .value("tableb")
+        .map_or_else(Vec::new, |v| v.split(' ').map(str::to_owned).collect());
+    let (bonded_tables, tables) = read_bonded_tables(&mtop, &table_files, |file| {
+        let path = library_file(file);
+        xvg::read(&std::fs::read(&path).map_err(failed("read", &path))?)
+    })?;
+    let dynamics_options = DynamicsOptions { bonded_tables, ..DynamicsOptions::default() };
 
     // Everything is tried without output first, so that no file changes for a run that
     // cannot start.
     match &continuation {
-        Some(c) => Dynamics::resume(c, &mtop, &input.state, dynamics_options, &mut ())?,
-        None => Dynamics::new(&ir, &mtop, &input.state, dynamics_options, &mut ())?,
+        Some(c) => Dynamics::resume(c, &mtop, &input.state, dynamics_options.clone(), &mut ())?,
+        None => Dynamics::new(&ir, &mtop, &input.state, dynamics_options.clone(), &mut ())?,
     };
 
     let with_dhdl = writes_dhdl_file(run_input);
@@ -805,6 +857,13 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
         let message = message + "\n\n";
         files.log(&message)?;
         say(files.messages, &message)?;
+    }
+    for table in &tables {
+        files.log(&describe_table(table))?;
+        if let Some(warning) = table_warning(table) {
+            files.log(&warning)?;
+            say(files.messages, &warning)?;
+        }
     }
     let mut signals = Signals::new(options.switch("reprod"))?;
 

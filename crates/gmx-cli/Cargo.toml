@@ -16,6 +16,7 @@ name = "gmx"
 path = "src/main.rs"
 
 [dependencies]
+gmx-bonded.workspace = true
 gmx-core.workspace = true
 gmx-integrate.workspace = true
 gmx-io.workspace = true

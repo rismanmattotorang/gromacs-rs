@@ -50,6 +50,7 @@
 //! `mdrun` uses another implementation of `md-vv` where it can (the modular simulator).
 //! This is the one that it uses with `GMX_DISABLE_MODULAR_SIMULATOR`.
 
+use gmx_bonded::BondedTables;
 use gmx_bonded::distance_restraints::DistanceRestraints;
 use gmx_bonded::orientation_restraints::OrientationRestraints;
 use gmx_constraints::all::{
@@ -500,18 +501,24 @@ struct Plan {
 }
 
 /// Choices that are not part of the run input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DynamicsOptions {
     /// Rounding of the leap-frog update, see [`SimdUpdate`].
     pub simd: SimdUpdate,
     /// Number of warnings of constraints after which a run stops; 999 upstream
     /// (`GMX_MAXCONSTRWARN`), negative for no limit.
     pub max_constraint_warnings: i32,
+    /// Tables for bonded interactions.
+    pub bonded_tables: BondedTables,
 }
 
 impl Default for DynamicsOptions {
     fn default() -> Self {
-        Self { simd: SimdUpdate::Unfused, max_constraint_warnings: 999 }
+        Self {
+            simd: SimdUpdate::Unfused,
+            max_constraint_warnings: 999,
+            bonded_tables: BondedTables::default(),
+        }
     }
 }
 
@@ -677,11 +684,12 @@ impl<'a> Dynamics<'a> {
         ir: &'a InputRec,
         mtop: &'a Mtop,
         start: &TprState,
-        options: DynamicsOptions,
+        mut options: DynamicsOptions,
     ) -> GmxResult<Self> {
         check_supported(ir)?;
         let Some(x) = start.x.clone() else { return Err(bad("a run needs positions")) };
-        let forces = ForceCalculator::new(ir, mtop, &x)?;
+        let forces =
+            ForceCalculator::with_tables(ir, mtop, &x, std::mem::take(&mut options.bonded_tables))?;
         let mut atoms = Atoms::new(ir, mtop)?;
         let has_perturbation = ir.efep != 0;
         let lambda =

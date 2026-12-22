@@ -49,6 +49,7 @@ make() {
         part=".part0002"
     fi
     "$GMX" -quiet mdrun -s "$name.tpr" -deffnm "$name.run" -ntmpi 1 -ntomp 1 -reprod \
+        ${TABLES:+-tableb $TABLES} \
         ${HALF:+-cpi "$name.run.cpt" -noappend} > "$name.md.log" 2>&1 \
         || { echo "FAIL  $name"; tail -30 "$name.md.log"; return 0; }
     cp "$name.tpr" "$OUT/$name.tpr"
@@ -190,6 +191,29 @@ mv nmr/nmr.gro whole.gro && cp broken/nmr.gro nmr/nmr.gro
 DB="$WORK/nmr"
 make md-nmr-averages  nmr "integrator=md;$NMR;$TAU;disre-weighting=equal"
 mv whole.gro nmr/nmr.gro
+# Tabulated bonds, angles and dihedrals in the same protein. The forces of one of the tables
+# are left to mdrun.
+mkdir tables
+awk 'BEGIN {
+        for (i = 0; i <= 300; i++) { r = i / 100; printf "%.2f %.10g %.10g\n", r, 5 * (r - 0.6) ^ 2, -10 * (r - 0.6) > "tables/table_b0.xvg" }
+        for (i = 0; i <= 300; i++) { r = i / 100; printf "%.2f %.10g 0\n", r, 3 * sin(2 * r + 0.3) > "tables/table_b2.xvg" }
+        d = atan2(0, -1) / 180
+        for (i = 0; i <= 180; i++) printf "%d %.10g %.10g\n", i, cos(i * d), d * sin(i * d) > "tables/table_a1.xvg"
+        for (i = -180; i <= 180; i += 2) printf "%d %.10g %.10g\n", i, 1 + cos(3 * i * d + 1), 3 * d * sin(3 * i * d + 1) > "tables/table_d0.xvg"
+    }'
+awk '/^\[ orientation_restraints/ {
+        print "[ bonds ]\n5 50 8 0 20\n61 70 8 2 7\n40 44 9 2 11\n90 111 9 0 30"
+        print "[ angles ]\n5 30 60 8 1 12\n12 80 99 8 1 25"
+        print "[ dihedrals ]\n5 30 60 90 8 0 8\n21 77 100 130 8 0 14\n" }
+    { print }' nmr/nmr.top > tables/tables.top
+cp nmr/nmr.gro tables/tables.gro
+cp nmr/nmr.ndx tables/tables.ndx
+DB="$WORK/tables"
+TABLES="tables/table_d0.xvg tables/table_a1.xvg tables/table_b2.xvg tables/table_b0.xvg"
+make md-nmr-tables    tables "integrator=md;$NMR"
+[ ! -f "$OUT/md-nmr-tables.tpr" ] || cp $TABLES "$OUT"
+TABLES=""
+DB="$WORK/nmr"
 make vv-nmr           nmr "integrator=md-vv;$NMR;$TAU;disre-weighting=conservative;disre-mixed=yes"
 HALF=10
 make cpt-nmr          nmr "integrator=md;$NMR;$TAU;disre-weighting=conservative"

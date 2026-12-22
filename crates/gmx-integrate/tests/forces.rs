@@ -3,13 +3,14 @@
 //! `crates/gmx-oracle/tests/whole_systems.rs`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 
+use gmx_bonded::{BondedTable, BondedTables};
 use gmx_core::{GmxError, Matrix3, RVec};
 use gmx_integrate::energy::data::EnergyData;
 use gmx_integrate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy};
 use gmx_io::kvt::{KvtObject, KvtValue};
 use gmx_io::tpr::{self, InputRec};
 use gmx_testkit::{Gen, refdata};
-use gmx_topology::{IParams, InteractionFunction as F, Mtop, ParticleType};
+use gmx_topology::{IParams, InteractionFunction as F, InteractionLists, Mtop, ParticleType};
 
 const ALL: ForceStep = ForceStep { search: true, virial: true, energy: true };
 
@@ -146,6 +147,27 @@ fn a_search_must_come_first_and_arrays_must_fit() {
     c.set_list_radius(0.9).unwrap();
     assert_eq!(c.list_radius(), 0.9);
     assert!(c.calculate(later, 0.0, &s.b, &mut x, None, &mut e, &mut out).is_err());
+}
+
+#[test]
+fn tabulated_interactions_need_their_table() {
+    let mut s = system("spc216-rf");
+    let table = BondedTable { n: 2, scale: 1.0, data: vec![0.0; 8] };
+    let tables = BondedTables { bond: vec![BondedTable::default(), table], ..Default::default() };
+    let first = s.mtop.ffparams.iparams.len() as i32;
+    for table in [0, 1, 2] {
+        s.mtop.ffparams.functype.push(F::TabulatedBondsNoCoupling);
+        s.mtop.ffparams.iparams.push(IParams::Tabulated { table, k_a: 1.0, k_b: 1.0 });
+    }
+    // Between molecules, for which upstream reads no table.
+    for (i, there) in [false, true, false].into_iter().enumerate() {
+        let mut between = InteractionLists::default();
+        between[F::TabulatedBondsNoCoupling].iatoms = vec![first + i as i32, 0, 3];
+        s.mtop.intermolecular_ilist = Some(between);
+        let with = ForceCalculator::with_tables(&s.ir, &s.mtop, &s.x, tables.clone());
+        assert_eq!(with.is_ok(), there, "{:?}", with.err());
+        assert!(ForceCalculator::new(&s.ir, &s.mtop, &s.x).is_err());
+    }
 }
 
 /// Atoms can move between two searches, in and out of the box, and the box can change: forces,

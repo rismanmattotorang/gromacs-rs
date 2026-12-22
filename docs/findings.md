@@ -286,3 +286,9 @@ upstream accepts; that is restored.
 | ID | Where upstream | Behaviour | In the port | Test |
 |---|---|---|---|---|
 | F-129 | `increaseNstlist` (`pairlist_tuning.cpp`), `nbnxmPairlistVolumeRadiusIncrease` (`nbnxm_geometry.cpp`) | The size of clusters for the estimate of the pair list is that of the SIMD registers the program is compiled for. The same input can thus run with another `nstlist` on another computer, and so not give the same trajectory, whatever kernels are used. An input with `nstlist = 0` runs with 1. | the sizes of a build without SIMD (4x4) on every computer; 4x8 can be chosen in the library | `differential_tuning.rs`, `gmx-cli/tests/mdrun.rs` |
+
+## Phase 3: tables of bonded interactions (2026-12-22)
+
+| ID | Where upstream | Behaviour | In the port | Test |
+|---|---|---|---|---|
+| F-130 | `count_tables` (`forcerec.cpp`), `bonded_tab` (`bonded.cpp`) | Tables are read for the interactions in molecules only. A tabulated interaction in `[ intermolecular_interactions ]` uses a table that is not there, unless one with the same number is in a molecule, and `mdrun` crashes. | an error that names the table | `gmx-integrate/tests/forces.rs` |

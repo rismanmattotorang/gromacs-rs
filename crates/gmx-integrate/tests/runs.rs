@@ -3,6 +3,8 @@
 //! and the box, positions, velocities and forces at the start and the end.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use gmx_bonded::BondedTables;
+use gmx_bonded::table_files::read_bonded_tables;
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_integrate::SimdUpdate;
 use gmx_integrate::dynamics::{
@@ -11,7 +13,7 @@ use gmx_integrate::dynamics::{
 use gmx_io::cpt::Checkpoint;
 use gmx_io::edr::{Block, EdrFrame, SubBlock, block_id};
 use gmx_io::tpr::{InputRec, TprState};
-use gmx_io::{edr, tpr, trr};
+use gmx_io::{edr, tpr, trr, xvg};
 use gmx_testkit::refdata;
 use gmx_topology::Mtop;
 
@@ -85,10 +87,18 @@ fn options() -> DynamicsOptions {
 /// first step on. `energy` is the largest difference of energies and virials allowed,
 /// relative to the largest of them; the pressure follows from it. `position` (nm) and
 /// `velocity` (nm/ps) bound the root mean square differences at the last step.
+/// The tables for bonded interactions that a system needs, if any.
+fn tables(mtop: &Mtop) -> BondedTables {
+    let files = ["d0", "b2", "b0", "a1"].map(|t| format!("runs/table_{t}.xvg"));
+    let read = |file: &str| xvg::read(&std::fs::read(refdata::path(file)).unwrap());
+    read_bonded_tables(mtop, &files, read).unwrap().0
+}
+
 fn compare(name: &str, energy: f64, position: f64, velocity: f64) -> Record {
     let (ir, mtop, state) = load(name);
     let mut out = Record::default();
-    let dynamics = Dynamics::new(&ir, &mtop, &state, options(), &mut out).unwrap();
+    let options = DynamicsOptions { bonded_tables: tables(&mtop), ..options() };
+    let dynamics = Dynamics::new(&ir, &mtop, &state, options, &mut out).unwrap();
     compare_run(dynamics, out, name, &state.box_, [energy, position, velocity])
 }
 
@@ -307,6 +317,7 @@ runs! {
     md_intervals: "md-intervals",
     md_intervals_pr: "md-intervals-pr",
     md_nmr: "md-nmr",
+    md_nmr_tables: "md-nmr-tables",
     md_no_energies: "md-no-energies",
     md_nosehoover: "md-nosehoover",
     md_nve: "md-nve",

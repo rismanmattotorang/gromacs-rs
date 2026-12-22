@@ -297,6 +297,35 @@ fn check_supported(ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
     Ok(())
 }
 
+/// Checks that there is a table for each tabulated interaction.
+fn check_tables(mtop: &Mtop, tables: &BondedTables) -> GmxResult<()> {
+    let lists = mtop.moltype.iter().map(|m| &m.ilist).chain(&mtop.intermolecular_ilist);
+    for list in lists {
+        for (ftype, tables) in [
+            (F::TabulatedBonds, &tables.bond),
+            (F::TabulatedBondsNoCoupling, &tables.bond),
+            (F::TabulatedAngles, &tables.angle),
+            (F::TabulatedDihedrals, &tables.dihedral),
+        ] {
+            for i in list[ftype].iatoms.chunks(1 + ftype.num_atoms()) {
+                let Some(IParams::Tabulated { table, .. }) =
+                    usize::try_from(i[0]).ok().and_then(|t| mtop.ffparams.iparams.get(t))
+                else {
+                    return Err(bad("a tabulated interaction without a table"));
+                };
+                if usize::try_from(*table).ok().and_then(|t| tables.get(t)).is_none_or(|t| t.n == 0)
+                {
+                    return Err(GmxError::InvalidInput(format!(
+                        "{}: there is no table with number {table}",
+                        ftype.info().long_name
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn electric_field(params: &KvtObject) -> Option<[FieldComponent; 3]> {
     let value = |dim: &str, key: &str| match params.get_path(&[
         "applied-forces",
@@ -358,21 +387,26 @@ impl ForceCalculator {
     /// positions at the start, the reference of orientation restraints.
     ///
     /// # Errors
-    /// `NotImplemented` for what the module description names and for tabulated bonded
-    /// interactions; `InvalidInput` or `InconsistentInput` for settings and topologies that
-    /// make no sense.
+    /// `NotImplemented` for what the module description names; `InvalidInput` or
+    /// `InconsistentInput` for settings and topologies that make no sense, and for tabulated
+    /// bonded interactions, which [`ForceCalculator::with_tables`] is for.
     pub fn new(ir: &InputRec, mtop: &Mtop, x: &[RVec]) -> GmxResult<Self> {
+        Self::with_tables(ir, mtop, x, BondedTables::default())
+    }
+
+    /// As [`ForceCalculator::new`], with tables for bonded interactions
+    /// ([`gmx_bonded::table_files::read_bonded_tables`]).
+    ///
+    /// # Errors
+    /// As [`ForceCalculator::new`], and `InvalidInput` when a table is missing.
+    pub fn with_tables(
+        ir: &InputRec,
+        mtop: &Mtop,
+        x: &[RVec],
+        bonded_tables: BondedTables,
+    ) -> GmxResult<Self> {
         check_supported(ir, mtop)?;
-        for (ftype, what) in [
-            (F::TabulatedBonds, "a tabulated bonded interaction"),
-            (F::TabulatedBondsNoCoupling, "a tabulated bonded interaction"),
-            (F::TabulatedAngles, "a tabulated bonded interaction"),
-            (F::TabulatedDihedrals, "a tabulated bonded interaction"),
-        ] {
-            if mtop.ftype_count(ftype) > 0 {
-                return Err(unsupported(what));
-            }
-        }
+        check_tables(mtop, &bonded_tables)?;
         let has_perturbation = ir.efep != 0;
         let top = LocalTopology::generate(mtop, has_perturbation)?;
         let orientation_restraints = OrientationRestraints::new(
@@ -485,7 +519,7 @@ impl ForceCalculator {
             constants,
             rlist: ir.rlist,
             pair_table: PairTable::plain(ir.rlist + ir.tabext, mtop.ffparams.reppow)?,
-            bonded_tables: BondedTables::default(),
+            bonded_tables,
             separate_virial: long_range.is_some() || restraints > 0 || field.is_some(),
             long_range,
             lj_grid,

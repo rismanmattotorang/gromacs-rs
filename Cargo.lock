@@ -90,6 +90,7 @@ dependencies = [
 name = "gmx-cli"
 version = "0.1.0"
 dependencies = [
+ "gmx-bonded",
  "gmx-core",
  "gmx-integrate",
  "gmx-io",

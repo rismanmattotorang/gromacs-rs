@@ -1086,6 +1086,15 @@ tests = ["crates/gmx-oracle/tests/differential_grompp.rs", "crates/gmx-cli/tests
 note = "without pulling, AWH, enforced rotation, MiMiC and the modules for special forces; finding F-100"
 
 [[item]]
+rust = "crates/gmx-bonded/src/table_files.rs"
+upstream = ["src/gromacs/mdlib/forcerec.cpp", "src/gromacs/tables/forcetable.cpp"]
+symbols = ["make_bonded_tables", "make_bonded_table", "read_tables", "set_forces", "spline_forces", "copy2table"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_table.rs", "crates/gmx-bonded/src/table_files.rs", "crates/gmx-integrate/tests/runs.rs", "crates/gmx-cli/tests/mdrun.rs"]
+note = "for bonded interactions; tables for non-bonded ones are not used with the Verlet scheme"
+
+[[item]]
 rust = "crates/gmx-integrate/src/list_tuning.rs"
 upstream = ["src/gromacs/nbnxm/pairlist_tuning.cpp", "src/gromacs/nbnxm/nbnxm_geometry.cpp", "src/gromacs/mdrun/runner.cpp"]
 symbols = ["increaseNstlist", "nbnxmPairlistVolumeRadiusIncrease", "prepare_verlet_scheme"]

@@ -22,6 +22,7 @@ pub mod pairs;
 pub mod posres;
 mod restcbt;
 mod tab;
+pub mod table_files;
 
 pub use kernels::{
     Flavor, calculate_cmap, calculate_simple_bond, calculate_tabulated, is_implemented,

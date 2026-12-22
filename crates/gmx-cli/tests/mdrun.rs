@@ -356,6 +356,30 @@ fn a_signal_ends_a_run_with_a_checkpoint() {
     assert_eq!(end.header.step % 10, 0);
 }
 
+#[test]
+fn tables_of_bonded_interactions_are_read() {
+    let dir = Scratch::new("tables");
+    let files = |names: &[&str]| -> String {
+        names.iter().map(|n| format!(" {}", input(&format!("table_{n}.xvg")).display())).collect()
+    };
+    dir.mdrun("md-nmr-tables", &format!("-tableb{}", files(&["b2", "b0", "a1", "d0"]))).unwrap();
+    let log = dir.log("md.log");
+    // As in the log of upstream.
+    let b2 = files(&["b2"]);
+    for expected in [
+        format!("Read user tables from{b2} with 301 data points.\nTabscale = 100 points/nm\n"),
+        "Generating forces for table 1, boundary conditions: V''' at 0, V''' at 3\n".to_owned(),
+        format!("Read user tables from{} with 181 data points.\n", files(&["a1"])),
+    ] {
+        assert!(log.contains(&expected), "{expected}{log}");
+    }
+    assert!(!log.contains("WARNING"));
+    let error = dir.mdrun("md-nmr-tables", &format!("-tableb{b2}")).unwrap_err();
+    assert!(error.contains("'Tab. Bonds' or 'Tab. Bonds NC' with index 0"), "{error}");
+    let error = dir.mdrun("md-nmr-tables", "").unwrap_err();
+    assert!(error.contains("'_b0.xvg'"), "{error}");
+}
+
 /// The lines are those in the log files of upstream, compiled without SIMD, for the same
 /// inputs and options.
 #[test]
