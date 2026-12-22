@@ -23,7 +23,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-bonded   L1    scalar bonded kernels, pairs, restraints, listed-forces driver
                gmx-nbnxm    L1    non-bonded parameters, tables, pair search, reference kernel (Phase 3 in progress)
                gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3)
-               gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE, LINCS
+               gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE, LINCS, virtual sites
                gmx-integrate L2   leap-frog update (integrator md)
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata
@@ -45,8 +45,8 @@ topology data model (`gmx-topology`), the run input file **reader** (`gmx-io::tp
 versions 58–140) and, from Phase 3, the local topology, all listed forces except
 distance and orientation restraints (`gmx-bonded`), the non-bonded constants, tables and
 reference kernel (`gmx-nbnxm`, with a pair search whose pair set is exact), PME and the
-plain Ewald sum (`gmx-pme`; transform and solver T1, the rest bit-exact), SETTLE and
-SHAKE, LINCS (`gmx-constraints`) and the leap-frog update (`gmx-integrate`). Not started: TPR
+plain Ewald sum (`gmx-pme`; transform and solver T1, the rest bit-exact), SETTLE,
+SHAKE, LINCS and virtual sites (`gmx-constraints`) and the leap-frog update (`gmx-integrate`). Not started: TPR
 writing, pull/AWH/rotation/swap parameters, PDB, EDR, checkpoint, and all of 2d
 (`grompp`, `pdb2gmx`). `docs/parity.md` says what exists; `docs/phase3-plan.md` is the
 plan for the reference engine.

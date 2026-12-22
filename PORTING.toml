@@ -334,6 +334,15 @@ tests = ["crates/gmx-constraints/tests/lincs.rs", "crates/gmx-oracle/tests/diffe
 note = "one task, no domain decomposition. T0 against lincs.cpp compiled without SIMD; the SIMD path of the oracle library differs in the last bits. Warnings are returned, not printed. Not benchmarked"
 
 [[item]]
+rust = "crates/gmx-constraints/src/vsite.rs"
+upstream = ["src/gromacs/mdlib/vsite.cpp"]
+symbols = ["VirtualSitesHandler::construct", "VirtualSitesHandler::spreadForces", "constr_vsite* (10)", "spread_vsite* (10)", "checkVsiteHierarchy", "countNonlinearVsites", "countInterUpdategroupVsites"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-constraints/tests/vsite.rs", "crates/gmx-oracle/tests/differential_vsite.rs"]
+note = "one thread, no domain decomposition. Differs from upstream in two checks (F-50, F-51). constructVirtualSitesGlobal is not ported. Not benchmarked"
+
+[[item]]
 rust = "crates/gmx-bonded/src/restcbt.rs"
 upstream = ["src/gromacs/listed_forces/restcbt.cpp"]
 symbols = ["compute_factors_restangles", "compute_factors_restrdihs", "compute_factors_cbtdihs", "restrangles", "restrdihs", "cbtdihs"]
