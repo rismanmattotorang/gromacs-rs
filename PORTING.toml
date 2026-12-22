@@ -1086,6 +1086,15 @@ tests = ["crates/gmx-oracle/tests/differential_grompp.rs", "crates/gmx-cli/tests
 note = "without pulling, AWH, enforced rotation, MiMiC and the modules for special forces; finding F-100"
 
 [[item]]
+rust = "crates/gmx-integrate/src/list_tuning.rs"
+upstream = ["src/gromacs/nbnxm/pairlist_tuning.cpp", "src/gromacs/nbnxm/nbnxm_geometry.cpp", "src/gromacs/mdrun/runner.cpp"]
+symbols = ["increaseNstlist", "nbnxmPairlistVolumeRadiusIncrease", "prepare_verlet_scheme"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_tuning.rs", "crates/gmx-cli/tests/mdrun.rs"]
+note = "for lists on the CPU; without multiple time steps, dynamic pruning and the environment variables"
+
+[[item]]
 rust = "crates/gmx-integrate/src/verlet_buffer.rs"
 upstream = ["src/gromacs/mdlib/calc_verletbuf.cpp"]
 symbols = ["calcVerletBufferSize", "computeEffectiveAtomDensity", "constrained_atom_sigma2", "get_vsite_masses"]

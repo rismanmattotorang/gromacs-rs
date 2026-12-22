@@ -42,6 +42,9 @@
 //! that they still are the same (`-append`), or new files with the number of the part are
 //! written (`-noappend`).
 //!
+//! The interval between searches for pairs and the cut-off of the pair list are chosen anew
+//! ([`gmx_integrate::list_tuning`]), as in a build of upstream without SIMD.
+//!
 //! One thread computes everything. Options that ask for something else are refused.
 //!
 //! SIGINT and SIGTERM end the run at the next search for pairs, a second signal at the next
@@ -65,6 +68,7 @@ use gmx_integrate::dynamics::{
     TrajectoryFrame, writes_dhdl_file,
 };
 use gmx_integrate::energy::dhdl::dhdl_header;
+use gmx_integrate::list_tuning::{PLAIN_CLUSTERS, tune_pair_list};
 use gmx_io::cpt::{Checkpoint, OutputFile};
 use gmx_io::edr::{self, EdrFrame};
 use gmx_io::gro::{self, GroAtom};
@@ -81,7 +85,7 @@ use gmx_topology::whole::make_molecules_whole;
 
 use crate::options::{Kind, Opt, Options, help, say};
 
-const OPTIONS: [Opt; 28] = [
+const OPTIONS: [Opt; 29] = [
     Opt { name: "s", kind: Kind::Value(Some("topol.tpr")), help: "run input" },
     Opt { name: "cpi", kind: Kind::OptionalValue("state.cpt"), help: "checkpoint to go on from" },
     Opt { name: "o", kind: Kind::Value(Some("traj.trr")), help: "trajectory" },
@@ -93,6 +97,7 @@ const OPTIONS: [Opt; 28] = [
     Opt { name: "g", kind: Kind::Value(Some("md.log")), help: "log" },
     Opt { name: "deffnm", kind: Kind::Value(None), help: "name for all files not given" },
     Opt { name: "nsteps", kind: Kind::Value(Some("-2")), help: "steps, -1: no end, -2: input" },
+    Opt { name: "nstlist", kind: Kind::Value(Some("0")), help: "steps between pair searches" },
     Opt { name: "cpt", kind: Kind::Value(Some("15")), help: "minutes between checkpoints" },
     Opt { name: "cpnum", kind: Kind::Switch(false), help: "keep and number checkpoints" },
     Opt { name: "append", kind: Kind::Switch(true), help: "go on in the files of the run" },
@@ -661,6 +666,8 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     let step_out = options.number::<i64>("stepout")?.filter(|&n| n > 0);
     let step_out = step_out.ok_or_else(|| invalid("option '-stepout' needs a positive number"))?;
 
+    let interval = options.number::<i32>("nstlist")?.filter(|&steps| steps > 0);
+
     let mut names = Names::new(&options)?;
     let input = tpr::read_file(&names.input)?;
     let (Some(mut ir), Some(mtop)) = (input.ir, input.mtop) else {
@@ -681,6 +688,13 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
             None => ir.nsteps = steps_wanted,
         }
     }
+    let tuning = match (&mut continuation, &input.state.x) {
+        (Some(c), _) => c.tune_pair_list(&mtop, interval, PLAIN_CLUSTERS)?,
+        (None, Some(x)) => {
+            tune_pair_list(&mut ir, &mtop, x, &input.state.box_, interval, PLAIN_CLUSTERS)?
+        }
+        (None, None) => return Err(mismatch("a run needs positions")),
+    };
     let run_input = continuation.as_ref().map_or(&ir, Continuation::input);
     let append = start.as_ref().is_some_and(|(_, append)| *append);
     if start.is_some() && !append {
@@ -787,6 +801,11 @@ pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
     );
     files.log(&title)?;
     say(files.messages, &title)?;
+    for message in tuning {
+        let message = message + "\n\n";
+        files.log(&message)?;
+        say(files.messages, &message)?;
+    }
     let mut signals = Signals::new(options.switch("reprod"))?;
 
     let mut run = match &continuation {

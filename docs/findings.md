@@ -280,3 +280,9 @@ upstream accepts; that is restored.
 | ID | Where upstream | Behaviour | In the port | Test |
 |---|---|---|---|---|
 | F-128 | `integrateVVFirstStep` (`update_vv.cpp`), `LegacySimulator::do_md` (`md.cpp`) | With velocity Verlet and perturbed masses, the first step after a restart leaves out the first half of the step, which computes the kinetic part of dH/dλ. In that step dH/dλ and the energies at other λ lack it, in `dhdl.xvg` and in the averages: 165.5 instead of 214.7 kJ/mol in one run. | the same | `gmx-integrate/tests/runs.rs` (`cpt_fep_vv`) |
+
+## Phase 3: the interval between pair searches (2026-12-22)
+
+| ID | Where upstream | Behaviour | In the port | Test |
+|---|---|---|---|---|
+| F-129 | `increaseNstlist` (`pairlist_tuning.cpp`), `nbnxmPairlistVolumeRadiusIncrease` (`nbnxm_geometry.cpp`) | The size of clusters for the estimate of the pair list is that of the SIMD registers the program is compiled for. The same input can thus run with another `nstlist` on another computer, and so not give the same trajectory, whatever kernels are used. An input with `nstlist = 0` runs with 1. | the sizes of a build without SIMD (4x4) on every computer; 4x8 can be chosen in the library | `differential_tuning.rs`, `gmx-cli/tests/mdrun.rs` |

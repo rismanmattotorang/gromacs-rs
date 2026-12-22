@@ -52,6 +52,8 @@ use crate::coupling::pressure::BarostatState;
 use crate::coupling::trotter::NoseHooverState;
 use crate::forces::unsupported;
 use crate::leapfrog::{PressureCoupling, TemperatureCoupling};
+use crate::list_tuning::tune_pair_list;
+use crate::verlet_buffer::ClusterSizes;
 
 fn mismatch(m: impl Into<String>) -> GmxError {
     GmxError::InconsistentInput(m.into())
@@ -110,6 +112,25 @@ impl<'a> Continuation<'a> {
     #[must_use]
     pub fn input(&self) -> &InputRec {
         &self.ir
+    }
+
+    /// Sets the interval between searches and the cut-off of the pair list for the state of
+    /// the checkpoint, as [`tune_pair_list`] does. Returns what the log tells about it.
+    ///
+    /// # Errors
+    /// `InconsistentInput` without positions and box in the checkpoint, and errors of
+    /// [`tune_pair_list`].
+    pub fn tune_pair_list(
+        &mut self,
+        mtop: &Mtop,
+        interval: Option<i32>,
+        clusters: ClusterSizes,
+    ) -> GmxResult<Vec<String>> {
+        let state = &self.checkpoint.state;
+        let (Some(x), Some(b)) = (&state.x, &state.box_) else {
+            return Err(mismatch("the checkpoint has no positions or no box"));
+        };
+        tune_pair_list(&mut self.ir, mtop, x, b, interval, clusters)
     }
 
     /// Sets the number of steps that are left; a negative number has no end.

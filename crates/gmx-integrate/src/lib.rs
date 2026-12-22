@@ -11,6 +11,7 @@
 //! * [`forces`] — all forces of a step, energies and virial;
 //! * [`deform`] — continuous deformation of the box;
 //! * [`verlet_buffer`] — the cut-off of the pair list for a tolerance of the energy drift;
+//! * [`list_tuning`] — the pair list and the interval between searches that a run uses;
 //! * [`virial`] — the virial from positions and forces.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -24,6 +25,7 @@ pub mod forces;
 pub mod kinetic;
 pub mod lambda;
 pub mod leapfrog;
+pub mod list_tuning;
 pub mod update;
 pub mod verlet_buffer;
 pub mod virial;

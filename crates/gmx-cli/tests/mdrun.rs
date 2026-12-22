@@ -355,3 +355,40 @@ fn a_signal_ends_a_run_with_a_checkpoint() {
     let end = Checkpoint::read(&dir.path("state.cpt")).unwrap();
     assert_eq!(end.header.step % 10, 0);
 }
+
+/// The lines are those in the log files of upstream, compiled without SIMD, for the same
+/// inputs and options.
+#[test]
+fn the_interval_between_searches_is_that_of_upstream() {
+    let dir = Scratch::new("interval");
+    for (system, more, expected) in [
+        ("spc216-pme-npt", "", "Changing nstlist from 10 to 25, rlist from 0.9 to 0.909"),
+        (
+            "spc216-pme-npt",
+            "-nstlist 30",
+            "Changing nstlist from 10 to 30, rlist from 0.9 to 0.918",
+        ),
+        (
+            "spc216-pme-npt",
+            "-cpi -noappend",
+            "Changing nstlist from 10 to 25, rlist from 0.9 to 0.909",
+        ),
+        ("spc-methanol", "", "Changing nstlist from 10 to 100, rlist from 0.9 to 0.9"),
+        ("../mdrun/spc216-rf", "", "Can not increase nstlist because an NVE ensemble is used"),
+    ] {
+        let more = format!("-nsteps 1 -g now.log {more}");
+        let messages = dir.mdrun(&format!("../tpr/{system}"), &more).unwrap();
+        let name = if more.contains("-noappend") { "now.part0002.log" } else { "now.log" };
+        for text in [messages, dir.log(name)] {
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|l| l.starts_with("Changing") || l.starts_with("Can not"))
+                .collect();
+            assert_eq!(lines, [expected], "{system} {more}");
+        }
+    }
+    let error = dir.mdrun("../tpr/spc216-pme-npt", "-nsteps 1 -nstlist 400").unwrap_err();
+    assert!(error.contains("the box is too small"), "{error}");
+    let error = dir.mdrun("md-nve", "-nsteps 1 -nstlist 20").unwrap_err();
+    assert!(error.contains("without verlet-buffer-tolerance"), "{error}");
+}

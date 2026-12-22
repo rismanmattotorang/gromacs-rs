@@ -24,7 +24,7 @@ the work into port units and says how each one is verified. It is a plan, not a 
 | 3-6 | done |
 | 3-10 | done, T0, for one thread: SETTLE, SHAKE, LINCS, virtual sites, and the constraints of a whole system together (`constr.cpp`) |
 | 3-11 | done, T0, for one thread: leap-frog, velocity Verlet, SD, BD, all of temperature and pressure coupling, kinetic energy, COM removal, box deformation, virial |
-| 3-7 | pair search done (exact pair set); size of the Verlet buffer done, T0 (used by `grompp`, not yet by `mdrun`); lists for perturbed atoms done |
+| 3-7 | pair search done (exact pair set); size of the Verlet buffer done, T0 in `grompp` and, with the choice of `nstlist`, in `mdrun`; lists for perturbed atoms done |
 | 3-8 | done, T0, perturbed atoms with soft cores included. Gate G3b holds for water and argon. A protein in vacuum at an energy minimum exceeds T1 by the rounding explained in F-41, as builds of GROMACS among themselves do (3-14) |
 | 3-9 | done: PME for Coulomb and Lennard-Jones, plain Ewald sum, corrections. Gate G3c holds. P3M and walls are not ported |
 | 3-12 | done, T0: energy files, checkpoints, energy bookkeeping and output |

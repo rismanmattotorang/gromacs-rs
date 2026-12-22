@@ -122,6 +122,8 @@ pub mod prep;
 pub mod random;
 pub mod text;
 #[cfg(gmx_oracle)]
+pub mod tuning;
+#[cfg(gmx_oracle)]
 pub mod update;
 #[cfg(gmx_oracle)]
 pub mod vsite;
