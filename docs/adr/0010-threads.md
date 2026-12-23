@@ -24,7 +24,7 @@ It brings `rayon-core`, `crossbeam-deque`, `crossbeam-epoch`, `crossbeam-utils` 
     which are added block by block.
   - Spreading on the grid: slabs in x as wide as a spline reaches, first the even ones and
     then the odd ones, all on the same grid.
-  - Fourier transforms, solving, gathering, SETTLE: no sums between pieces, or sums in order.
+  - Fourier transforms, solving, gathering, SETTLE, LINCS: no sums between pieces, or sums in order.
 - One thread takes the same way as many, so there is no separate mode for reproducible runs
   (`--reproducible` in the plan) and none for fast ones.
 

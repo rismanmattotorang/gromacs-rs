@@ -348,3 +348,107 @@ fn bad_input_is_an_error() {
         Err(GmxError::InvalidInput(_))
     ));
 }
+
+/// Work that is shared by threads gives the same bits as each molecule alone, whether the
+/// constraints of molecules lie one after the other or are mixed.
+#[test]
+fn many_molecules_are_like_each_alone() {
+    let mut g = Gen::new(0x4c49_4e45);
+    let ip = [length(0.1), length(0.12)];
+    let pbc = Pbc::new(PbcType::Xyz, &[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]]).unwrap();
+    for mixed in [false, true] {
+        // Chains of 1 to 12 atoms, triangles, and one long chain that cannot be cut.
+        let (mut x, mut invmass) = (Vec::new(), Vec::new());
+        let mut molecules: Vec<(std::ops::Range<usize>, Vec<[i32; 3]>)> = Vec::new();
+        for m in 0..400 {
+            let n = if m == 200 { 150 } else { g.int(1, 12) as usize };
+            let (at, iatoms, masses) = chain(n);
+            let (origin, first) = (g.point(-1.0, 6.0), x.len());
+            x.extend(at.iter().map(|a| [a[0] + origin[0], a[1] + origin[1], a[2] + origin[2]]));
+            invmass.extend(masses);
+            let mut bonds: Vec<[i32; 3]> =
+                iatoms.chunks_exact(3).map(|e| [0, e[1], e[2]]).collect();
+            if n == 3 {
+                bonds.push([1, 0, 2]);
+            }
+            molecules.push((first..first + n, bonds));
+        }
+        let iatoms_of = |m: &(std::ops::Range<usize>, Vec<[i32; 3]>)| -> Vec<[i32; 3]> {
+            m.1.iter().map(|e| [e[0], e[1] + m.0.start as i32, e[2] + m.0.start as i32]).collect()
+        };
+        let mut all: Vec<[i32; 3]> = molecules.iter().flat_map(iatoms_of).collect();
+        if mixed {
+            // Two halves in turn, as when some constraints exclude non-bonded pairs.
+            let (even, odd): (Vec<_>, Vec<_>) =
+                all.iter().enumerate().partition(|(i, _)| i % 2 == 0);
+            all = even.into_iter().chain(odd).map(|(_, e)| *e).collect();
+        }
+        let prime = shaken(&mut g, &x, 0.004);
+        let v0 = shaken(&mut g, &x, 1.0);
+
+        let solve = |iatoms: &[i32], range: std::ops::Range<usize>, threads: usize| {
+            let invmass = &invmass[range.clone()];
+            let mut li = lincs(iatoms, &ip, invmass, 2, 4);
+            li.set_team(&std::sync::Arc::new(gmx_parallel::Team::new(threads).unwrap()));
+            let (mut out, mut v) = (prime[range.clone()].to_vec(), v0[range.clone()].to_vec());
+            let mut vir = [[0.0; 3]; 3];
+            let report = li
+                .constrain_positions(
+                    &OPT,
+                    invmass,
+                    &x[range],
+                    &mut out,
+                    Some(&pbc),
+                    0.0,
+                    None,
+                    500.0,
+                    Some(&mut v),
+                    Some(&mut vir),
+                    true,
+                )
+                .unwrap();
+            (out, v, vir, report)
+        };
+        let whole = solve(all.as_flattened(), 0..x.len(), 1);
+        assert!(whole.3.ok && !whole.3.warn);
+        for threads in [2, 5] {
+            assert_eq!(solve(all.as_flattened(), 0..x.len(), threads), whole);
+        }
+        // Mixing changes the order of the sums within a molecule.
+        if !mixed {
+            for (range, bonds) in &molecules {
+                let alone = solve(bonds.as_flattened(), range.clone(), 1);
+                assert_eq!(whole.0[range.clone()], alone.0);
+                assert_eq!(whole.1[range.clone()], alone.1);
+            }
+        }
+    }
+}
+
+/// A constraint that rotates too far is found in any group.
+#[test]
+fn a_warning_from_any_molecule() {
+    let ip = [length(0.1)];
+    let n = 1000;
+    let x: Vec<RVec> = (0..2 * n).map(|i| [0.1 * (i % 2) as f32, (i / 2) as f32, 0.0]).collect();
+    let iatoms: Vec<i32> = (0..n).flat_map(|m| [0, 2 * m, 2 * m + 1]).collect();
+    let invmass = vec![1.0; x.len()];
+    let options = LincsOptions { max_warn: 10, ..OPT };
+    for bad in [None, Some(0), Some(517), Some(n - 1)] {
+        let mut out = x.clone();
+        if let Some(m) = bad {
+            out[2 * m as usize + 1] = [0.0, m as f32 + 0.1, 0.0];
+        }
+        let mut li = lincs(&iatoms, &ip, &invmass, 1, 4);
+        li.set_team(&std::sync::Arc::new(gmx_parallel::Team::new(3).unwrap()));
+        let report = li
+            .constrain_positions(
+                &options, &invmass, &x, &mut out, None, 0.0, None, 0.0, None, None, false,
+            )
+            .unwrap();
+        assert_eq!(report.warn, bad.is_some());
+        let atoms: Vec<[usize; 2]> = report.warnings.iter().map(|w| w.atoms).collect();
+        let wanted = bad.map(|m| [2 * m as usize, 2 * m as usize + 1]);
+        assert_eq!(atoms, wanted.into_iter().collect::<Vec<_>>());
+    }
+}

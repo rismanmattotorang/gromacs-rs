@@ -879,8 +879,28 @@ impl ForceCalculator {
         let whole = whole.as_deref().unwrap_or(x);
         let dipoles = self.dipoles(whole);
         out.dipole = self.mixed_dipole(&dipoles);
-        // The forces whose virial comes from the shift forces, and the others.
-        let mut nonbonded = match self.short_range_of_clusters(step, b, x)? {
+        let pbc = Pbc::new(self.pbc_type, b)?;
+        if let Some(restraints) = &mut self.orientation_restraints {
+            let iparams = &self.ffparams.iparams;
+            energies.term[F::OrientationRestraintDeviations.index()] =
+                restraints.prepare(&self.top, iparams, whole, x, Some(&pbc))?;
+        }
+        if let Some(restraints) = &mut self.distance_restraints {
+            restraints.prepare(&self.top, x, Some(&pbc))?;
+        }
+        // The forces whose virial comes from the shift forces, and the others. One thread does the
+        // listed ones, all others and it afterwards the pairs.
+        let (mut vector, mut listed) =
+            (self.vector.take(), std::mem::replace(&mut self.listed, ListedOutput::new(0, 0)));
+        let (of_clusters, listed_result) = self.team.join(
+            || match &mut vector {
+                Some(vector) => self.short_range_of_clusters(vector, step, b, x).map(Some),
+                None => Ok(None),
+            },
+            || self.listed_forces(step, b, x, &pbc, &mut listed),
+        );
+        (self.vector, self.listed) = (vector, listed);
+        let mut nonbonded = match of_clusters? {
             Some(of_clusters) => of_clusters,
             None => self.short_range(step, b, x, energies)?,
         };
@@ -907,16 +927,10 @@ impl ForceCalculator {
             energies.dvdl_linear[VDW] += f64::from(dvdl);
         }
 
-        let pbc = Pbc::new(self.pbc_type, b)?;
-        if let Some(restraints) = &mut self.orientation_restraints {
-            let iparams = &self.ffparams.iparams;
-            energies.term[F::OrientationRestraintDeviations.index()] =
-                restraints.prepare(&self.top, iparams, whole, x, Some(&pbc))?;
+        listed_result?;
+        if let Some(p) = self.perturbation.as_ref().filter(|_| step.energy) {
+            self.listed_at_points(p, b, x, &pbc, energies)?;
         }
-        if let Some(restraints) = &mut self.distance_restraints {
-            restraints.prepare(&self.top, x, Some(&pbc))?;
-        }
-        self.listed_forces(step, b, x, &pbc, energies)?;
         add(&mut out.f, &self.listed.f);
         add(&mut fshift, &self.listed.fshift);
         add_listed_energies(energies, &self.listed);
@@ -1103,13 +1117,13 @@ impl ForceCalculator {
 
     /// The short-range forces of the vector kernel.
     fn short_range_of_clusters(
-        &mut self,
+        &self,
+        vector: &mut VectorPath,
         step: ForceStep,
         b: &Matrix3,
         x: &[RVec],
-    ) -> GmxResult<Option<KernelOutput>> {
+    ) -> GmxResult<KernelOutput> {
         let groups = self.num_atom_groups();
-        let Some(vector) = &mut self.vector else { return Ok(None) };
         let pairs = vector.pairs.as_mut().ok_or_else(|| {
             GmxError::InconsistentInput("the first step needs a pair search".to_owned())
         })?;
@@ -1132,7 +1146,7 @@ impl ForceCalculator {
         let _time = self.cycles.start(Counter::NonbondedKernel);
         let energy = step.energy || step.virial;
         vector.kernel.run(list, grid, atoms, &shifts, energy, team, buffers, &mut out)?;
-        Ok(Some(out))
+        Ok(out)
     }
 
     fn short_range(
@@ -1187,19 +1201,39 @@ impl ForceCalculator {
     }
 
     fn listed_forces(
-        &mut self,
+        &self,
         step: ForceStep,
         b: &Matrix3,
         x: &[RVec],
         pbc: &Pbc,
-        energies: &mut EnergyData,
+        listed: &mut ListedOutput,
     ) -> GmxResult<()> {
         let flavor = match step {
             ForceStep { virial: true, .. } => Flavor::ForcesAndVirialAndEnergy,
             ForceStep { energy: true, .. } => Flavor::ForcesAndEnergy,
             _ => Flavor::Forces,
         };
-        let frame = RestraintFrame {
+        let _time = self.cycles.start(Counter::Listed);
+        let frame = self.restraint_frame(b, pbc);
+        self.listed_setup().calculate(x, Some(pbc), Some(&frame), &self.lambda, flavor, listed)
+    }
+
+    /// The energies of listed interactions at other λ.
+    fn listed_at_points(
+        &self,
+        perturbation: &Perturbation,
+        b: &Matrix3,
+        x: &[RVec],
+        pbc: &Pbc,
+        energies: &mut EnergyData,
+    ) -> GmxResult<()> {
+        let _time = self.cycles.go_on(Counter::Listed);
+        let (setup, frame) = (self.listed_setup(), self.restraint_frame(b, pbc));
+        perturbation.listed_at_points(&setup, x, pbc, &frame, &self.lambda, energies)
+    }
+
+    fn restraint_frame<'a>(&'a self, b: &'a Matrix3, pbc: &'a Pbc) -> RestraintFrame<'a> {
+        RestraintFrame {
             pbc,
             pbc_type: self.pbc_type,
             box_: b,
@@ -1207,8 +1241,11 @@ impl ForceCalculator {
             com_a: &self.restraint_com[0],
             com_b: &self.restraint_com[1],
             com_group: &[],
-        };
-        let setup = ListedSetup {
+        }
+    }
+
+    fn listed_setup(&self) -> ListedSetup<'_> {
+        ListedSetup {
             ffparams: &self.ffparams,
             top: &self.top,
             charge: &self.charge,
@@ -1220,14 +1257,7 @@ impl ForceCalculator {
             perturbation: self.perturbation.as_ref().map(Perturbation::listed),
             distance_restraints: self.distance_restraints.as_ref(),
             orientation_restraints: self.orientation_restraints.as_ref(),
-        };
-        let lambda = &self.lambda;
-        let _time = self.cycles.start(Counter::Listed);
-        setup.calculate(x, Some(pbc), Some(&frame), lambda, flavor, &mut self.listed)?;
-        if let Some(p) = self.perturbation.as_ref().filter(|_| step.energy) {
-            p.listed_at_points(&setup, x, pbc, &frame, lambda, energies)?;
         }
-        Ok(())
     }
 
     /// `CpuPpLongRangeNonbondeds::calculate`.

@@ -103,6 +103,12 @@ graphics card a claim beyond that is ruled out (R10). P1 to P3 themselves have n
 input files are published by the Max Planck Institute for Multidisciplinary Sciences and are
 expected in `target/bench/systems`.
 
+Later that day LINCS was divided among the threads, by groups of constraints that share no atom,
+and bonded forces were put next to the short-range ones. In the two systems above this changes
+nothing that can be measured (protein, four threads: 1.32 instead of 1.34 ms per step in one
+measurement; water, which has neither: the same): both have few atoms with bonds. A system with
+many constraints or bonds, such as a membrane, has not been measured.
+
 ## Units
 
 | # | Unit | Upstream | Crate | Verification |
@@ -113,7 +119,7 @@ expected in `target/bench/systems`.
 | 4-3 | Fourier transforms: `rustfft` behind `gmx-fft`, ADR 0009 (**done**) | `fft/fft5d.cpp` (serial) | `gmx-fft`, `gmx-pme` | T1 against the transforms of Phase 3, which stay as reference |
 | 4-4 | Vector code for spreading, solving and gathering (**done** for spreading and gathering, with code that the compiler turns into vectors, and for the solver) | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
 | 4-5 | Vector code for bonds, angles, dihedrals; LINCS, SETTLE (**done** for SETTLE) | `listed_forces/bonded.cpp`, `mdlib/lincs.cpp`, `settle.cpp` | `gmx-simd`, `gmx-bonded`, `gmx-constraints` | T1 against Phase 3; residuals of constraints |
-| 4-6 | Threads: tasks of a step, balanced pair lists, force buffers, reductions; `-ntomp`; always reproducible, ADR 0010 (**done** for pair lists, short-range forces, PME and SETTLE; open: bonded forces, LINCS, update) | `nbnxm/pairlist.cpp` (balancing), `mdlib/threaded_force_reduction`, `mdlib/lincs.cpp` | `gmx-parallel` | C6: the same bits for 1 to N threads |
+| 4-6 | Threads: tasks of a step, balanced pair lists, force buffers, reductions; `-ntomp`; always reproducible, ADR 0010 (**done** for pair lists, short-range forces, PME, SETTLE and LINCS; bonded forces run on one thread while the others work on short-range forces; open: update) | `nbnxm/pairlist.cpp` (balancing), `mdlib/threaded_force_reduction`, `mdlib/lincs.cpp` | `gmx-parallel` | C6: the same bits for 1 to N threads |
 | 4-7 | Benchmarks P0, P1–P3 as `cargo xtask bench`; value of p (command **done**; the input files of P1 to P3 are missing) | — | `xtask` | an idle machine; the build is named |
 | 4-8 | Control plane v1 and terminal interface, ADR 0011 (**done**) | — | `gmx-control`, `gmx-tui` | SPECS §9; runs that are stopped, branched and followed give the same bits |
 

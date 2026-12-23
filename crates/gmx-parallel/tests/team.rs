@@ -118,3 +118,26 @@ fn items_in_place_and_panics() {
     assert!(result.is_err());
     assert_eq!(team.enter(|| 5), 5);
 }
+
+#[test]
+fn two_things_at_the_same_time() {
+    for threads in [1, 2, 4] {
+        let team = Team::new(threads).unwrap();
+        for _ in 0..2000 {
+            // The first one gives out work of its own, as the pair forces do.
+            let sum = AtomicU64::new(0);
+            let (a, b) = team.enter(|| {
+                team.join(
+                    || {
+                        team.for_each((1..=20).collect(), |i: u64| {
+                            sum.fetch_add(i, Ordering::Relaxed);
+                        });
+                        sum.load(Ordering::Relaxed)
+                    },
+                    || "other",
+                )
+            });
+            assert_eq!((a, b), (210, "other"));
+        }
+    }
+}

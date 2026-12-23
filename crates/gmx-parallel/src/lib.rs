@@ -129,6 +129,18 @@ impl Team {
         }
     }
 
+    /// Does `a` and `b`, at the same time if a thread is free for `b`, or one after the other.
+    pub fn join<A, B>(&self, a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B)
+    where
+        A: Send,
+        B: Send,
+    {
+        match &self.pool {
+            Some(pool) => pool.join(a, b),
+            None => (a(), b()),
+        }
+    }
+
     /// Does `work` for each item, in any order.
     pub fn for_each<T: Send>(&self, items: Vec<T>, work: impl Fn(T) + Sync + Send) {
         self.for_each_with(items, || (), |(), item| work(item));

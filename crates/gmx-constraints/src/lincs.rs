@@ -50,7 +50,11 @@
 use gmx_core::pbc::Pbc;
 use gmx_core::units::{DEG2RAD, RAD2DEG};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
+use gmx_parallel::Team;
 use gmx_topology::{IParams, InteractionFunction, MolBlock, MolType, Mtop};
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// What [`Lincs::project`] constrains (`ConstraintVariable` without the positions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +132,7 @@ pub struct LincsReport {
 }
 
 /// Data of the LINCS algorithm (`Lincs`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Lincs {
     num_flexible: usize,
     num_in_triangles: usize,
@@ -152,6 +156,10 @@ pub struct Lincs {
     /// Constraints in triangles, with the couplings that belong to a triangle as bits.
     triangle: Vec<usize>,
     tri_bits: Vec<u32>,
+    /// Rows of constraints that share no atom or coupling with others, and whose atoms lie
+    /// between those of the rows before and after.
+    groups: Vec<Group>,
+    team: Arc<Team>,
     work: Work,
     warn_count: i32,
     rms_deviation: Option<f64>,
@@ -165,6 +173,209 @@ struct Work {
     rhs2: Vec<f32>,
     sol: Vec<f32>,
     mlambda: Vec<f32>,
+}
+
+/// Constraints and the atoms between the first and the last of theirs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Group {
+    constraints: Range<usize>,
+    atoms: Range<usize>,
+}
+
+/// Fewest constraints that are worth handing to another thread.
+const MIN_GROUP: usize = 64;
+
+/// Cuts the constraints into groups that can be solved one without the other. A molecule whose
+/// constraints are all connected cannot be cut; with constraints for bonds to hydrogen only,
+/// nearly every place will do.
+fn independent_groups(atoms: &[[usize; 2]], blnr: &[usize], blbnb: &[usize]) -> Vec<Group> {
+    // The first atom of all constraints from each one on.
+    let mut first_atom = vec![usize::MAX; atoms.len() + 1];
+    for (b, &[i, j]) in atoms.iter().enumerate().rev() {
+        first_atom[b] = first_atom[b + 1].min(i).min(j);
+    }
+    let mut groups = Vec::new();
+    let (mut start, mut last_coupled, mut end_atom) = (0, 0, 0);
+    for (b, &[i, j]) in atoms.iter().enumerate() {
+        // Couplings are sorted.
+        last_coupled = blbnb[blnr[b]..blnr[b + 1]].last().copied().unwrap_or(0).max(last_coupled);
+        end_atom = end_atom.max(i + 1).max(j + 1);
+        let last = b + 1 == atoms.len();
+        let cut = last_coupled <= b && end_atom <= first_atom[b + 1];
+        if last || cut && b + 1 - start >= MIN_GROUP {
+            let group = Group { constraints: start..b + 1, atoms: first_atom[start]..end_atom };
+            groups.push(group);
+            start = b + 1;
+        }
+    }
+    groups
+}
+
+/// A group of constraints with its part of all arrays.
+struct Part<'a> {
+    n_order: usize,
+    /// Index of the first constraint, and of the first atom of the arrays that change.
+    first: usize,
+    first_atom: usize,
+    atoms: &'a [[usize; 2]],
+    bllen: &'a [f32],
+    blc: &'a [f32],
+    /// One more than constraints; places in `blbnb`.
+    blnr: &'a [usize],
+    /// All couplings, and factors only for those of the group.
+    blbnb: &'a [usize],
+    blmf: &'a [f32],
+    triangle: &'a [usize],
+    tri_bits: &'a [u32],
+    r: &'a mut [RVec],
+    blcc: &'a mut [f32],
+    rhs1: &'a mut [f32],
+    rhs2: &'a mut [f32],
+    sol: &'a mut [f32],
+    mlambda: &'a mut [f32],
+}
+
+/// What all groups need to constrain positions.
+struct PositionInput<'a> {
+    n_iter: usize,
+    invmass: &'a [f32],
+    x: &'a [RVec],
+    pbc: Option<&'a Pbc>,
+    /// Square of the cosine of the angle above which to warn.
+    wfac: f32,
+    invdt: f32,
+}
+
+/// Takes the first `n` elements away from `slice`.
+fn take<'a, T>(slice: &mut &'a mut [T], n: usize) -> &'a mut [T] {
+    let (head, tail) = std::mem::take(slice).split_at_mut(n);
+    *slice = tail;
+    head
+}
+
+impl Part<'_> {
+    /// `lincs_matrix_expand`: adds the matrix expansion applied to `rhs1` to `sol`.
+    fn matrix_expand(&mut self) {
+        let couplings = self.blnr[0];
+        for _ in 0..self.n_order {
+            for b in 0..self.atoms.len() {
+                let range = self.blnr[b]..self.blnr[b + 1];
+                let factors = &self.blcc[range.start - couplings..range.end - couplings];
+                let mut mvb = 0.0_f32;
+                for (c, &k) in factors.iter().zip(&self.blbnb[range]) {
+                    mvb += c * self.rhs1[k - self.first];
+                }
+                self.rhs2[b] = mvb;
+                self.sol[b] += mvb;
+            }
+            std::mem::swap(&mut self.rhs1, &mut self.rhs2);
+        }
+        if self.triangle.is_empty() {
+            return;
+        }
+        // Extra recursions for the constraints in rigid triangles only, because these can
+        // produce eigenvalues around 0.7, against about 0.4 for bond constraints.
+        for _ in 0..self.n_order {
+            for (&b, &bits) in self.triangle.iter().zip(self.tri_bits) {
+                let b = b - self.first;
+                let range = self.blnr[b]..self.blnr[b + 1];
+                let mut mvb = 0.0_f32;
+                for (i, n) in range.enumerate() {
+                    if bits & (1 << i) != 0 {
+                        mvb += self.blcc[n - couplings] * self.rhs1[self.blbnb[n] - self.first];
+                    }
+                }
+                self.rhs2[b] = mvb;
+                self.sol[b] += mvb;
+            }
+            std::mem::swap(&mut self.rhs1, &mut self.rhs2);
+        }
+    }
+
+    /// The sparse LINCS matrix for the current directions.
+    fn build_matrix(&mut self) {
+        let couplings = self.blnr[0];
+        for b in 0..self.atoms.len() {
+            for n in self.blnr[b]..self.blnr[b + 1] {
+                self.blcc[n - couplings] =
+                    self.blmf[n - couplings] * iprod(self.r[b], self.r[self.blbnb[n] - self.first]);
+            }
+        }
+    }
+
+    /// `lincs_update_atoms`: moves the atoms along the constraint directions. `x` begins with
+    /// the first atom of the group.
+    fn update_atoms(&self, pre_factor: f32, fac: &[f32], invmass: Option<&[f32]>, x: &mut [RVec]) {
+        for ((&[i, j], &fac), r) in self.atoms.iter().zip(fac).zip(&*self.r) {
+            let mvb = pre_factor * fac;
+            let (im1, im2) = invmass.map_or((1.0, 1.0), |m| (m[i], m[j]));
+            let (i, j) = (i - self.first_atom, j - self.first_atom);
+            for d in 0..3 {
+                let tmp = r[d] * mvb;
+                x[i][d] -= tmp * im1;
+                x[j][d] += tmp * im2;
+            }
+        }
+    }
+
+    /// `do_lincs` without the virial. `xprime` and `v` begin with the first atom of the group.
+    /// Returns whether a constraint rotated too much.
+    fn constrain(
+        &mut self,
+        input: &PositionInput<'_>,
+        xprime: &mut [RVec],
+        v: Option<&mut [RVec]>,
+    ) -> bool {
+        let PositionInput { invmass, x, pbc, wfac, .. } = *input;
+        for (b, &[i, j]) in self.atoms.iter().enumerate() {
+            let dx = displacement(pbc, x[i], x[j]);
+            let rlen = invsqrt(iprod(dx, dx));
+            let r = [rlen * dx[0], rlen * dx[1], rlen * dx[2]];
+            self.r[b] = r;
+            let [i, j] = [i - self.first_atom, j - self.first_atom];
+            let dxp = displacement(pbc, xprime[i], xprime[j]);
+            let mvb = self.blc[b] * (iprod(r, dxp) - self.bllen[b]);
+            self.rhs1[b] = mvb;
+            self.sol[b] = mvb;
+        }
+        self.build_matrix();
+        self.matrix_expand();
+        for b in 0..self.atoms.len() {
+            self.mlambda[b] = self.blc[b] * self.sol[b];
+        }
+        self.update_atoms(1.0, self.mlambda, Some(invmass), xprime);
+
+        // Correction for centripetal effects.
+        let mut warn = false;
+        for _ in 0..input.n_iter {
+            for (b, &[i, j]) in self.atoms.iter().enumerate() {
+                let len = self.bllen[b];
+                let [i, j] = [i - self.first_atom, j - self.first_atom];
+                let dx = displacement(pbc, xprime[i], xprime[j]);
+                let len2 = len * len;
+                let dlen2 = 2.0_f32 * len2 - iprod(dx, dx);
+                warn |= dlen2 < wfac * len2;
+                let mvb = if dlen2 > 0.0 {
+                    self.blc[b] * (len - dlen2 * invsqrt(dlen2))
+                } else {
+                    self.blc[b] * len
+                };
+                self.rhs1[b] = mvb;
+                self.sol[b] = mvb;
+            }
+            self.matrix_expand();
+            for b in 0..self.atoms.len() {
+                let mvb = self.blc[b] * self.sol[b];
+                self.sol[b] = mvb;
+                self.mlambda[b] += mvb;
+            }
+            self.update_atoms(1.0, self.sol, Some(invmass), xprime);
+        }
+        if let Some(v) = v {
+            self.update_atoms(input.invdt, self.mlambda, Some(invmass), v);
+        }
+        warn
+    }
 }
 
 fn bad(m: &str) -> GmxError {
@@ -342,6 +553,8 @@ impl Lincs {
             blmf1: Vec::new(),
             triangle: Vec::new(),
             tri_bits: Vec::new(),
+            groups: Vec::new(),
+            team: Arc::default(),
             work: Work::default(),
             warn_count: 0,
             rms_deviation: None,
@@ -434,6 +647,7 @@ impl Lincs {
             sol: vec![0.0; nc],
             mlambda: vec![0.0; nc],
         };
+        self.groups = independent_groups(&self.atoms, &self.blnr, &self.blbnb);
         self.set_matrix(invmass, lambda)
     }
 
@@ -479,64 +693,46 @@ impl Lincs {
         Ok(())
     }
 
-    /// `lincs_matrix_expand`: adds the matrix expansion applied to `rhs1` to `sol`.
-    fn matrix_expand(&mut self) {
-        let Work { blcc, rhs1, rhs2, sol, .. } = &mut self.work;
-        for _ in 0..self.n_order {
-            for b in 0..self.atoms.len() {
-                let range = self.blnr[b]..self.blnr[b + 1];
-                let mut mvb = 0.0_f32;
-                for (c, &k) in blcc[range.clone()].iter().zip(&self.blbnb[range]) {
-                    mvb += c * rhs1[k];
-                }
-                rhs2[b] = mvb;
-                sol[b] += mvb;
-            }
-            std::mem::swap(rhs1, rhs2);
-        }
-        if self.triangle.is_empty() {
-            return;
-        }
-        // Extra recursions for the constraints in rigid triangles only, because these can
-        // produce eigenvalues around 0.7, against about 0.4 for bond constraints.
-        for _ in 0..self.n_order {
-            for (&b, &bits) in self.triangle.iter().zip(&self.tri_bits) {
-                let range = self.blnr[b]..self.blnr[b + 1];
-                let mut mvb = 0.0_f32;
-                for (i, n) in range.enumerate() {
-                    if bits & (1 << i) != 0 {
-                        mvb += blcc[n] * rhs1[self.blbnb[n]];
-                    }
-                }
-                rhs2[b] = mvb;
-                sol[b] += mvb;
-            }
-            std::mem::swap(rhs1, rhs2);
-        }
-    }
-
-    /// The sparse LINCS matrix for the current directions.
-    fn build_matrix(&mut self, mass_weighted: bool) {
+    /// The groups with their parts of the arrays, with mass weighting or without.
+    fn parts(&mut self, mass_weighted: bool, groups: &[Group]) -> Vec<Part<'_>> {
+        let blc = if mass_weighted { &self.blc } else { &self.blc1 };
         let blmf = if mass_weighted { &self.blmf } else { &self.blmf1 };
-        let Work { r, blcc, .. } = &mut self.work;
-        for b in 0..self.atoms.len() {
-            for n in self.blnr[b]..self.blnr[b + 1] {
-                blcc[n] = blmf[n] * iprod(r[b], r[self.blbnb[n]]);
-            }
+        let Work { r, blcc, rhs1, rhs2, sol, mlambda } = &mut self.work;
+        let (mut r, mut blcc, mut rhs1) = (&mut r[..], &mut blcc[..], &mut rhs1[..]);
+        let (mut rhs2, mut sol, mut mlambda) = (&mut rhs2[..], &mut sol[..], &mut mlambda[..]);
+        let mut parts = Vec::with_capacity(groups.len());
+        for Group { constraints, atoms } in groups {
+            let n = constraints.len();
+            let couplings = self.blnr[constraints.start]..self.blnr[constraints.end];
+            // They are sorted.
+            let in_triangles = self.triangle.partition_point(|&b| b < constraints.start)
+                ..self.triangle.partition_point(|&b| b < constraints.end);
+            parts.push(Part {
+                n_order: self.n_order,
+                first: constraints.start,
+                first_atom: atoms.start,
+                atoms: &self.atoms[constraints.clone()],
+                bllen: &self.bllen[constraints.clone()],
+                blc: &blc[constraints.clone()],
+                blnr: &self.blnr[constraints.start..=constraints.end],
+                blbnb: &self.blbnb,
+                blmf: &blmf[couplings.clone()],
+                triangle: &self.triangle[in_triangles.clone()],
+                tri_bits: &self.tri_bits[in_triangles],
+                r: take(&mut r, n),
+                blcc: take(&mut blcc, couplings.len()),
+                rhs1: take(&mut rhs1, n),
+                rhs2: take(&mut rhs2, n),
+                sol: take(&mut sol, n),
+                mlambda: take(&mut mlambda, n),
+            });
         }
+        parts
     }
 
-    /// `lincs_update_atoms`: moves the atoms along the constraint directions.
-    fn update_atoms(&self, pre_factor: f32, fac: &[f32], invmass: Option<&[f32]>, x: &mut [RVec]) {
-        for ((&[i, j], &fac), r) in self.atoms.iter().zip(fac).zip(&self.work.r) {
-            let mvb = pre_factor * fac;
-            let (im1, im2) = invmass.map_or((1.0, 1.0), |m| (m[i], m[j]));
-            for d in 0..3 {
-                let tmp = r[d] * mvb;
-                x[i][d] -= tmp * im1;
-                x[j][d] += tmp * im2;
-            }
-        }
+    /// Shares the work on positions with the threads of `team`. That does not change a bit.
+    pub fn set_team(&mut self, team: &Arc<Team>) {
+        self.team = Arc::clone(team);
     }
 
     fn check_lengths(&self, lengths: &[usize]) -> GmxResult<()> {
@@ -645,56 +841,32 @@ impl Lincs {
             }
         }
 
-        // do_lincs
-        for (b, &[i, j]) in self.atoms.iter().enumerate() {
-            let dx = displacement(pbc, x[i], x[j]);
-            let rlen = invsqrt(iprod(dx, dx));
-            let r = [rlen * dx[0], rlen * dx[1], rlen * dx[2]];
-            self.work.r[b] = r;
-            let dxp = displacement(pbc, xprime[i], xprime[j]);
-            let mvb = self.blc[b] * (iprod(r, dxp) - self.bllen[b]);
-            self.work.rhs1[b] = mvb;
-            self.work.sol[b] = mvb;
-        }
-        self.build_matrix(true);
-        self.matrix_expand();
-        for b in 0..nc {
-            self.work.mlambda[b] = self.blc[b] * self.work.sol[b];
-        }
-        self.update_atoms(1.0, &self.work.mlambda, Some(invmass), xprime);
-
-        // Correction for centripetal effects.
         let wfac = (DEG2RAD * f64::from(options.warn_angle)).cos() as f32;
-        let wfac = wfac * wfac;
-        for _ in 0..self.n_iter {
-            for (b, &[i, j]) in self.atoms.iter().enumerate() {
-                let len = self.bllen[b];
-                let dx = displacement(pbc, xprime[i], xprime[j]);
-                let len2 = len * len;
-                let dlen2 = 2.0_f32 * len2 - iprod(dx, dx);
-                if dlen2 < wfac * len2 {
-                    report.warn = true;
-                }
-                let mvb = if dlen2 > 0.0 {
-                    self.blc[b] * (len - dlen2 * invsqrt(dlen2))
-                } else {
-                    self.blc[b] * len
-                };
-                self.work.rhs1[b] = mvb;
-                self.work.sol[b] = mvb;
-            }
-            self.matrix_expand();
-            for b in 0..nc {
-                let mvb = self.blc[b] * self.work.sol[b];
-                self.work.sol[b] = mvb;
-                self.work.mlambda[b] += mvb;
-            }
-            self.update_atoms(1.0, &self.work.sol, Some(invmass), xprime);
+        let input =
+            PositionInput { n_iter: self.n_iter, invmass, x, pbc, wfac: wfac * wfac, invdt };
+        let (team, groups) = (Arc::clone(&self.team), std::mem::take(&mut self.groups));
+        let warn = AtomicBool::new(false);
+        let mut work = Vec::with_capacity(groups.len());
+        let (mut xprime_left, mut v_left, mut atom) = (&mut *xprime, v, 0);
+        for (part, group) in self.parts(true, &groups).into_iter().zip(&groups) {
+            let (skip, n) = (group.atoms.start - atom, group.atoms.len());
+            take(&mut xprime_left, skip);
+            let xprime = take(&mut xprime_left, n);
+            let v = v_left.as_mut().map(|left| {
+                take(left, skip);
+                take(left, n)
+            });
+            atom = group.atoms.end;
+            work.push((part, xprime, v));
         }
+        team.for_each(work, |(mut part, xprime, v)| {
+            if part.constrain(&input, xprime, v) {
+                warn.store(true, Relaxed);
+            }
+        });
+        self.groups = groups;
+        report.warn = warn.into_inner();
 
-        if let Some(v) = v {
-            self.update_atoms(invdt, &self.work.mlambda, Some(invmass), v);
-        }
         if let Some(vir) = vir_r_m_dr {
             for b in 0..nc {
                 let tmp0 = -self.bllen[b] * self.work.mlambda[b];
@@ -771,30 +943,34 @@ impl Lincs {
         self.check_lengths(&[x.len(), f.len(), projected.len(), invmass.len()])?;
         let nc = self.atoms.len();
         let mass_weighted = econq != LincsVariable::Force;
-        let blc = if mass_weighted { &self.blc } else { &self.blc1 };
-        for (b, &[i, j]) in self.atoms.iter().enumerate() {
-            let dx = displacement(pbc, x[i], x[j]);
-            let rlen = invsqrt(iprod(dx, dx));
-            let r = [rlen * dx[0], rlen * dx[1], rlen * dx[2]];
-            self.work.r[b] = r;
-            let mvb = blc[b] * iprod(r, [f[i][0] - f[j][0], f[i][1] - f[j][1], f[i][2] - f[j][2]]);
-            self.work.rhs1[b] = mvb;
-            self.work.sol[b] = mvb;
-        }
-        self.build_matrix(mass_weighted);
-        self.matrix_expand();
-        if econq == LincsVariable::DerivativeFlexibleOnly {
-            for b in 0..nc {
-                if !(self.bllen0[b] == 0.0 && self.ddist[b] == 0.0) {
-                    self.work.sol[b] = 0.0;
-                }
+        let flexible = |(length, change): (&f32, &f32)| *length == 0.0 && *change == 0.0;
+        let flexible: Vec<bool> = if econq == LincsVariable::DerivativeFlexibleOnly {
+            self.bllen0.iter().zip(&self.ddist).map(flexible).collect()
+        } else {
+            vec![true; nc]
+        };
+        let all = [Group { constraints: 0..nc, atoms: 0..projected.len() }];
+        for mut part in self.parts(mass_weighted, &all) {
+            for (b, &[i, j]) in part.atoms.iter().enumerate() {
+                let dx = displacement(pbc, x[i], x[j]);
+                let rlen = invsqrt(iprod(dx, dx));
+                let r = [rlen * dx[0], rlen * dx[1], rlen * dx[2]];
+                part.r[b] = r;
+                let df = [f[i][0] - f[j][0], f[i][1] - f[j][1], f[i][2] - f[j][2]];
+                let mvb = part.blc[b] * iprod(r, df);
+                part.rhs1[b] = mvb;
+                part.sol[b] = mvb;
             }
+            part.build_matrix();
+            part.matrix_expand();
+            for (b, &applied) in flexible.iter().enumerate() {
+                if !applied {
+                    part.sol[b] = 0.0;
+                }
+                part.sol[b] *= part.blc[b];
+            }
+            part.update_atoms(1.0, part.sol, mass_weighted.then_some(invmass), projected);
         }
-        let blc = if mass_weighted { &self.blc } else { &self.blc1 };
-        for b in 0..nc {
-            self.work.sol[b] *= blc[b];
-        }
-        self.update_atoms(1.0, &self.work.sol, mass_weighted.then_some(invmass), projected);
         if let Some(dvdlambda) = dvdlambda {
             let mut dhdl = 0.0_f32;
             for (s, d) in self.work.sol.iter().zip(&self.ddist) {

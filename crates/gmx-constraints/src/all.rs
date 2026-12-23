@@ -172,7 +172,7 @@ pub struct ConstraintReport {
     pub settle_failed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 enum Distances {
     None,
     Lincs(Box<Lincs>),
@@ -241,10 +241,13 @@ fn sort_shake_blocks(iatoms: &mut Vec<i32>, natoms: usize) -> GmxResult<Vec<usiz
 }
 
 impl Constraints {
-    /// Uses these threads from now on, for SETTLE. Their number does not change results.
+    /// Uses these threads from now on, for SETTLE and LINCS. Their number does not change results.
     pub fn set_team(&mut self, team: &Arc<Team>) {
         if let Some(settles) = &mut self.settles {
             settles.set_team(team);
+        }
+        if let Distances::Lincs(lincs) = &mut self.distances {
+            lincs.set_team(team);
         }
     }
 
