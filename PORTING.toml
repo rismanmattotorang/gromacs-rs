@@ -1587,7 +1587,16 @@ symbols = ["LegacySimulator::do_steep", "EnergyEvaluator::run", "do_em_step", "i
 tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-cli/tests/mdrun.rs", "crates/gmx-integrate/tests/minimize.rs", "crates/gmx-oracle/tests/differential_constraints.rs"]
-note = "steepest descent; accepted steps, step sizes and texts as upstream in 6 reference runs; cg and l-bfgs, shells, cards and constraint pulling are not ported"
+note = "steepest descent; accepted steps, step sizes and texts as upstream in 9 reference runs; conjugate gradients are in minimize/cg.rs; l-bfgs, shells, cards and constraint pulling are not ported"
+
+[[item]]
+rust = "crates/gmx-integrate/src/dynamics/minimize/cg.rs"
+upstream = ["src/gromacs/mdrun/minimize.cpp"]
+symbols = ["LegacySimulator::do_cg", "pr_beta", "copyCGP"]
+tolerance = "T2"
+status = "verified"
+tests = ["crates/gmx-cli/tests/mdrun.rs", "crates/gmx-integrate/src/dynamics/minimize/cg.rs"]
+note = "conjugate gradients on one rank; the same steps, atoms of the largest force, texts and numbers of evaluations as upstream in 9 reference runs, numbers within what three builds of GROMACS differ by; a search that ends by precision is compared by its start and the kind of its end only"
 
 [[item]]
 rust = "crates/gmx-domdec/src/grid.rs"

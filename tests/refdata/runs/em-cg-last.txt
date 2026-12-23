@@ -1,0 +1,16 @@
+Polak-Ribiere Conjugate Gradients:
+   Tolerance (Fmax)   =  1.00000e+06
+   Number of steps    =            0
+   F-max             =  3.00459e+03 on atom 187
+   F-Norm            =  1.00467e+03
+
+
+Step 0, Epot=-8.319003e+03, Fnorm=6.697e+02, Fmax=2.066e+03 (atom 34)
+
+writing lowest energy coordinates.
+
+Polak-Ribiere Conjugate Gradients converged to Fmax < 1e+06 in 0 steps
+Potential Energy  = -8.3190029e+03
+Maximum force     =  2.0661096e+03 on atom 34
+Norm of force     =  6.6966572e+02
+Performed 1 energy evaluations in total.

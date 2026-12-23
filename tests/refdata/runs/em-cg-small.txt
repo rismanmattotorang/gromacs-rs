@@ -1,0 +1,145 @@
+Polak-Ribiere Conjugate Gradients:
+   Tolerance (Fmax)   =  1.00000e-03
+   Number of steps    =          500
+   F-max             =  3.82829e+00 on atom 2
+   F-Norm            =  2.15376e+00
+
+
+Step 0, Epot=-3.553149e+01, Fnorm=9.084e-01, Fmax=1.246e+00 (atom 1)
+
+Step 1, Epot=-3.553156e+01, Fnorm=2.102e+00, Fmax=3.713e+00 (atom 2)
+
+Step 2, Epot=-3.553156e+01, Fnorm=9.131e-01, Fmax=1.251e+00 (atom 2)
+
+Step 3, Epot=-3.553338e+01, Fnorm=8.645e+00, Fmax=1.531e+01 (atom 2)
+
+Step 4, Epot=-3.553376e+01, Fnorm=9.473e-01, Fmax=1.350e+00 (atom 1)
+
+Step 5, Epot=-3.553377e+01, Fnorm=1.704e+00, Fmax=2.939e+00 (atom 2)
+
+Step 6, Epot=-3.553487e+01, Fnorm=1.335e+01, Fmax=2.425e+01 (atom 2)
+
+Step 7, Epot=-3.553577e+01, Fnorm=1.519e+00, Fmax=2.610e+00 (atom 2)
+
+Step 8, Epot=-3.553571e+01, Fnorm=1.068e+00, Fmax=1.697e+00 (atom 1)
+
+Step 9, Epot=-3.553584e+01, Fnorm=3.670e+00, Fmax=6.830e+00 (atom 3)
+
+Step 10, Epot=-3.553607e+01, Fnorm=3.413e+00, Fmax=6.643e+00 (atom 2)
+
+Step 11, Epot=-3.553620e+01, Fnorm=8.729e-01, Fmax=1.216e+00 (atom 1)
+
+Step 12, Epot=-3.553618e+01, Fnorm=2.107e+00, Fmax=3.809e+00 (atom 2)
+
+Step 13, Epot=-3.553626e+01, Fnorm=9.176e-01, Fmax=1.298e+00 (atom 1)
+
+Step 14, Epot=-3.553637e+01, Fnorm=1.355e+00, Fmax=2.306e+00 (atom 2)
+
+Step 15, Epot=-3.553639e+01, Fnorm=2.140e+00, Fmax=3.241e+00 (atom 2)
+
+Step 16, Epot=-3.553644e+01, Fnorm=1.113e+01, Fmax=1.906e+01 (atom 2)
+
+Step 17, Epot=-3.553696e+01, Fnorm=9.150e-01, Fmax=1.249e+00 (atom 1)
+
+Step 18, Epot=-3.553699e+01, Fnorm=8.413e-01, Fmax=1.117e+00 (atom 1)
+
+Step 19, Epot=-3.553709e+01, Fnorm=1.491e+00, Fmax=2.467e+00 (atom 2)
+
+Step 20, Epot=-3.553714e+01, Fnorm=2.998e+00, Fmax=5.300e+00 (atom 2)
+
+Step 21, Epot=-3.553715e+01, Fnorm=8.725e-01, Fmax=1.137e+00 (atom 2)
+
+Step 22, Epot=-3.553719e+01, Fnorm=8.648e-01, Fmax=1.179e+00 (atom 1)
+
+Step 23, Epot=-3.553722e+01, Fnorm=1.958e+00, Fmax=3.311e+00 (atom 2)
+
+Step 24, Epot=-3.553754e+01, Fnorm=4.195e+00, Fmax=7.735e+00 (atom 2)
+
+Step 25, Epot=-3.553761e+01, Fnorm=1.113e+00, Fmax=1.753e+00 (atom 2)
+
+Step 26, Epot=-3.553767e+01, Fnorm=3.913e+00, Fmax=7.081e+00 (atom 2)
+
+Step 27, Epot=-3.553768e+01, Fnorm=1.029e+00, Fmax=1.612e+00 (atom 1)
+
+Step 28, Epot=-3.553772e+01, Fnorm=1.875e+00, Fmax=3.349e+00 (atom 2)
+
+Step 29, Epot=-3.553773e+01, Fnorm=1.564e+00, Fmax=2.619e+00 (atom 2)
+
+Step 30, Epot=-3.553775e+01, Fnorm=1.074e+00, Fmax=1.643e+00 (atom 2)
+
+Step 31, Epot=-3.553778e+01, Fnorm=9.397e-01, Fmax=1.262e+00 (atom 2)
+
+Step 32, Epot=-3.553783e+01, Fnorm=1.499e+00, Fmax=2.542e+00 (atom 2)
+
+Step 33, Epot=-3.553793e+01, Fnorm=1.819e+00, Fmax=3.232e+00 (atom 1)
+
+Step 34, Epot=-3.553802e+01, Fnorm=2.395e+00, Fmax=4.389e+00 (atom 2)
+
+Step 35, Epot=-3.553812e+01, Fnorm=6.071e+00, Fmax=1.071e+01 (atom 2)
+
+Step 36, Epot=-3.553910e+01, Fnorm=7.860e+00, Fmax=1.325e+01 (atom 3)
+
+Step 37, Epot=-3.553998e+01, Fnorm=5.734e+00, Fmax=1.096e+01 (atom 2)
+
+Step 38, Epot=-3.554074e+01, Fnorm=1.330e+01, Fmax=2.470e+01 (atom 2)
+
+Step 39, Epot=-3.554354e+01, Fnorm=3.268e+01, Fmax=5.812e+01 (atom 2)
+
+Step 40, Epot=-3.554880e+01, Fnorm=1.878e+00, Fmax=3.114e+00 (atom 1)
+
+Step 41, Epot=-3.554883e+01, Fnorm=3.043e+00, Fmax=5.384e+00 (atom 2)
+
+Step 42, Epot=-3.554887e+01, Fnorm=1.023e+00, Fmax=1.540e+00 (atom 1)
+
+Step 43, Epot=-3.554886e+01, Fnorm=9.762e-01, Fmax=1.398e+00 (atom 1)
+
+Step 44, Epot=-3.554887e+01, Fnorm=9.294e-01, Fmax=1.169e+00 (atom 1)
+
+Step 45, Epot=-3.554885e+01, Fnorm=9.435e-01, Fmax=1.328e+00 (atom 2)
+
+Step 46, Epot=-3.554894e+01, Fnorm=1.543e+00, Fmax=2.484e+00 (atom 2)
+
+Step 47, Epot=-3.554904e+01, Fnorm=1.976e+00, Fmax=3.581e+00 (atom 2)
+
+Step 48, Epot=-3.554920e+01, Fnorm=3.291e+00, Fmax=5.557e+00 (atom 2)
+
+Step 49, Epot=-3.554929e+01, Fnorm=3.830e+00, Fmax=6.408e+00 (atom 2)
+
+Step 50, Epot=-3.554938e+01, Fnorm=2.523e+00, Fmax=3.670e+00 (atom 3)
+
+Step 51, Epot=-3.554950e+01, Fnorm=1.960e+00, Fmax=2.718e+00 (atom 3)
+
+Step 52, Epot=-3.554947e+01, Fnorm=2.131e+00, Fmax=3.643e+00 (atom 2)
+
+Step 53, Epot=-3.554961e+01, Fnorm=1.348e+00, Fmax=1.963e+00 (atom 2)
+
+Step 54, Epot=-3.554961e+01, Fnorm=1.960e+00, Fmax=2.737e+00 (atom 3)
+
+Step 55, Epot=-3.554970e+01, Fnorm=5.101e+00, Fmax=9.676e+00 (atom 2)
+
+Step 56, Epot=-3.554976e+01, Fnorm=9.166e-01, Fmax=1.094e+00 (atom 2)
+
+Step 57, Epot=-3.554979e+01, Fnorm=8.914e-01, Fmax=1.002e+00 (atom 1)
+
+Step 58, Epot=-3.554986e+01, Fnorm=1.056e+00, Fmax=1.803e+00 (atom 2)
+
+Step 59, Epot=-3.554987e+01, Fnorm=3.361e+00, Fmax=6.080e+00 (atom 2)
+
+Energy minimization has stopped, but the forces have not converged to the
+requested precision Fmax < 0.001 (which may not be possible for your system).
+It stopped because the algorithm tried to make a new step whose size was too
+small, or there was no change in the energy since last step. Either way, we
+regard the minimization as converged to within the available machine
+precision, given your starting configuration and EM parameters.
+
+Double precision normally gives you higher accuracy, but this is often not
+needed for preparing to run molecular dynamics.
+
+writing lowest energy coordinates.
+
+Polak-Ribiere Conjugate Gradients converged to machine precision in 59 steps,
+but did not reach the requested Fmax < 0.001.
+Potential Energy  = -3.5549873e+01
+Maximum force     =  6.0797787e+00 on atom 2
+Norm of force     =  3.3605077e+00
+Performed 92 energy evaluations in total.

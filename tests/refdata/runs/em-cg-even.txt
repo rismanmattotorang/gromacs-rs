@@ -1,0 +1,67 @@
+Polak-Ribiere Conjugate Gradients:
+   Tolerance (Fmax)   =  1.00000e+01
+   Number of steps    =           24
+   F-max             =  3.00459e+03 on atom 187
+   F-Norm            =  1.00467e+03
+
+
+Step 0, Epot=-8.319003e+03, Fnorm=6.697e+02, Fmax=2.066e+03 (atom 34)
+
+Step 1, Epot=-8.457939e+03, Fnorm=3.763e+02, Fmax=1.106e+03 (atom 34)
+
+Step 2, Epot=-8.516284e+03, Fnorm=3.009e+02, Fmax=8.955e+02 (atom 388)
+
+Step 3, Epot=-8.588983e+03, Fnorm=2.516e+02, Fmax=6.937e+02 (atom 388)
+
+Step 4, Epot=-8.686428e+03, Fnorm=2.267e+02, Fmax=6.200e+02 (atom 229)
+
+Step 5, Epot=-8.790436e+03, Fnorm=3.252e+02, Fmax=1.062e+03 (atom 189)
+
+Step 6, Epot=-8.984641e+03, Fnorm=7.324e+02, Fmax=2.672e+03 (atom 187)
+
+Step 7, Epot=-9.151223e+03, Fnorm=1.748e+02, Fmax=4.607e+02 (atom 390)
+
+Step 8, Epot=-9.192899e+03, Fnorm=1.516e+02, Fmax=3.835e+02 (atom 609)
+
+Step 9, Epot=-9.225876e+03, Fnorm=2.670e+02, Fmax=9.120e+02 (atom 34)
+
+Step 10, Epot=-9.305726e+03, Fnorm=3.084e+02, Fmax=1.072e+03 (atom 34)
+
+Step 11, Epot=-9.356216e+03, Fnorm=1.877e+02, Fmax=4.940e+02 (atom 188)
+
+Step 12, Epot=-9.406904e+03, Fnorm=1.578e+02, Fmax=3.295e+02 (atom 629)
+
+Step 13, Epot=-9.419896e+03, Fnorm=1.190e+02, Fmax=3.194e+02 (atom 511)
+
+Step 14, Epot=-9.443512e+03, Fnorm=1.121e+02, Fmax=2.906e+02 (atom 511)
+
+Step 15, Epot=-9.450810e+03, Fnorm=2.322e+02, Fmax=5.684e+02 (atom 628)
+
+Step 16, Epot=-9.455193e+03, Fnorm=5.055e+02, Fmax=1.371e+03 (atom 628)
+
+Step 17, Epot=-9.633479e+03, Fnorm=1.971e+02, Fmax=4.356e+02 (atom 628)
+
+Step 18, Epot=-9.636402e+03, Fnorm=1.176e+02, Fmax=2.334e+02 (atom 173)
+
+Step 19, Epot=-9.647701e+03, Fnorm=7.339e+01, Fmax=2.206e+02 (atom 173)
+
+Step 20, Epot=-9.657108e+03, Fnorm=7.499e+01, Fmax=2.523e+02 (atom 182)
+
+Step 21, Epot=-9.671850e+03, Fnorm=1.090e+02, Fmax=5.563e+02 (atom 484)
+
+Step 22, Epot=-9.722283e+03, Fnorm=2.357e+02, Fmax=1.645e+03 (atom 484)
+
+Step 23, Epot=-9.740096e+03, Fnorm=6.798e+01, Fmax=2.603e+02 (atom 484)
+
+Step 24, Epot=-9.756241e+03, Fnorm=1.155e+02, Fmax=6.059e+02 (atom 484)
+
+Energy minimization reached the maximum number of steps before the forces
+reached the requested precision Fmax < 10.
+
+writing lowest energy coordinates.
+
+Polak-Ribiere Conjugate Gradients did not converge to Fmax < 10 in 25 steps.
+Potential Energy  = -9.7562412e+03
+Maximum force     =  6.0592938e+02 on atom 484
+Norm of force     =  1.1546320e+02
+Performed 30 energy evaluations in total.

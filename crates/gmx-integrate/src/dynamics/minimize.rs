@@ -55,8 +55,10 @@
 //! the search; the pair list is made again when an atom moved by more than half the
 //! buffer since the last search, and after a search that put an atom into the box.
 //!
-//! Not here: graphics cards, pulling with constraints, shells, and the minimizers `cg`
-//! and `l-bfgs`. One rank, as [`Dynamics`].
+//! Conjugate gradients are in [`cg`].
+//!
+//! Not here: graphics cards, pulling with constraints, shells, and the minimizer
+//! `l-bfgs`. One rank, as [`Dynamics`].
 
 use gmx_constraints::all::{ConstraintStep, ConstraintVariable};
 use gmx_core::{GmxResult, Matrix3, RVec};
@@ -83,9 +85,11 @@ use crate::list_tuning::pbc_type;
 use crate::pull::Pull;
 use gmx_core::timing::{Counter, WallCycles};
 
+mod cg;
+
 const FEP: usize = LambdaComponent::Fep as usize;
 /// The name that upstream gives the method in its texts.
-const NAME: &str = "Steepest Descents";
+const STEEP: &str = "Steepest Descents";
 /// A step below this size (nm) changes nothing in single precision.
 const SMALLEST_STEP: f64 = 1e-6;
 /// Width of the lines of a warning.
@@ -138,6 +142,8 @@ pub struct Minimization<'a> {
     searched_at: Vec<RVec>,
     virial: Matrix3,
     pressure: Matrix3,
+    /// What conjugate gradients have more.
+    cg: Option<cg::Search>,
 }
 
 /// The norm of the forces and the largest of them with its atom (`get_f_norm_max`). Frozen
@@ -216,9 +222,9 @@ fn wrap_lines(text: &str, width: usize) -> String {
 }
 
 /// The head of the search for the log and the user (`sp_header`).
-fn header(tolerance: f32, steps: i64) -> String {
+fn header(name: &str, tolerance: f32, steps: i64) -> String {
     format!(
-        "\n{NAME}:\n   Tolerance (Fmax)   = {}\n   Number of steps    = {steps:>12}\n",
+        "\n{name}:\n   Tolerance (Fmax)   = {}\n   Number of steps    = {steps:>12}\n",
         pad_left(&format_exp(f64::from(tolerance), 5), 12)
     )
 }
@@ -319,6 +325,7 @@ impl<'a> Minimization<'a> {
             searched_at: Vec::new(),
             virial: ZERO,
             pressure: ZERO,
+            cg: (ir.e_i == integrator::CG).then(|| cg::Search::new(n)),
         };
         search.start(out)?;
         Ok(search)
@@ -326,6 +333,12 @@ impl<'a> Minimization<'a> {
 
     /// What `init_em` and the start of `do_steep` do.
     fn start(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
+        let name = self.name();
+        if self.cg.is_some() {
+            let note = wrap_lines(cg::NOTE, LINE_WIDTH);
+            out.message(&note)?;
+            out.log(&note)?;
+        }
         let run = &mut self.run;
         let (ir, mtop) = (run.ir, run.mtop);
         if let Some(pull) = run.forces.pull() {
@@ -340,7 +353,7 @@ impl<'a> Minimization<'a> {
             make_molecules_whole(mtop, pbc_type(ir)?, b, &mut run.state.x, None)?;
             run.construct_virtual_sites(false)?;
         }
-        out.log(&format!("Initiating {NAME}\n"))?;
+        out.log(&format!("Initiating {name}\n"))?;
         if let Some(c) = run.constraints.as_mut().filter(|_| !ir.continuation) {
             let state = &mut run.state;
             let step = ConstraintStep {
@@ -356,9 +369,14 @@ impl<'a> Minimization<'a> {
             tell(&report, -1, out);
         }
         std::mem::swap(&mut self.trial.x, &mut run.state.x);
-        let text = header(ir.em_tol, ir.nsteps);
+        let text = header(name, ir.em_tol, ir.nsteps);
         out.message(&text)?;
         out.log(&text)
+    }
+
+    /// The name of the method as upstream prints it.
+    fn name(&self) -> &'static str {
+        if self.cg.is_some() { cg::NAME } else { STEEP }
     }
 
     /// The number of threads in use.
@@ -403,18 +421,28 @@ impl<'a> Minimization<'a> {
         &self.min.x
     }
 
-    /// Moves from the lowest point along its forces (`do_em_step`). Returns whether the
-    /// new positions could be constrained.
-    fn move_atoms(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<bool> {
+    /// Moves from the lowest point along `direction`, or along its forces, by `stepsize` for
+    /// each unit of them (`do_em_step`). Returns whether the new positions could be
+    /// constrained. `count` is the step that is told with a warning of the constraints.
+    fn move_atoms(
+        &mut self,
+        direction: Option<&[RVec]>,
+        stepsize: f32,
+        count: i64,
+        out: &mut dyn DynamicsOutput,
+    ) -> GmxResult<bool> {
         let run = &mut self.run;
         let (from, to) = (&self.min, &mut self.trial);
+        let direction = direction.unwrap_or(&from.f);
         let atoms = &run.atoms;
-        let stepsize = self.stepsize;
         for (i, x) in to.x.iter_mut().enumerate() {
             let frozen = atoms.freeze_dims[atoms.freeze.get(i).map_or(0, |&g| usize::from(g))];
             for m in 0..3 {
-                x[m] =
-                    if frozen[m] { from.x[i][m] } else { from.x[i][m] + stepsize * from.f[i][m] };
+                x[m] = if frozen[m] {
+                    from.x[i][m]
+                } else {
+                    from.x[i][m] + stepsize * direction[i][m]
+                };
             }
         }
         to.search = from.search;
@@ -429,7 +457,7 @@ impl<'a> Minimization<'a> {
         let b = &run.state.barostat.box_;
         let report =
             c.apply_to_positions(run.mtop, step, b, &from.x, &mut to.x, None, None, None, None)?;
-        tell(&report, self.count, out);
+        tell(&report, count, out);
         Ok(report.ok)
     }
 
@@ -499,11 +527,12 @@ impl<'a> Minimization<'a> {
         Ok(())
     }
 
-    /// The energies of an accepted step, for the energy file and the log.
-    fn write_energies(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
+    /// The energies of the point that was computed last, into the sums of the output
+    /// (`addDataAtEnergyStep`).
+    fn add_energies(&mut self) -> GmxResult<()> {
         let run = &mut self.run;
         let ir = run.ir;
-        let (count, time) = (self.count, self.count as f64);
+        let time = self.count as f64;
         let data = StepOutput {
             time,
             total_mass: run.atoms.total_mass,
@@ -522,6 +551,15 @@ impl<'a> Minimization<'a> {
             constraint_rmsd: run.constraints.as_ref().map_or(0.0, |c| c.rmsd()),
         };
         run.output.add_step(&data, ir, false, false)?;
+        Ok(())
+    }
+
+    /// The energies of an accepted step, for the energy file and the log.
+    fn write_energies(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
+        self.add_energies()?;
+        let run = &mut self.run;
+        let ir = run.ir;
+        let (count, time) = (self.count, self.count as f64);
         let wanted = |every: i32| do_per_step(self.accepted, i64::from(every));
         let distances = run.forces.distance_restraints().filter(|_| wanted(ir.nstdisreout));
         let orientations = run.forces.orientation_restraints().filter(|_| wanted(ir.nstorireout));
@@ -566,13 +604,16 @@ impl<'a> Minimization<'a> {
         if self.end.is_some() {
             return Ok(false);
         }
+        if self.cg.is_some() {
+            return self.cg_step(out);
+        }
         let ir = self.run.ir;
         let team = self.run.team.clone();
         let _time = self.run.cycles.start(Counter::Run);
         let (count, steps) = (self.count, ir.nsteps);
         let first = count == 0;
         let mut end = (steps >= 0 && count == steps).then_some(End::Steps);
-        let valid = first || self.move_atoms(out)?;
+        let valid = first || self.move_atoms(None, self.stepsize, count, out)?;
         if valid {
             team.enter(|| self.evaluate(first))?;
         } else {
@@ -638,8 +679,12 @@ impl<'a> Minimization<'a> {
     /// # Errors
     /// Errors of the output.
     pub fn finish(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
-        out.message("\nwriting lowest energy coordinates.\n")?;
-        self.write_trajectory(true, self.run.intervals.f != 0, out)?;
+        if self.cg.is_some() {
+            self.cg_finish(out)?;
+        } else {
+            out.message("\nwriting lowest energy coordinates.\n")?;
+            self.write_trajectory(true, self.run.intervals.f != 0, out)?;
+        }
         let state = DynamicsState {
             x: self.min.x.clone(),
             v: Vec::new(),
@@ -656,23 +701,27 @@ impl<'a> Minimization<'a> {
     pub fn report(&self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
         let text = self.summary();
         out.message(&text)?;
-        out.log(&text)
+        out.log(&text)?;
+        match &self.cg {
+            Some(cg) => out.log(&cg.evaluations()),
+            None => Ok(()),
+        }
     }
 
     /// How the search ended (`print_converged`).
     fn summary(&self) -> String {
         let ir = self.run.ir;
         let tolerance = format_general(f64::from(ir.em_tol), 6, false);
-        let count = self.count;
+        let (count, name) = (self.count, self.name());
         let how = if self.end == Some(End::Converged) {
-            format!("\n{NAME} converged to Fmax < {tolerance} in {count} steps\n")
+            format!("\n{name} converged to Fmax < {tolerance} in {count} steps\n")
         } else if count < ir.nsteps {
             format!(
-                "\n{NAME} converged to machine precision in {count} steps,\nbut did not reach \
+                "\n{name} converged to machine precision in {count} steps,\nbut did not reach \
                  the requested Fmax < {tolerance}.\n"
             )
         } else {
-            format!("\n{NAME} did not converge to Fmax < {tolerance} in {count} steps.\n")
+            format!("\n{name} did not converge to Fmax < {tolerance} in {count} steps.\n")
         };
         let number = |v: f64| pad_left(&format_exp(v, 7), 14);
         let per_atom = f64::from(self.min.fnorm) / (self.min.x.len() as f64).sqrt();

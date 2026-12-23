@@ -479,6 +479,8 @@ em() {
     cp "$name.run.trr" "$OUT/$name.trr"
     cp "$name.run.gro" "$OUT/$name.gro"
     tr '\r' '\n' < "$name.err" | sed -n '/^[A-Za-z-]*[ A-Za-z]*:$/,$p' > "$OUT/$name.txt"
+    # The count of evaluations is only in the log.
+    grep 'energy evaluations in total' "$name.run.log" >> "$OUT/$name.txt" || true
     echo "ok    $name"
 }
 DB="$ROOT/vendors/gromacs/src/testutils/simulationdatabase"
@@ -498,6 +500,25 @@ em em-steep-last      spc216 "define=-DFLEXIBLE;emtol=1e6;nsteps=0;nstxout=0;nst
 em em-steep-wild      spc216 "emstep=1;nsteps=5"
 # Minimizers do not ask for dV/dl: only some of its parts are there.
 em em-steep-fep       nonanol_vacuo "$PME;nsteps=12;constraints=all-bonds;free-energy=yes;\
+init-lambda-state=3;coul-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;vdw-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;\
+bonded-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;mass-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;sc-alpha=0.5;\
+sc-power=1;sc-sigma=0.3;sc-coul=yes;nstdhdl=1;calc-lambda-neighbors=-1;couple-moltype=nonanol;\
+couple-lambda0=vdw-q;couple-lambda1=none;separate-dhdl-file=no"
+
+# Conjugate gradients: with flexible and rigid water, constraints of bonds, virtual sites,
+# position restraints and frozen dimensions; a steepest-descent step every third step; ends
+# by the forces, by the number of steps and by the precision.
+CG="integrator=cg;nsteps=25;nstcgsteep=1000"
+em em-cg              spc216 "$CG;$PME;define=-DFLEXIBLE"
+em em-cg-settle       spc216 "$CG;nsteps=15;emstep=0.0001"
+em em-cg-solute       alanine_vsite_solvated "$CG;constraints=h-bonds;define=-DPOSRES_WATER;refcoord-scaling=com;$PME;nstxout=3;nstfout=4;nstenergy=2;nstlog=3"
+em em-cg-frozen       spc-and-methanol "$CG;freezegrps=SOL;freezedim=N N Y;$PME;rlist=0.8;nstfout=0;nstcgsteep=3"
+# The last step is one that writes positions and the log, but no energies.
+em em-cg-even         spc216 "$CG;define=-DFLEXIBLE;nsteps=24;nstenergy=5;nstlog=3"
+em em-cg-done         spc216 "$CG;define=-DFLEXIBLE;emtol=1500;nsteps=-1;nstxout=0"
+em em-cg-small        spc-and-methanol "$CG;emtol=0.001;nsteps=-1;nstxout=0;nstfout=0;rlist=0.8" "nsteps=500;nstxout=4"
+em em-cg-last         spc216 "$CG;define=-DFLEXIBLE;emtol=1e6;nsteps=0;nstxout=0;nstfout=0"
+em em-cg-fep          nonanol_vacuo "$CG;$PME;nsteps=12;constraints=all-bonds;free-energy=yes;\
 init-lambda-state=3;coul-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;vdw-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;\
 bonded-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;mass-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;sc-alpha=0.5;\
 sc-power=1;sc-sigma=0.3;sc-coul=yes;nstdhdl=1;calc-lambda-neighbors=-1;couple-moltype=nonanol;\

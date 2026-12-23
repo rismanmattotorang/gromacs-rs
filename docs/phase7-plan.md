@@ -35,7 +35,7 @@ with the same step sizes as GROMACS and tells the same texts; energies agree to 
 largest term and forces to 1e-3 after 30 steps. An independent review found five
 points (dV/dλ in the output of a free-energy minimization, a missing text, the step growth in
 single precision, a printed atom number, F-166 and F-167); all are fixed and in the reference
-runs. Open: conjugate gradients and L-BFGS, which need the calibration named under Risks first;
+runs. Conjugate gradients are done (`integrator = cg`): in nine reference runs the same steps, texts and numbers of evaluations as GROMACS, with numbers inside what three builds of GROMACS differ by (flexible water after 25 steps: 0.6 kJ/mol of 9,700 and 1.5e-2 of the forces); F-171 lists what is odd upstream. Open: L-BFGS;
 minimization with shells; cards; `-c` with another format than `.gro`; walls, pulling and
 distance restraints in a minimization are untested.
 

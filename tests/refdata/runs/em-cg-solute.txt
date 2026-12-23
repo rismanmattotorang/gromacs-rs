@@ -1,0 +1,76 @@
+Polak-Ribiere Conjugate Gradients:
+   Tolerance (Fmax)   =  1.00000e+01
+   Number of steps    =           25
+   F-max             =  1.31537e+03 on atom 15
+   F-Norm            =  2.65731e+02
+
+
+Step 0, Epot=-1.245077e+04, Fnorm=2.482e+02, Fmax=9.579e+02 (atom 660)
+
+Step 1, Epot=-1.255797e+04, Fnorm=2.322e+02, Fmax=1.076e+03 (atom 15)
+
+Step 2, Epot=-1.269191e+04, Fnorm=2.737e+02, Fmax=3.221e+03 (atom 15)
+
+Step 3, Epot=-1.272965e+04, Fnorm=9.222e+02, Fmax=1.506e+04 (atom 27)
+
+Step 4, Epot=-1.301665e+04, Fnorm=1.721e+02, Fmax=1.699e+03 (atom 17)
+
+Step 5, Epot=-1.305385e+04, Fnorm=1.937e+02, Fmax=2.729e+03 (atom 27)
+
+Step 6, Epot=-1.314504e+04, Fnorm=2.951e+02, Fmax=6.341e+03 (atom 27)
+
+Step 7, Epot=-1.349395e+04, Fnorm=3.711e+02, Fmax=6.494e+03 (atom 27)
+
+Step -1, time -0.001 (ps)  LINCS WARNING
+relative constraint deviation after LINCS:
+rms 0.001074, max 0.002387 (between atoms 1 and 7)
+bonds that rotated more than 30 degrees:
+ atom 1 atom 2  angle  previous, current, constraint length
+      1      2   30.6    0.0802   0.0802      0.0802
+
+Step 8, Epot=-1.363479e+04, Fnorm=2.201e+02, Fmax=3.469e+03 (atom 15)
+
+Step 9, Epot=-1.366298e+04, Fnorm=1.848e+02, Fmax=2.642e+03 (atom 27)
+
+Step 10, Epot=-1.368359e+04, Fnorm=3.733e+02, Fmax=7.711e+03 (atom 27)
+
+Step 11, Epot=-1.369450e+04, Fnorm=4.595e+02, Fmax=9.301e+03 (atom 27)
+
+Step 12, Epot=-1.377767e+04, Fnorm=2.989e+02, Fmax=6.664e+03 (atom 27)
+
+Step 13, Epot=-1.379361e+04, Fnorm=3.417e+02, Fmax=7.162e+03 (atom 27)
+
+Step 14, Epot=-1.383367e+04, Fnorm=2.668e+02, Fmax=6.042e+03 (atom 27)
+
+Step 15, Epot=-1.383758e+04, Fnorm=3.538e+02, Fmax=8.074e+03 (atom 27)
+
+Step 16, Epot=-1.387736e+04, Fnorm=1.680e+02, Fmax=3.041e+03 (atom 27)
+
+Step 17, Epot=-1.388557e+04, Fnorm=1.050e+02, Fmax=1.349e+03 (atom 27)
+
+Step 18, Epot=-1.389452e+04, Fnorm=9.078e+01, Fmax=7.603e+02 (atom 27)
+
+Step 19, Epot=-1.390980e+04, Fnorm=8.876e+01, Fmax=8.340e+02 (atom 27)
+
+Step 20, Epot=-1.393078e+04, Fnorm=1.337e+02, Fmax=2.686e+03 (atom 27)
+
+Step 21, Epot=-1.398993e+04, Fnorm=2.905e+02, Fmax=6.929e+03 (atom 27)
+
+Step 22, Epot=-1.401662e+04, Fnorm=5.744e+01, Fmax=4.818e+02 (atom 27)
+
+Step 23, Epot=-1.402248e+04, Fnorm=5.505e+01, Fmax=3.770e+02 (atom 27)
+
+Step 24, Epot=-1.403002e+04, Fnorm=7.122e+01, Fmax=1.165e+03 (atom 27)
+
+Step 25, Epot=-1.403878e+04, Fnorm=2.383e+02, Fmax=5.666e+03 (atom 27)
+
+Energy minimization reached the maximum number of steps before the forces
+reached the requested precision Fmax < 10.
+
+writing lowest energy coordinates.
+
+Polak-Ribiere Conjugate Gradients did not converge to Fmax < 10 in 26 steps.
+Potential Energy  = -1.4038782e+04
+Maximum force     =  5.6661421e+03 on atom 27
+Norm of force     =  2.3826694e+02
+Performed 31 energy evaluations in total.
