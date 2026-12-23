@@ -1518,6 +1518,15 @@ tests = ["crates/gmx-oracle/tests/differential_super_clusters.rs", "crates/gmx-n
 note = "Ewald energies T1, because of the error function; not used in runs, it is what kernels on a card are checked with"
 
 [[item]]
+rust = "crates/gmx-nbnxm/src/gpu.rs"
+upstream = ["src/gromacs/nbnxm/cuda/nbnxm_cuda_kernel.cuh", "src/gromacs/nbnxm/cuda/nbnxm_cuda_kernel_pruneonly.cuh", "src/gromacs/nbnxm/cuda/nbnxm_cuda_kernel_utils.cuh", "src/gromacs/nbnxm/nbnxm_gpu_data_mgmt.cpp"]
+symbols = ["nbnxm_kernel", "nbnxm_kernel_prune_cuda", "pmecorrF", "calculate_force_switch_Fr", "calculate_potential_switch_Fr", "calculate_lj_ewald_comb_geom_F", "calculate_lj_ewald_comb_LB_F_E", "gpu_init_pairlist", "gpu_init_atomdata"]
+tolerance = "T1"
+status = "verified"
+tests = ["crates/gmx-nbnxm/tests/gpu.rs"]
+note = "kernels in src/gpu/*.wgsl; checked on a software device, speed on cards not measured"
+
+[[item]]
 rust = "crates/gmx-simd/src/real.rs"
 upstream = ["src/gromacs/simd/include/gromacs/simd/simd_math.h"]
 symbols = ["exp"]

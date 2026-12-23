@@ -30,6 +30,9 @@ const LOW_LAYER_DENY: [&str; 12] = [
     "winit",
 ];
 
+/// The one low crate that the driver of graphics cards belongs to (SPECS §5.2, ADR 0012).
+const DRIVER: (&str, &str) = ("gmx-accel", "wgpu");
+
 /// A crate's position: a numbered layer, or outside the layering (test or tool crates,
 /// which nothing in the product may depend on).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,6 +110,7 @@ pub(crate) fn layers(ctx: &Ctx) -> Res {
             if let Layer::Numbered(own) = c.layer
                 && own <= 2
                 && LOW_LAYER_DENY.contains(&dep.as_str())
+                && (c.name.as_str(), dep.as_str()) != DRIVER
             {
                 errors.push(format!("{} (L{own}) must not depend on {dep}", c.name));
             }

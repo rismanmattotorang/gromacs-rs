@@ -8,6 +8,7 @@
 //! * [`kernel_ref`] — the plain reference kernel, for 1x1 and 4x4 cluster pair lists.
 //! * [`super_grid`], [`super_list`], [`kernel_gpu_ref`] — clusters, pairs and the plain
 //!   reference kernel for graphics cards.
+//! * [`gpu`] — short-range forces on a graphics card.
 //! * [`perturbed`] — the kernel for pairs with a perturbed atom, with soft cores.
 //! * [`pairlist`] — the pair search: all atom pairs inside a radius, with exclusions.
 #![forbid(unsafe_code)]
@@ -16,6 +17,7 @@
 pub mod cluster_list;
 pub mod constants;
 pub mod dispersion;
+pub mod gpu;
 pub mod grid;
 pub mod kernel_gpu_ref;
 pub mod kernel_ref;

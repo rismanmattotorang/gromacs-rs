@@ -170,6 +170,12 @@ impl LjParameters {
     pub fn combination_parameters(&self) -> &[f32] {
         &self.comb
     }
+
+    /// The combination rule of the grid part of Lennard-Jones PME.
+    #[must_use]
+    pub fn pme_rule(&self) -> Option<LjPmeCombination> {
+        self.pme_rule
+    }
 }
 
 /// The atoms in the order of the pair list: atom `i` of cluster `c` is `c * size + i`.

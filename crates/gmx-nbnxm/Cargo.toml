@@ -12,10 +12,12 @@ authors.workspace = true
 layer = 1
 
 [dependencies]
+gmx-accel.workspace = true
 gmx-core.workspace = true
 gmx-parallel.workspace = true
 gmx-simd.workspace = true
 gmx-topology.workspace = true
+bytemuck.workspace = true
 
 [dev-dependencies]
 gmx-testkit.workspace = true

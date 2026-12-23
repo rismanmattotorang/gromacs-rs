@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gmx-core", "crates/gmx-io", "crates/gmx-topology", "crates/gmx-bonded", "crates/gmx-cli", "crates/gmx-constraints", "crates/gmx-control", "crates/gmx-fft", "crates/gmx-integrate", "crates/gmx-nbnxm", "crates/gmx-parallel", "crates/gmx-pme", "crates/gmx-prep", "crates/gmx-simd", "crates/gmx-oracle", "crates/gmx-testkit", "crates/gmx-fuzz", "apps/gmx-tui", "xtask"]
+members = ["crates/gmx-accel", "crates/gmx-core", "crates/gmx-io", "crates/gmx-topology", "crates/gmx-bonded", "crates/gmx-cli", "crates/gmx-constraints", "crates/gmx-control", "crates/gmx-fft", "crates/gmx-integrate", "crates/gmx-nbnxm", "crates/gmx-parallel", "crates/gmx-pme", "crates/gmx-prep", "crates/gmx-simd", "crates/gmx-oracle", "crates/gmx-testkit", "crates/gmx-fuzz", "apps/gmx-tui", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,8 @@ repository = "https://github.com/rismanmattotorang/gromacs-rs"
 authors = ["Gaussian R&D Team"]
 
 [workspace.dependencies]
+gmx-accel = { path = "crates/gmx-accel", version = "0.1.0" }
+bytemuck = "1.24"
 gmx-core = { path = "crates/gmx-core", version = "0.1.0" }
 gmx-io = { path = "crates/gmx-io", version = "0.1.0" }
 gmx-topology = { path = "crates/gmx-topology", version = "0.1.0" }

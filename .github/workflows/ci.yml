@@ -42,7 +42,7 @@ jobs:
       - name: Toolchain
         run: rustup show
       - name: Build tools
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build mesa-vulkan-drivers
       - uses: actions/cache@v4
         with:
           path: |
@@ -56,4 +56,7 @@ jobs:
       - name: Build oracle
         run: cargo xtask oracle build
       - name: Foundation gate with oracle (T0 differential tests)
+        env:
+          # Mesa runs the kernels for graphics cards on the processor.
+          GMX_ACCEL_REQUIRED: "1"
         run: cargo xtask validate F0

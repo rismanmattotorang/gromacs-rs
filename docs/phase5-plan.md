@@ -19,19 +19,20 @@ interface, `gmx-accel::Device`, and one source per kernel (SPECS §7).
 |---|---|---|---|---|---|
 | 5-1 | Clusters of clusters and the list of pairs (**done**) | `nbnxm/grid.cpp`, `pairlist.cpp` | `gmx-nbnxm` | T0 | no |
 | 5-2 | Plain kernel for this list, the reference of 5-4 (**done**) | `kernels_reference/kernel_gpu_ref.cpp` | `gmx-nbnxm` | T0 | no |
-| 5-3 | `Device`, `Stream`, `Event`, `Buffer`, capability classes; a device that is the processor itself | `gpu_utils/`, `hardware/device_management*` | `gmx-accel` | order of work on streams, transfers, errors; on the processor | no |
-| 5-4 | Short-range kernel with pruning, all forms of Coulomb and Lennard-Jones interactions | `nbnxm/cuda/nbnxm_cuda_kernel.cuh` and the like | `gmx-nbnxm`, `gmx-accel` | T1 against 5-2 and `kernel_ref`; T2 between devices | to run |
+| 5-3 | `Device`, `Stream`, `Event`, `Buffer`, capability classes (**done**, on `wgpu`; the device that is the processor is Mesa's) | `gpu_utils/`, `hardware/device_management*` | `gmx-accel` | order of work on streams, transfers, errors; on the processor | no |
+| 5-4 | Short-range kernel with pruning, all forms of Coulomb and Lennard-Jones interactions (**done** for the portable class; speed not measured) | `nbnxm/cuda/nbnxm_cuda_kernel.cuh` and the like | `gmx-nbnxm`, `gmx-accel` | T1 against 5-2 and `kernel_ref`; T2 between devices | to run |
 | 5-5 | PME: spreading, transforms, solving, gathering | `ewald/pme_gpu_*`, `fft/gpu_3dfft*` | `gmx-pme` | T1 against the PME of the processor | to run |
 | 5-6 | Bonded forces, LINCS, SETTLE, leap-frog; positions that stay on the card | `listed_forces/listed_forces_gpu*`, `mdlib/*_gpu*` | `gmx-bonded`, `gmx-constraints`, `gmx-integrate` | T1 for a step; whole runs as in Phase 3 | to run |
 | 5-7 | Division of the work between processor and card (`-nb`, `-pme`, `-bonded`, `-update`) and its errors | `taskassignment/` | `gmx-integrate`, `gmx-cli` | the same decisions as upstream for the same input | no |
 | 5-8 | Studio v1 with Mol* | — | `gmx-control`, web | SPECS §9 | no |
 | 5-9 | Benchmarks P1 and P3-h | — | `xtask` | the gate | yes |
 
-Order: 5-3, then 5-4 as soon as a card can be reached, 5-7 and 5-8 meanwhile.
+Order: 5-7 with the kernel of 5-4 in the step loop next, then 5-5, 5-6 and 5-8. All run on the
+software device without a card (ADR 0012); speed needs one.
 
-## Decisions to make before 5-4
+## Decisions to make on the first card
 
-- The language of the kernels (D1 in SPECS): CubeCL is the first choice. It is to be measured
-  against a kernel by hand on the first card, with the list of 5-1 and the checks of 5-2, before
+- The language of the kernels for the class K (D1 in SPECS): CubeCL is the first choice. It is to
+  be measured against the kernel in WGSL and one by hand on the first card, with the list of 5-1 and the checks of 5-2, before
   more kernels are written. A new dependency needs a decision record.
 - Which cards count for the gate, and who runs them. Rented machines are enough.
