@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// C ABI over the update groups (mdlib/updategroups.cpp) of the pinned GROMACS for the
+// system of a run input file. Same rules as gmxo_shim.cpp.
+
+#include <cstdio>
+#include <cstring>
+
+#include <exception>
+#include <filesystem>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "gromacs/fileio/tpxio.h"
+#include "gromacs/mdlib/updategroups.h"
+#include "gromacs/mdtypes/inputrec.h"
+#include "gromacs/mdtypes/state.h"
+#include "gromacs/topology/block.h"
+#include "gromacs/topology/topology.h"
+#include "gromacs/utility/fatalerror.h"
+
+namespace
+{
+
+struct FatalError
+{
+};
+
+[[noreturn]] void throwFatal(const char* /*title*/,
+                             const std::string& /*msg*/,
+                             const std::filesystem::path& /*file*/,
+                             int /*line*/)
+{
+    throw FatalError{};
+}
+
+} // namespace
+
+extern "C"
+{
+
+    //! The groups of each molecule type as numbers of atoms, `counts[t]` of them for type t,
+    //! and the largest radius for each of the temperatures. Returns the number of molecule
+    //! types, 0 with the reason if groups cannot be used, or negative: -1 for an exception,
+    //! -2 if the arrays are too small.
+    int gmxo_update_groups(const char*  tpr,
+                           int          maxTypes,
+                           int*         counts,
+                           int          maxGroups,
+                           int*         sizes,
+                           int          numTemperatures,
+                           const float* temperatures,
+                           float*       radii,
+                           int*         constraintsOrVsites,
+                           float*       maxReference,
+                           int          reasonSize,
+                           char*        reason)
+    {
+        gmx_set_error_handler(throwFatal);
+        try
+        {
+            t_inputrec ir;
+            t_state    state;
+            gmx_mtop_t mtop;
+            read_tpx_state(tpr, &ir, &state, &mtop);
+            *constraintsOrVsites = gmx::systemHasConstraintsOrVsites(mtop) ? 1 : 0;
+            *maxReference        = maxReferenceTemperature(ir);
+            auto result          = gmx::makeUpdateGroupingsPerMoleculeType(mtop);
+            if (std::holds_alternative<std::string>(result))
+            {
+                std::snprintf(reason, reasonSize, "%s", std::get<std::string>(result).c_str());
+                return 0;
+            }
+            const auto& groupings = std::get<std::vector<gmx::RangePartitioning>>(result);
+            if (static_cast<int>(groupings.size()) > maxTypes)
+            {
+                return -2;
+            }
+            int numGroups = 0;
+            for (size_t t = 0; t < groupings.size(); t++)
+            {
+                counts[t] = groupings[t].numBlocks();
+                for (int g = 0; g < groupings[t].numBlocks(); g++)
+                {
+                    if (numGroups >= maxGroups)
+                    {
+                        return -2;
+                    }
+                    sizes[numGroups++] = groupings[t].block(g).size();
+                }
+            }
+            for (int i = 0; i < numTemperatures; i++)
+            {
+                radii[i] = gmx::computeMaxUpdateGroupRadius(mtop, groupings, temperatures[i]);
+            }
+            return static_cast<int>(groupings.size());
+        }
+        catch (const FatalError&)
+        {
+            return -1;
+        }
+        catch (const std::exception&)
+        {
+            return -1;
+        }
+    }
+
+} // extern "C"

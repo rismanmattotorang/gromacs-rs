@@ -76,8 +76,10 @@ first, errors of every function, a ring of 7 ranks over 200 steps.
 State of 6-2 (first part done, 2026-12-23): new crate `gmx-domdec` with the unit cell
 (`box.cpp`) and the choice of the grid (`domdec_setup.cpp`): for a smallest cell and a cut-off
 it finds the grid that GROMACS chooses for all reference cases (`tests/refdata/ranks/grids.txt`).
-Open: the smallest cell and the cut-off themselves (`DDSystemInfo`: update groups from
-`mdlib/updategroups.cpp`, the largest distances in bonded interactions, constraints), the
+The update groups (`mdlib/updategroups.cpp`) are in `gmx-constraints::update_groups` and
+agree bit for bit with GROMACS, radius included.
+Open: the smallest cell and the cut-off themselves (`DDSystemInfo`: the largest distances in
+bonded interactions, constraints, with the radius of the update groups), the
 number of ranks for PME when it is not given (`guess_npme`), and the sizes of the cells with
 the number of pulses (`cellsizes.cpp`).
 

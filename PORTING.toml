@@ -1599,6 +1599,15 @@ tests = ["crates/gmx-domdec/tests/grid.rs"]
 note = "the grid for a given smallest cell and cut-off; these two are read from upstream's log in the test until DDSystemInfo is ported; guess_npme is not ported"
 
 [[item]]
+rust = "crates/gmx-constraints/src/update_groups.rs"
+upstream = ["src/gromacs/mdlib/updategroups.cpp"]
+symbols = ["hasFlexibleConstraints", "hasIncompatibleVsites", "jointConstraintList", "vsiteConstructRange", "constraintAtomRange", "buildIsParticleVsite", "detectGroup", "makeUpdateGroupingsPerMoleculeType", "getAngleIndices", "constraintGroupRadius", "computeMaxUpdateGroupRadius", "systemHasConstraintsOrVsites", "makeUpdateGroups"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_update_groups.rs"]
+note = "the groups, the reason why there are none, and the largest radius; nothing uses them yet but the tests (the domain decomposition will)"
+
+[[item]]
 rust = "crates/gmx-domdec/src/unit_cell.rs"
 upstream = ["src/gromacs/domdec/box.cpp"]
 symbols = ["set_tric_dir", "low_set_ddbox", "calc_pos_av_stddev", "set_ddbox_MpiComm", "get_ddbox"]

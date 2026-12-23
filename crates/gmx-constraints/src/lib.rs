@@ -15,6 +15,7 @@ pub mod gpu;
 pub mod lincs;
 pub mod settle;
 pub mod shake;
+pub mod update_groups;
 pub mod vsite;
 
 pub use all::{
