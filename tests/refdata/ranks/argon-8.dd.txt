@@ -1,0 +1,14 @@
+Initializing Domain Decomposition on 8 ranks
+Dynamic load balancing: off
+Minimum cell size due to atom displacement: 0.100 nm
+The system does not use PME for electrostatics or LJ
+Optimizing the DD grid for 8 cells with a minimum initial size of 0.100 nm
+The maximum allowed number of cells is: X 60 Y 60 Z 60
+Domain decomposition grid 4 x 2 x 1, separate PME ranks 0
+Domain decomposition rank 0, coordinates 0 0 0
+
+The initial number of communication pulses is: X 1 Y 1
+The initial domain decomposition cell size is: X 1.51 nm Y 3.03 nm
+
+Local state does not use filler particles
+

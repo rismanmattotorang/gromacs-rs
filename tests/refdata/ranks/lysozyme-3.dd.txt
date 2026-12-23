@@ -1,0 +1,24 @@
+Initializing Domain Decomposition on 3 ranks
+Dynamic load balancing: off
+Using update groups, nr 75, average size 2.1 atoms, max. radius 0.136 nm
+Minimum cell size due to atom displacement: 0.100 nm
+Initial maximum distances in bonded interactions:
+    two-body bonded interactions: 0.414 nm, LJ-14, atoms 99 101
+  multi-body bonded interactions: 0.414 nm, Ryckaert-Bell., atoms 101 99
+Minimum cell size due to bonded interactions: 0.455 nm
+The system does not use PME for electrostatics or LJ
+Optimizing the DD grid for 3 cells with a minimum initial size of 0.455 nm
+The maximum allowed number of cells is: X 12 Y 15 Z 6
+Domain decomposition grid 1 x 3 x 1, separate PME ranks 0
+Domain decomposition rank 0, coordinates 0 0 0
+
+The initial number of communication pulses is: Y 1
+The initial domain decomposition cell size is: Y 2.28 nm
+
+The maximum allowed distance for atom groups involved in interactions is:
+                 non-bonded interactions           1.172 nm
+            two-body bonded interactions  (-rdd)   1.172 nm
+          multi-body bonded interactions  (-rdd)   1.172 nm
+
+Local state does not use filler particles
+

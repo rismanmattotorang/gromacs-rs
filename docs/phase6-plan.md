@@ -51,6 +51,21 @@ runs for any number of ranks on one machine, with `-dd`, `-rdd`, `-dlb no` fixin
 | 6-12 | Real MPI behind `Ranks`; halo exchange and PME between cards | `domdec_network.cpp`, `gpuhaloexchange*` | `gmx-parallel`, `gmx-accel` | the tests of 6-1 on two machines | yes |
 | 6-13 | Scaling on P3 | — | `xtask` | the gate | yes |
 
+State of 6-0 (done, 2026-12-23): `tests/refdata/ranks` has runs of GROMACS on 1, 2, 3, 4 and 8
+ranks for water (5184 atoms; rigid, flexible, and with pressure coupling), argon (5832 atoms)
+and a peptide with constraints, with the grids that it chose, and `differences.txt` with what
+was measured. After 20 steps positions differ by up to 2e-6 nm and velocities by 4e-4 nm/ps
+between any two numbers of ranks: rounding, as between two kernels. The potential energy of
+water differs by 3 to 4 kJ/mol of 65,000 (5e-5 of the sum of the sizes of its terms), in every
+step and for every number of ranks above one, in the short-range Coulomb term only. It is
+not an error of the decomposition: each rank adds up a million pair energies of both signs
+in single precision, and sums of other parts round otherwise; with reaction field the sign of
+the difference is the other one, and without charges it is 3e-6. Consequences: energies of
+runs on ranks are compared with a tolerance of 6e-5 of that sum against GROMACS, and the port
+keeps its sums over ranks in double precision, so that its own numbers of ranks agree with
+each other more closely than those of GROMACS. The port on one rank is within 7e-6 for these
+systems (`gmx-integrate/tests/ranks.rs`).
+
 Order: 6-0, 6-1, 6-2, 6-3, 6-4 with 6-5, 6-6, 6-8 for systems without constraints, 6-7, 6-9,
 6-11, 6-10. 6-11 depends only on 6-1 and can be done at any time.
 

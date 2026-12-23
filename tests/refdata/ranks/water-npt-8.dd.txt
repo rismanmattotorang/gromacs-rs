@@ -1,0 +1,17 @@
+Initializing Domain Decomposition on 8 ranks
+Dynamic load balancing: off
+Using update groups, nr 1728, average size 3.0 atoms, max. radius 0.078 nm
+Minimum cell size due to atom displacement: 0.111 nm
+To account for pressure scaling, scaling the initial minimum size with 1.05
+Using 0 separate PME ranks, as requested with -npme option
+Optimizing the DD grid for 8 cells with a minimum initial size of 0.117 nm
+The maximum allowed number of cells is: X 31 Y 31 Z 31
+Domain decomposition grid 8 x 1 x 1, separate PME ranks 0
+PME domain decomposition: 8 x 1 x 1
+Domain decomposition rank 0, coordinates 0 0 0
+
+The initial number of communication pulses is: X 3
+The initial domain decomposition cell size is: X 0.47 nm
+
+Local state does not use filler particles
+
