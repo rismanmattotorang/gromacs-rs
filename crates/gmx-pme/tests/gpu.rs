@@ -75,10 +75,19 @@ fn forces_energy_and_virial_are_those_of_the_processor() {
 
             let native = device.adds_floats() && round < 10;
             let mut card = GpuPme::with_additions(device, &pme, native).unwrap();
-            // Twice, so that nothing of the first is left in the second.
-            for energy in [false, true] {
+            let on_card = device.buffer("positions", atoms).unwrap();
+            device.upload(&on_card, &x).unwrap();
+            // Several times, so that nothing of the first is left in the second. The last ones
+            // take the positions from the card.
+            for (energy, there) in [(false, false), (true, false), (true, true), (false, true)] {
                 let mut f = vec![[1.0; 3]; atoms];
-                let out = card.start(&x, &q, &b, beta, 1.7, energy).unwrap();
+                let out = if there {
+                    // Others in between, so that nothing is left of those of the first.
+                    card.start(&vec![[0.3; 3]; atoms], &q, &b, beta, 1.7, false).map(drop).unwrap();
+                    card.start_at(&on_card, &b, beta, 1.7, energy).unwrap()
+                } else {
+                    card.start(&x, &q, &b, beta, 1.7, energy).unwrap()
+                };
                 let out = out.finish(&mut f).unwrap();
                 f.iter_mut().flatten().for_each(|v| *v -= 1.0);
                 let off = difference(&f, &want);
@@ -93,6 +102,13 @@ fn forces_energy_and_virial_are_those_of_the_processor() {
                     assert!((a - b).abs() < 3e-6 * sums.energy, "{n:?}: virial {a} {b}");
                 }
             }
+            // They stay on the card.
+            card.launch(&on_card, &b, beta, 1.7).unwrap();
+            let mut stream = device.stream();
+            let f = stream.read(card.forces().unwrap()).unwrap();
+            let f = f.wait(&stream.submit().unwrap()).unwrap();
+            let off = difference(&f, &want);
+            assert!(off < 5e-6, "{n:?}: forces that stay differ by {off}");
         }
     });
 }
@@ -122,6 +138,10 @@ fn input_without_a_meaning_is_refused() {
         assert!(run(&x, &q, &b, 3.0, 1.0).is_ok());
         // No atoms at all.
         assert!(run(&[], &[], &b, 3.0, 1.0).is_ok());
+        let place = device.buffer("positions", 3).unwrap();
+        // Two charges for three atoms.
+        let refused = card.start_at(&place, &b, 3.0, 1.0, false).map(drop);
+        assert!(matches!(refused, Err(GmxError::InvalidInput(_))));
         let running = card.start(&x, &q, &b, 3.0, 1.0, false).unwrap();
         assert!(matches!(running.finish(&mut [[0.0; 3]]), Err(GmxError::InconsistentInput(_))));
     });

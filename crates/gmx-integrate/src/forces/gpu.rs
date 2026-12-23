@@ -4,10 +4,13 @@
 //! The processor searches for pairs, and does everything else while the card computes. The
 //! card gets positions at the start of a step and gives forces at its end.
 //!
+//! When the card does the update as well, positions can come from there and forces stay
+//! ([`CardForces`]).
+//!
 //! With dynamic pruning, the whole list is pruned at once after some steps. Upstream prunes a
 //! part of it every second step, so that this fits between the kernels of two steps.
 
-use gmx_accel::Device;
+use gmx_accel::{Buffer, Device};
 use gmx_core::pbc::{PbcType, calc_shifts};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_nbnxm::constants::InteractionConstants;
@@ -20,6 +23,7 @@ use gmx_pme::Pme;
 use gmx_pme::gpu::{GpuPme, Running as RunningPme};
 use gmx_topology::ListOfLists;
 
+use crate::card::ForcesThere;
 use crate::list_tuning::Pruning;
 
 /// The number of parts in which the search is done. The list depends on it, so it does not
@@ -100,31 +104,72 @@ impl GpuPath {
         Ok(())
     }
 
-    /// Lets the card begin.
+    /// Lets the card begin. The positions are `x`, or those that `card` brings; forces that
+    /// stay on the card are not among what is returned.
     pub(super) fn start(
         &mut self,
         x: &[RVec],
+        card: CardForces<'_>,
         b: &Matrix3,
         sums: bool,
         charges: &Charges<'_>,
-    ) -> GmxResult<(OnCard<'_>, Option<RunningPme<'_>>)> {
+    ) -> GmxResult<(Option<OnCard<'_>>, Option<RunningPme<'_>>)> {
         let (grid, age) = self.grid.as_mut().ok_or_else(|| {
             GmxError::InconsistentInput("the first step needs a pair search".to_owned())
         })?;
-        grid.set_positions(x)?;
         let shifts = calc_shifts(b);
-        if let Some(pruning) = self.pruning {
-            if *age % pruning.interval == 0 {
-                let radius = pruning.radius.min(self.list.radius());
-                self.kernel.prune(grid.xq(), &shifts, radius)?;
+        // The first step with a list brings the charges.
+        let there = card.x.filter(|_| *age > 0);
+        match there {
+            Some(x) => self.kernel.take_positions(x, &shifts)?,
+            None => {
+                grid.set_positions(x)?;
+                self.kernel.send_positions(grid.xq(), &shifts)?;
             }
-            *age += 1;
         }
-        let running = self.kernel.start(grid.xq(), &shifts, sums)?;
+        if let Some(pruning) = self.pruning
+            && *age % pruning.interval == 0
+        {
+            self.kernel.prune_there(pruning.radius.min(self.list.radius()))?;
+        }
+        *age += 1;
+        let running = if card.stay {
+            self.kernel.launch()?;
+            None
+        } else {
+            Some(OnCard { running: self.kernel.start_there(sums)?, grid })
+        };
         let Charges { q, b, beta, epsilon_r } = *charges;
-        let pme = self.pme.as_mut().map(|pme| pme.start(x, q, &b, beta, epsilon_r, sums));
-        Ok((OnCard { running, grid }, pme.transpose()?))
+        let Some(pme) = &mut self.pme else { return Ok((running, None)) };
+        let pme = match (there, card.stay) {
+            (Some(x), false) => Some(pme.start_at(x, &b, beta, epsilon_r, sums)?),
+            (Some(x), true) => {
+                pme.launch(x, &b, beta, epsilon_r)?;
+                None
+            }
+            // What is not read stays.
+            (None, stay) => {
+                let running = pme.start(x, q, &b, beta, epsilon_r, sums)?;
+                (!stay).then_some(running)
+            }
+        };
+        Ok((running, pme))
     }
+
+    /// The forces of the last step.
+    pub(super) fn forces(&self) -> GmxResult<ForcesThere<'_>> {
+        let (pairs, places) = self.kernel.forces()?;
+        Ok(ForcesThere { pairs, places, mesh: self.pme.as_ref().and_then(GpuPme::forces) })
+    }
+}
+
+/// What a step has and leaves on the card.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CardForces<'a> {
+    /// The positions, in the order of the atoms. Not in a step with a pair search.
+    pub(crate) x: Option<&'a Buffer<RVec>>,
+    /// Forces computed there are not read. Such a step has no energies and no virial.
+    pub(crate) stay: bool,
 }
 
 /// What PME needs next to the positions.

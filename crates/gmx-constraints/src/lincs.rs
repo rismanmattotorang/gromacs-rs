@@ -117,6 +117,21 @@ pub struct LincsWarning {
     pub constraint: f32,
 }
 
+/// What LINCS needs to know about constraints, in their order.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Matrix<'a> {
+    pub(crate) atoms: &'a [[usize; 2]],
+    pub(crate) lengths: &'a [f32],
+    /// One over the root of the sum of the inverse masses.
+    pub(crate) scale: &'a [f32],
+    /// Where the couplings of each constraint start, and the end of the last.
+    pub(crate) ranges: &'a [usize],
+    pub(crate) coupled: &'a [usize],
+    pub(crate) factors: &'a [f32],
+    pub(crate) iterations: usize,
+    pub(crate) order: usize,
+}
+
 /// Outcome of [`Lincs::constrain_positions`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LincsReport {
@@ -571,6 +586,20 @@ impl Lincs {
     #[must_use]
     pub fn num_triangle_constraints(&self) -> usize {
         self.num_in_triangles
+    }
+
+    /// The constraints and what they are coupled to, for a graphics card.
+    pub(crate) fn matrix(&self) -> Matrix<'_> {
+        Matrix {
+            atoms: &self.atoms,
+            lengths: &self.bllen0,
+            scale: &self.blc,
+            ranges: &self.blnr,
+            coupled: &self.blbnb,
+            factors: &self.blmf,
+            iterations: self.n_iter,
+            order: self.n_order,
+        }
     }
 
     /// Constraints that rotated too much since the start (`warncount_lincs`).

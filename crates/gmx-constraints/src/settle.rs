@@ -318,6 +318,12 @@ impl SettleData {
         self.ow1.len()
     }
 
+    /// The atoms of each water: oxygen, hydrogen, hydrogen.
+    pub(crate) fn waters(&self) -> impl Iterator<Item = [usize; 3]> + '_ {
+        let hydrogens = self.hw2.iter().zip(&self.hw3);
+        self.ow1.iter().zip(hydrogens).map(|(&o, (&h2, &h3))| [o, h2, h3])
+    }
+
     /// Parameters with the masses of the system; `None` until constraints were set.
     #[must_use]
     pub fn parameters_mass_weighted(&self) -> Option<&SettleParameters> {

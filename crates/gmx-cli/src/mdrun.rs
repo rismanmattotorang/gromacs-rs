@@ -138,7 +138,7 @@ const OPTIONS: [Opt; 34] = [
     Opt { name: "gpu_id", kind: Kind::Value(None), help: "number of the graphics card" },
     Opt { name: "pme", kind: Kind::Value(Some("auto")), help: "auto, cpu or gpu" },
     Opt { name: "bonded", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
-    Opt { name: "update", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
+    Opt { name: "update", kind: Kind::Value(Some("auto")), help: "auto, cpu or gpu" },
     Opt {
         name: "reprod",
         kind: Kind::Switch(false),
@@ -633,7 +633,7 @@ fn check_hardware(options: &Options) -> GmxResult<()> {
     for name in ["nb", "pme", "bonded", "update"] {
         match options.value(name) {
             Some("auto" | "cpu") => {}
-            Some("gpu") if name == "nb" || name == "pme" => {}
+            Some("gpu") if name != "bonded" => {}
             Some("gpu") => return Err(GmxError::NotImplemented(format!("GPUs (-{name} gpu)"))),
             _ => return Err(invalid(format!("option '-{name}' takes auto, cpu or gpu"))),
         }
@@ -679,14 +679,15 @@ fn wanted_card(options: &Options, ir: &InputRec) -> GmxResult<Option<DeviceInfo>
     Ok(Some(cards.swap_remove(id)))
 }
 
-/// Whether PME is wanted on the card, too (`decideWhetherToUseGpusForPme`). What systems it is
-/// possible for is checked with the forces.
-fn wants_pme_on_card(options: &Options, card: bool) -> GmxResult<bool> {
-    let wanted = options.value("pme") == Some("gpu");
+/// Whether `what`, which the option `name` is for, is wanted on the card, too
+/// (`decideWhetherToUseGpusForPme` and others). What systems it is possible for is checked with
+/// the forces.
+fn wants_on_card(options: &Options, name: &str, what: &str, card: bool) -> GmxResult<bool> {
+    let wanted = options.value(name) == Some("gpu");
     if wanted && !card {
-        return Err(mismatch(
-            "PME on a graphics card (-pme gpu) needs short-range forces there, too (-nb gpu)",
-        ));
+        return Err(mismatch(format!(
+            "{what} on a graphics card (-{name} gpu) needs short-range forces there, too (-nb gpu)"
+        )));
     }
     Ok(wanted)
 }
@@ -896,7 +897,8 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         .iter()
         .all(|name| std::env::var_os(name).is_none());
     let card = wanted_card(&options, &ir)?;
-    let pme_on_gpu = wants_pme_on_card(&options, card.is_some())?;
+    let pme_on_gpu = wants_on_card(&options, "pme", "PME", card.is_some())?;
+    let update_on_gpu = wants_on_card(&options, "update", "the update", card.is_some())?;
     let clusters = if card.is_some() { GPU_CLUSTERS } else { clusters(&ir, vector_kernel) };
     let tuning = match (&mut continuation, &input.state.x) {
         (Some(c), _) => c.tune_pair_list(&mtop, interval, clusters)?,
@@ -945,6 +947,7 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         vector_kernel,
         gpu: card.as_ref().map(|c| c.id),
         pme_on_gpu,
+        update_on_gpu,
         dynamic_pruning: std::env::var_os("GMX_DISABLE_DYNAMICPRUNING").is_none(),
         threads,
         ..DynamicsOptions::default()
@@ -1071,12 +1074,15 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         clusters.i, clusters.j
     ))?;
     if let Some(card) = &card {
+        let parts = match (pme_on_gpu, update_on_gpu) {
+            (false, false) => "",
+            (true, false) => " and PME",
+            (false, true) => " and the update",
+            (true, true) => ", PME and the update",
+        };
         let on = format!(
-            "Short-range forces{} are computed on card {}: {} ({})\n\n",
-            if pme_on_gpu { " and PME" } else { "" },
-            card.id,
-            card.name,
-            card.interface
+            "Short-range forces{parts} are computed on card {}: {} ({})\n\n",
+            card.id, card.name, card.interface
         );
         files.log(&on)?;
         say(files.messages, &on)?;

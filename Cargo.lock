@@ -578,6 +578,8 @@ dependencies = [
 name = "gmx-constraints"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
+ "gmx-accel",
  "gmx-core",
  "gmx-parallel",
  "gmx-simd",

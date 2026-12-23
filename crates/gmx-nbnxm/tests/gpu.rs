@@ -433,6 +433,90 @@ fn pruning_leaves_all_pairs_inside_the_radius_and_the_forces() {
     });
 }
 
+/// With positions of the card, in the order of the atoms, and forces that stay there.
+#[test]
+fn positions_and_forces_can_stay_on_the_card() {
+    on_all(|device| {
+        let mut g = Gen::new(0x5305);
+        let mut s = System::new(&mut g);
+        let set = settings(CoulombType::Ewald, (VdwType::Cut, Modifier::PotentialShift), 0.9);
+        let ic = InteractionConstants::new(&set).unwrap();
+        let lj = LjParameters::new(s.nbfp.clone(), None).unwrap();
+        let mut kernel = GpuKernel::new(device, &ic, &lj).unwrap();
+        let (mut grid, list, types) = s.list(1.1);
+        kernel.set_list(&list, &grid, &types).unwrap();
+        // This one brings the charges.
+        kernel.prune(grid.xq(), &s.shifts, 1.0).unwrap();
+        for x in s.x.as_flattened_mut() {
+            *x += g.f32(-0.02, 0.02);
+        }
+        let x = device.buffer("positions", s.x.len()).unwrap();
+        device.upload(&x, &s.x).unwrap();
+        kernel.take_positions(&x, &s.shifts).unwrap();
+        kernel.prune_there(0.95).unwrap();
+        let mut got = KernelOutput::new(grid.atoms().len(), 1);
+        kernel.start_there(true).unwrap().finish(&mut got).unwrap();
+        kernel.launch().unwrap();
+        let (f, places) = kernel.forces().unwrap();
+        assert_eq!(places.len(), s.x.len());
+        let mut stream = device.stream();
+        let stay = stream.read(f).unwrap();
+        let stay = stay.wait(&stream.submit().unwrap()).unwrap();
+
+        grid.set_positions(&s.x).unwrap();
+        let mut want = KernelOutput::new(grid.atoms().len(), 1);
+        let mut other = GpuKernel::new(device, &ic, &lj).unwrap();
+        other.set_list(&list, &grid, &types).unwrap();
+        other.prune(grid.xq(), &s.shifts, 0.95).unwrap();
+        other.start(grid.xq(), &s.shifts, true).unwrap().finish(&mut want).unwrap();
+        let scale = size(&want.f);
+        for ((a, b), want) in got.f.iter().zip(&stay).zip(&want.f) {
+            for d in 0..3 {
+                assert!((a[d] - want[d]).abs() < 1e-6 * scale);
+                assert!((b[d] - want[d]).abs() < 1e-6 * scale);
+            }
+        }
+        assert!((got.coulomb[0] - want.coulomb[0]).abs() < 1e-5 * want.coulomb[0].abs());
+        let few = device.buffer("positions", 3).unwrap();
+        let refused = kernel.take_positions(&few, &s.shifts);
+        assert!(matches!(refused, Err(GmxError::InvalidInput(_))));
+    });
+}
+
+/// Two atoms at exactly a cut-off do not interact, as in the kernels for processors.
+#[test]
+fn the_cut_offs_do_not_belong_to_the_range() {
+    on_all(|device| {
+        let b = boxes::rectangular(2.6, 2.7, 2.8);
+        let shifts = calc_shifts(&b);
+        let nbfp = vec![0.0157, 3.16e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let lj = LjParameters::new(nbfp, None).unwrap();
+        // The force at `distance`, with the second cut-off for Lennard-Jones.
+        let force = |distance: f32, rvdw: f32, q: f32| {
+            let mut set =
+                settings(CoulombType::Ewald, (VdwType::Cut, Modifier::PotentialShift), rvdw);
+            set.rcoulomb = 0.75;
+            let ic = InteractionConstants::new(&set).unwrap();
+            let x = [[0.5, 1.0, 1.0], [0.5 + distance, 1.0, 1.0]];
+            let grid = SuperClusterGrid::new(&x, &[q, -q], &b).unwrap();
+            let own = ListOfLists::new(vec![0, 1, 2], vec![0, 1]).unwrap();
+            let mut list = SuperClusterPairList::default();
+            let (size, team) = ((1, 0), Team::default());
+            super_cluster_pair_list(&grid, PbcType::Xyz, &b, 1.0, &own, size, &team, &mut list)
+                .unwrap();
+            let mut kernel = GpuKernel::new(device, &ic, &lj).unwrap();
+            kernel.set_list(&list, &grid, &grid.sorted(&[0, 0], 1)).unwrap();
+            let mut out = KernelOutput::new(grid.atoms().len(), 1);
+            kernel.start(grid.xq(), &shifts, false).unwrap().finish(&mut out).unwrap();
+            out.f[grid.places()[0] as usize][0]
+        };
+        assert_eq!(force(0.75, 0.75, 0.4), 0.0);
+        assert!(force(0.749, 0.75, 0.0).abs() > 0.01);
+        assert_eq!(force(0.5, 0.5, 0.0), 0.0);
+        assert!(force(0.499, 0.5, 0.0).abs() > 0.1);
+    });
+}
+
 #[test]
 fn input_without_a_meaning_is_refused() {
     fn invalid<T>(r: Result<T, GmxError>) {

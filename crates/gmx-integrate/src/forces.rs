@@ -109,9 +109,10 @@ use gmx_pme::solve::MeshOutput;
 use gmx_topology::mtop::AtomGroupType;
 use gmx_topology::whole::MoleculeGraph;
 use gmx_topology::{
-    FfParams, IParams, InteractionFunction as F, LocalTopology, Mtop, ParticleType,
+    FfParams, IParams, InteractionFunction as F, LocalTopology, Mtop, ParticleType, category,
 };
 
+use crate::card::ForcesThere;
 use crate::energy::data::{EnergyData, LambdaComponent, PairEnergy};
 use crate::energy::integrator;
 use crate::lambda::{Lambdas, initial_lambdas};
@@ -127,6 +128,7 @@ use crate::walls::{WallOutput, Walls};
 mod free_energy;
 mod gpu;
 use free_energy::Perturbation;
+pub(crate) use gpu::CardForces;
 use gpu::{Charges, GpuPath};
 
 const COULOMB: usize = LambdaComponent::Coulomb as usize;
@@ -252,6 +254,15 @@ impl SearchedPairs {
             b.iter().zip(&self.b).zip([2.0, 1.0, 1.0]).map(|((b, old), n)| n * norm(b, old)).sum();
         furthest[0] + furthest[1] + images > buffer
     }
+}
+
+/// Where PME is computed.
+enum MeshForces<'a> {
+    Here,
+    /// On the card.
+    Coming(Box<RunningPme<'a>>),
+    /// On the card, where the forces stay.
+    Stay,
 }
 
 /// Everything about a system that its forces depend on, but for positions and box
@@ -911,6 +922,48 @@ impl ForceCalculator {
         energies: &mut EnergyData,
         out: &mut StepForces,
     ) -> GmxResult<()> {
+        self.calculate_with_card(step, t, b, x, v, CardForces::default(), energies, out)
+    }
+
+    /// Whether the processor computes forces besides those of a card, for which it needs
+    /// positions in every step.
+    pub(crate) fn has_other_forces(&self) -> bool {
+        const NOT_LISTED: u32 = category::CONSTRAINT | category::VIRTUAL_SITE;
+        let listed = self.top.il.iter().any(|(f, l)| !l.is_empty() && !f.is(NOT_LISTED));
+        let mesh = self.long_range.is_some() && self.gpu.as_ref().is_none_or(|g| g.pme.is_none());
+        self.gpu.is_none()
+            || listed
+            || mesh
+            || self.surface.is_some()
+            || self.walls.is_some()
+            || self.field.is_some()
+            || self.pull.is_some()
+            || !self.vsites.is_empty()
+    }
+
+    /// The forces that the last step left on the card.
+    pub(crate) fn forces_there(&self) -> GmxResult<ForcesThere<'_>> {
+        match &self.gpu {
+            Some(gpu) => gpu.forces(),
+            None => Err(GmxError::InconsistentInput("there are no forces on a card".to_owned())),
+        }
+    }
+
+    /// As [`Self::calculate`], with positions that may be on the card and forces that may stay
+    /// there. Then `x` is not read unless [`Self::has_other_forces`], and `out.f` has only
+    /// the forces of the processor, or nothing without any.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn calculate_with_card(
+        &mut self,
+        step: ForceStep,
+        t: f64,
+        b: &Matrix3,
+        x: &mut [RVec],
+        v: Option<&mut [RVec]>,
+        card: CardForces<'_>,
+        energies: &mut EnergyData,
+        out: &mut StepForces,
+    ) -> GmxResult<()> {
         let n = self.charge.len();
         if x.len() != n || energies.num_groups != self.num_energy_groups {
             return Err(bad("forces: another number of atoms or energy groups"));
@@ -929,8 +982,16 @@ impl ForceCalculator {
             self.renew_pairs(b, x)?;
         }
         drop(time);
+        let others = self.has_other_forces();
         let mut gpu = self.gpu.take();
-        let result = self.calculate_after_search(step, t, b, x, gpu.as_mut(), energies, out);
+        let alone = card.stay && !others;
+        let result = if let (Some(gpu), true) = (&mut gpu, alone) {
+            let _time = self.cycles.start(Counter::LaunchGpu);
+            out.f.clear();
+            gpu.start(x, card, b, false, &self.charges(b)).map(drop)
+        } else {
+            self.calculate_after_search(step, t, b, x, gpu.as_mut(), card, energies, out)
+        };
         self.gpu = gpu;
         result
     }
@@ -943,25 +1004,27 @@ impl ForceCalculator {
         b: &Matrix3,
         x: &[RVec],
         gpu: Option<&mut GpuPath>,
+        card: CardForces<'_>,
         energies: &mut EnergyData,
         out: &mut StepForces,
     ) -> GmxResult<()> {
         let n = self.charge.len();
+        let has_card = gpu.is_some();
         let (on_card, pme) = {
             let _time = gpu.as_ref().map(|_| self.cycles.start(Counter::LaunchGpu));
-            let charges = Charges {
-                q: &self.charge,
-                b: self.long_range_box(b),
-                beta: self.constants.coulomb.ewald_coeff,
-                epsilon_r: self.epsilon_r,
-            };
             let sums = step.energy || step.virial;
             match gpu {
                 Some(gpu) => {
-                    let (pairs, pme) = gpu.start(x, b, sums, &charges)?;
-                    (Some(pairs), pme)
+                    let mesh_there = gpu.pme.is_some();
+                    let (pairs, pme) = gpu.start(x, card, b, sums, &self.charges(b))?;
+                    let pme = match pme {
+                        Some(pme) => MeshForces::Coming(Box::new(pme)),
+                        None if mesh_there => MeshForces::Stay,
+                        None => MeshForces::Here,
+                    };
+                    (pairs, pme)
                 }
-                None => (None, None),
+                None => (None, MeshForces::Here),
             }
         };
         let time = self.cycles.start(Counter::Force);
@@ -993,12 +1056,12 @@ impl ForceCalculator {
         (self.vector, self.listed) = (vector, listed);
         let mut nonbonded = match of_clusters? {
             Some(of_clusters) => of_clusters,
-            None if on_card.is_some() => KernelOutput::new(n, 1),
+            None if has_card => KernelOutput::new(n, 1),
             None => self.short_range(step, b, x, energies)?,
         };
         let mut fshift = nonbonded.fshift;
         out.f = std::mem::take(&mut nonbonded.f);
-        if on_card.is_none() {
+        if !has_card {
             add_group_energies(energies, PairEnergy::CoulombShortRange, &nonbonded.coulomb);
             add_group_energies(energies, PairEnergy::LennardJonesShortRange, &nonbonded.vdw);
         }
@@ -1371,6 +1434,16 @@ impl ForceCalculator {
         }
     }
 
+    /// What PME on a card needs next to the positions.
+    fn charges(&self, b: &Matrix3) -> Charges<'_> {
+        Charges {
+            q: &self.charge,
+            b: self.long_range_box(b),
+            beta: self.constants.coulomb.ewald_coeff,
+            epsilon_r: self.epsilon_r,
+        }
+    }
+
     /// The box of long-range interactions, which walls make longer.
     fn long_range_box(&self, b: &Matrix3) -> Matrix3 {
         let mut long_box = *b;
@@ -1389,7 +1462,7 @@ impl ForceCalculator {
         b: &Matrix3,
         x: &[RVec],
         dipoles: &[RVec; 2],
-        on_card: Option<RunningPme<'_>>,
+        on_card: MeshForces<'_>,
         f: &mut [RVec],
         virial: &mut Matrix3,
         energies: &mut EnergyData,
@@ -1451,8 +1524,8 @@ impl ForceCalculator {
             add_virial(diagonal([v; 3]));
         }
         let _time = self.cycles.start(Counter::PmeMesh);
-        match long_range {
-            LongRange::Ewald(kmax) => {
+        match (long_range, on_card) {
+            (LongRange::Ewald(kmax), _) => {
                 let (b, beta, eps) = (&long_box, coulomb.ewald_coeff, self.epsilon_r);
                 let (energy, slope, v) = if state_b.is_some() {
                     let charge = [&self.charge[..], charge_b];
@@ -1465,15 +1538,15 @@ impl ForceCalculator {
                 dvdl[0] += slope;
                 add_virial(v.map(|row| row.map(f64::from)));
             }
-            LongRange::Pme(_) if on_card.is_some() => {
-                let Some(on_card) = on_card else { return Ok(()) };
+            (LongRange::Pme(_), MeshForces::Stay) => {}
+            (LongRange::Pme(_), MeshForces::Coming(on_card)) => {
                 let mut states = MeshStates::new(1, lambda_q, wanted);
                 states.next_state();
                 states.add(on_card.finish(f)?);
                 mesh = states.energy();
                 add_virial(states.virial);
             }
-            LongRange::Pme(pme) => {
+            (LongRange::Pme(pme), MeshForces::Here) => {
                 let atoms = pme.place(x, &long_box)?;
                 if coulomb.type_ == CoulombType::Ewald {
                     let (beta, eps) = (coulomb.ewald_coeff, self.epsilon_r);

@@ -585,6 +585,16 @@ pub fn update_pcouple_before_coordinates(
     parrinello_rahman_pcoupl(options, dt, pres, box_, box_rel, boxv).map(Some)
 }
 
+/// Whether [`update_pcouple_after_coordinates`] changes positions or velocities in this step.
+pub(crate) fn scales_coordinates(options: &PressureOptions, step: i64) -> bool {
+    let period = i64::from(options.nstpcouple);
+    match options.pcoupl {
+        PressureCoupling::Berendsen | PressureCoupling::CRescale => do_per_step(step, period),
+        PressureCoupling::ParrinelloRahman => do_per_step(step + period - 1, period),
+        _ => false,
+    }
+}
+
 /// The part of pressure coupling after the coordinate update
 /// (`update_pcouple_after_coordinates`): changes the box and scales the coordinates `x`,
 /// and with C-rescale coupling the velocities `v`.

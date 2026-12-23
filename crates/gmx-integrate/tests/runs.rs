@@ -466,7 +466,7 @@ fn go_on(name: &str, bound: f64) {
     let mut whole = Record { at: vec![10], ..Record::default() };
     let mut run = Dynamics::new(&ir, &mtop, &state, options(), &mut whole).unwrap();
     run.run(&mut whole).unwrap();
-    let end = run.state().clone();
+    let end = run.state().unwrap().clone();
     let [ours] = &whole.checkpoints[..] else { panic!("{name}: no checkpoint") };
     // What the port leaves to its caller.
     let mut header = ours.header.clone();
@@ -564,12 +564,12 @@ fn go_on(name: &str, bound: f64) {
     let mut out = Record::default();
     let mut run = Dynamics::resume(&goes_on, &mtop, &state, options(), &mut out).unwrap();
     run.run(&mut out).unwrap();
-    let moved = rms(&run.state().x, &end.x);
+    let moved = rms(&run.state().unwrap().x, &end.x);
     assert!(moved <= bound && 100.0 * moved >= bound, "{name}: {moved}");
     if bound > 0.0 {
         return;
     }
-    assert!(run.state() == &end, "{name}");
+    assert!(run.state().unwrap() == &end, "{name}");
     let rest: Vec<_> = whole.frames.iter().filter(|f| f.step >= 10).collect();
     if name == "cpt-fep-vv" {
         // The first step has no dH/dλ of the masses (F-128).
@@ -651,7 +651,7 @@ fn expanded_ensembles_go_on() {
         let mut whole = Record { at: vec![10], ..Record::default() };
         let mut run = Dynamics::new(&ir, &mtop, &state, options(), &mut whole).unwrap();
         run.run(&mut whole).unwrap();
-        let end = run.state().clone();
+        let end = run.state().unwrap().clone();
         let stored = whole.checkpoints[0].to_bytes().unwrap();
         let stored = Checkpoint::from_bytes(&stored).unwrap();
         assert!(stored.free_energy_history.is_some());
@@ -665,7 +665,7 @@ fn expanded_ensembles_go_on() {
         };
         assert_eq!(table(&out.log), table(&whole.log), "{name}");
         assert!(out.frames.iter().eq(whole.frames.iter().filter(|f| f.step >= 10)), "{name}");
-        assert!(run.state() == &end, "{name}");
+        assert!(run.state().unwrap() == &end, "{name}");
     }
 }
 
@@ -744,9 +744,9 @@ fn a_run_ends() {
         assert_eq!(run.next_step(), step);
     }
     assert!(!run.step(false, &mut ()).unwrap());
-    let end = run.state().clone();
+    let end = run.state().unwrap().clone();
     assert!(!run.step(false, &mut ()).unwrap());
-    assert_eq!((run.next_step(), run.state()), (21, &end));
+    assert_eq!((run.next_step(), run.state().unwrap()), (21, &end));
 
     let mut run = Dynamics::new(&ir, &mtop, &state, options(), &mut ()).unwrap();
     let mut out = Record::default();
@@ -970,7 +970,7 @@ fn threads_change_nothing() {
                     break;
                 }
             }
-            let last = dynamics.state().clone();
+            let last = dynamics.state().unwrap().clone();
             (last.x, last.v, out.f, out.frames)
         };
         let one = run(1);

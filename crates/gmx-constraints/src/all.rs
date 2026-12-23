@@ -328,6 +328,29 @@ impl Constraints {
         self.num_constraints
     }
 
+    /// LINCS and SETTLE, for a graphics card. An error for what it cannot do.
+    pub(crate) fn for_card(&self) -> GmxResult<(Option<&Lincs>, Option<&SettleData>)> {
+        let lincs = match &self.distances {
+            Distances::None => None,
+            Distances::Lincs(lincs) => Some(&**lincs),
+            Distances::Shake(..) => return Err(bad("SHAKE constraints are not supported")),
+        };
+        if self.num_flexible > 0 {
+            return Err(bad("flexible constraints are not supported"));
+        }
+        Ok((lincs, self.settles.as_ref()))
+    }
+
+    /// The time step and the periodicity.
+    pub(crate) fn step_and_pbc(&self) -> (f64, PbcType) {
+        (self.settings.delta_t, self.settings.pbc_type)
+    }
+
+    /// The inverse masses of the atoms.
+    pub(crate) fn inverse_masses(&self) -> &[f32] {
+        &self.inverse_masses
+    }
+
     /// Root mean square deviation of the lengths in LINCS after the last call that computed
     /// it; zero for other algorithms.
     #[must_use]

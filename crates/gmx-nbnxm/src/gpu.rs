@@ -33,12 +33,16 @@
 // Ported from: src/gromacs/nbnxm/cuda/nbnxm_cuda_kernel.cuh @ ee69e670
 // Ported from: src/gromacs/nbnxm/cuda/nbnxm_cuda_kernel_pruneonly.cuh @ ee69e670
 // Ported from: src/gromacs/nbnxm/nbnxm_gpu_data_mgmt.cpp @ ee69e670
+// Ported from: src/gromacs/nbnxm/cuda/nbnxm_gpu_buffer_ops_internal.cu @ ee69e670
 
 //! Short-range forces on a graphics card.
 //!
 //! A [`GpuKernel`] has the parameters and a list of pairs on the card. [`GpuKernel::start`]
 //! sends positions and returns while the card computes; [`Running::finish`] waits and adds the
 //! results. [`GpuKernel::prune`] shortens the list to pairs inside a smaller radius.
+//!
+//! Positions can also come from another buffer of the card ([`GpuKernel::take_positions`]), and
+//! forces can stay there ([`GpuKernel::launch`]).
 //!
 //! Tolerance class **T1** against [`crate::kernel_gpu_ref`] and [`crate::kernel_ref`]. Pairs
 //! are added in the order in which the card comes to them, so that two runs on the same card
@@ -61,7 +65,7 @@
 //! * A cut-off with parameters from a combination rule has no kernel of its own: the matrix
 //!   of all pairs of types gives the same forces.
 
-use gmx_accel::{Access, Buffer, Device, Event, Kernel, Readback, addition};
+use gmx_accel::{Access, Buffer, Device, Event, Kernel, Readback, Stream, addition};
 use gmx_core::pbc::NUM_SHIFT_VECTORS;
 use gmx_core::{GmxError, GmxResult, RVec};
 
@@ -73,6 +77,7 @@ use crate::super_list::{GROUP, HALF, SuperClusterPairList};
 const COMMON: &str = include_str!("gpu/common.wgsl");
 const PAIRS: &str = include_str!("gpu/pairs.wgsl");
 const PRUNE: &str = include_str!("gpu/prune.wgsl");
+const POSITIONS: &str = include_str!("gpu/positions.wgsl");
 
 /// `M_1_SQRTPI`
 const ONE_OVER_SQRT_PI: f64 = 0.564_189_583_547_756;
@@ -90,6 +95,7 @@ pub struct GpuKernel {
     forces: Kernel,
     forces_and_sums: Kernel,
     pruning: Kernel,
+    sorting: Kernel,
     /// `Parameters` as bits.
     values: [u32; PARAMETERS],
     num_types: usize,
@@ -111,6 +117,9 @@ struct OnCard {
     groups: Buffer<[u32; GROUP + 4]>,
     pairs: Buffer<u32>,
     exclusions: Buffer<u32>,
+    /// The place of each atom, and what the kernel that sorts needs to know.
+    places: Buffer<u32>,
+    sorting: Buffer<u32>,
     f: Buffer<[f32; 3]>,
     sums: Buffer<[f32; SUMS]>,
     /// Number of workgroups.
@@ -225,6 +234,12 @@ impl GpuKernel {
             forces: kernel(false)?,
             forces_and_sums: kernel(true)?,
             pruning,
+            sorting: device.kernel(
+                POSITIONS,
+                "sort_positions",
+                &[Access::Constants, Access::Read, Access::Read, Access::Write],
+                &[],
+            )?,
             num_types: n,
             self_coulomb,
             self_lj: c6.map(|c6| f64::from(c6) * factor).collect(),
@@ -266,7 +281,7 @@ impl GpuKernel {
         }
         let most = self.device.most_groups() as usize;
         let rows = list.bins().len().div_ceil(most);
-        if rows > most {
+        if rows > most || grid.places().len().div_ceil(64 * most) > most {
             return bad("the list has too many entries");
         }
 
@@ -296,6 +311,8 @@ impl GpuKernel {
             } else {
                 sent(d, "exclusions", &exclusions)?
             },
+            places: sent(d, "places", grid.places())?,
+            sorting: d.constants("atoms", &[grid.places().len() as u32, most as u32, 0, 0])?,
             f: d.buffer("forces", n)?,
             sums: d.buffer("energies and shift forces", bins.len())?,
             size: [list.bins().len().min(most) as u32, rows as u32, 1],
@@ -311,18 +328,60 @@ impl GpuKernel {
         Ok(())
     }
 
-    /// The list, after sending positions.
-    fn at(&self, xq: &[[f32; 4]], shifts: &[RVec; NUM_SHIFT_VECTORS]) -> GmxResult<&OnCard> {
-        let Some(list) = &self.list else {
-            return bad("there is no list of pairs");
-        };
+    /// Sends positions, in the order of the clusters, and charges, for [`Self::prune_there`],
+    /// [`Self::start_there`] and [`Self::launch`].
+    ///
+    /// # Errors
+    /// `InvalidInput` without a list, or for another number of positions; `Internal` when the
+    /// card fails.
+    pub fn send_positions(
+        &self,
+        xq: &[[f32; 4]],
+        shifts: &[RVec; NUM_SHIFT_VECTORS],
+    ) -> GmxResult<()> {
+        let list = self.list()?;
         if xq.len() != list.xq.len() {
             return bad("wrong number of positions");
         }
         self.device.upload(&list.xq, xq)?;
+        self.set_shifts(shifts)
+    }
+
+    fn set_shifts(&self, shifts: &[RVec; NUM_SHIFT_VECTORS]) -> GmxResult<()> {
         let shifts = shifts.map(|[x, y, z]| [x, y, z, 0.0]);
-        self.device.upload(&self.shifts, &shifts)?;
-        Ok(list)
+        self.device.upload(&self.shifts, &shifts)
+    }
+
+    /// Takes positions, in the order of the atoms, from another buffer on the card, for
+    /// [`Self::prune_there`], [`Self::start_there`] and [`Self::launch`]. Charges are those of
+    /// the last [`Self::send_positions`], which must come first with a new list.
+    ///
+    /// # Errors
+    /// `InvalidInput` without a list, or for another number of atoms; `Internal` when the
+    /// card fails.
+    pub fn take_positions(
+        &self,
+        x: &Buffer<[f32; 3]>,
+        shifts: &[RVec; NUM_SHIFT_VECTORS],
+    ) -> GmxResult<()> {
+        let l = self.list()?;
+        if x.len() != l.places.len() {
+            return bad("wrong number of positions");
+        }
+        self.set_shifts(shifts)?;
+        let groups = (x.len() as u32).div_ceil(64);
+        let most = self.device.most_groups();
+        let mut stream = self.device.stream();
+        let args = [l.sorting.arg(), x.arg(), l.places.arg(), l.xq.arg()];
+        stream.run(&self.sorting, &args, [groups.min(most), groups.div_ceil(most), 1])?;
+        stream.submit().map(drop)
+    }
+
+    fn list(&self) -> GmxResult<&OnCard> {
+        match &self.list {
+            Some(list) => Ok(list),
+            None => bad("there is no list of pairs"),
+        }
     }
 
     /// Leaves only pairs of clusters with atoms inside `radius` at these positions, out of
@@ -337,13 +396,22 @@ impl GpuKernel {
         shifts: &[RVec; NUM_SHIFT_VECTORS],
         radius: f32,
     ) -> GmxResult<()> {
+        self.send_positions(xq, shifts)?;
+        self.prune_there(radius)
+    }
+
+    /// As [`Self::prune`], at the positions that are on the card.
+    ///
+    /// # Errors
+    /// See [`Self::prune`].
+    pub fn prune_there(&mut self, radius: f32) -> GmxResult<()> {
         if self.list.as_ref().is_some_and(|l| radius.is_nan() || radius <= 0.0 || radius > l.radius)
         {
             return bad("no such radius for pruning");
         }
         self.values[PRUNE2] = (radius * radius).to_bits();
         self.device.upload(&self.parameters, &self.values)?;
-        let l = self.at(xq, shifts)?;
+        let l = self.list()?;
         let mut stream = self.device.stream();
         stream.clear(&l.pairs);
         let args = [
@@ -364,9 +432,7 @@ impl GpuKernel {
     /// # Errors
     /// `InvalidInput` without a list; `Internal` when the card fails.
     pub fn pairs_left(&self) -> GmxResult<Vec<u32>> {
-        let Some(list) = &self.list else {
-            return bad("there is no list of pairs");
-        };
+        let list = self.list()?;
         let mut stream = self.device.stream();
         let pairs = stream.read(&list.pairs)?;
         pairs.wait(&stream.submit()?)
@@ -384,8 +450,44 @@ impl GpuKernel {
         shifts: &[RVec; NUM_SHIFT_VECTORS],
         sums: bool,
     ) -> GmxResult<Running<'_>> {
-        let l = self.at(xq, shifts)?;
+        self.send_positions(xq, shifts)?;
+        self.start_there(sums)
+    }
+
+    /// As [`Self::start`], at the positions that are on the card.
+    ///
+    /// # Errors
+    /// `InvalidInput` without a list; `Internal` when the card fails.
+    pub fn start_there(&self, sums: bool) -> GmxResult<Running<'_>> {
+        let l = self.list()?;
         let mut stream = self.device.stream();
+        self.add_to(&mut stream, l, sums)?;
+        let f = stream.read(&l.f)?;
+        let sums = if sums { Some(stream.read(&l.sums)?) } else { None };
+        Ok(Running { list: l, f, sums, event: stream.submit()? })
+    }
+
+    /// Computes forces at the positions that are on the card, and leaves them in
+    /// [`Self::forces`].
+    ///
+    /// # Errors
+    /// `InvalidInput` without a list; `Internal` when the card fails.
+    pub fn launch(&self) -> GmxResult<()> {
+        let l = self.list()?;
+        let mut stream = self.device.stream();
+        self.add_to(&mut stream, l, false)?;
+        stream.submit().map(drop)
+    }
+
+    /// The last forces, in the order of the clusters, and the place of each atom there.
+    ///
+    /// # Errors
+    /// `InvalidInput` without a list.
+    pub fn forces(&self) -> GmxResult<(&Buffer<[f32; 3]>, &Buffer<u32>)> {
+        self.list().map(|l| (&l.f, &l.places))
+    }
+
+    fn add_to(&self, stream: &mut Stream<'_>, l: &OnCard, sums: bool) -> GmxResult<()> {
         stream.clear(&l.f);
         stream.clear(&l.sums);
         let args = [
@@ -402,10 +504,7 @@ impl GpuKernel {
             l.sums.arg(),
         ];
         let kernel = if sums { &self.forces_and_sums } else { &self.forces };
-        stream.run(kernel, &args, l.size)?;
-        let f = stream.read(&l.f)?;
-        let sums = if sums { Some(stream.read(&l.sums)?) } else { None };
-        Ok(Running { list: l, f, sums, event: stream.submit()? })
+        stream.run(kernel, &args, l.size)
     }
 }
 

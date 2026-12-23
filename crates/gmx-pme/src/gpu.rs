@@ -59,7 +59,7 @@
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write;
 
-use gmx_accel::{Access, Buffer, Device, Event, Kernel, Readback};
+use gmx_accel::{Access, Buffer, Device, Event, Kernel, Readback, Stream};
 use gmx_core::units::ONE_4PI_EPS0;
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 
@@ -70,6 +70,7 @@ use crate::solve::{MeshOutput, Sums};
 const COMMON: &str = include_str!("gpu/pme.wgsl");
 const SPREAD: &str = include_str!("gpu/spread.wgsl");
 const TRANSFORM: &str = include_str!("gpu/transform.wgsl");
+const LOCATE: &str = include_str!("gpu/locate.wgsl");
 const GATHER: &str = include_str!("gpu/gather.wgsl");
 
 /// Invocations of a workgroup.
@@ -368,6 +369,7 @@ impl Sources {
 pub struct GpuPme {
     device: Device,
     n: [usize; 3],
+    locate: Kernel,
     spread: Kernel,
     z_forward: Kernel,
     y_forward: Kernel,
@@ -446,6 +448,12 @@ impl GpuPme {
         let sent = |label: &str, len: usize| device.buffer(label, len);
         let out = Self {
             n,
+            locate: device.kernel(
+                &[COMMON, LOCATE].concat(),
+                "locate",
+                &[constants, read, write],
+                &[],
+            )?,
             spread: device.kernel(&spread, "spread", &[constants, read, write], &[])?,
             z_forward: line("z_forward", &of.z_forward(), &[read])?,
             y_forward: line("y_forward", &of.y("y_forward", -1.0), &[])?,
@@ -490,12 +498,6 @@ impl GpuPme {
                 x.len()
             )));
         }
-        let positive = |v: f32| v.is_finite() && v > 0.0;
-        if !positive(ewald_coefficient) || !positive(epsilon_r) {
-            return bad(format!(
-                "Ewald coefficient {ewald_coefficient}, relative permittivity {epsilon_r}"
-            ));
-        }
         let cell = UnitCell::new(b)?;
         let places = coordinates(x, charge, &cell, self.n)?;
         let d = &self.device;
@@ -506,8 +508,97 @@ impl GpuPme {
                 f: d.buffer("PME forces", x.len())?,
             },
         };
-        let Atoms { place, f } = self.atoms.insert(atoms);
-        d.upload(place, &places)?;
+        d.upload(&self.atoms.insert(atoms).place, &places)?;
+        self.set(&cell, x.len(), [ewald_coefficient, epsilon_r])?;
+        let mut stream = self.device.stream();
+        self.add_to(&mut stream, energy)?;
+        self.read(stream, energy)
+    }
+
+    /// As [`Self::start`], for positions that are on the card and the charges of the last call
+    /// of [`Self::start`]. Atoms too far from the box are not found.
+    ///
+    /// # Errors
+    /// `InvalidInput` as for [`Self::start`], and without an earlier call for as many atoms;
+    /// `Internal` when the card fails.
+    pub fn start_at(
+        &mut self,
+        x: &Buffer<[f32; 3]>,
+        b: &Matrix3,
+        ewald_coefficient: f32,
+        epsilon_r: f32,
+        energy: bool,
+    ) -> GmxResult<Running<'_>> {
+        let stream = self.at(x, b, [ewald_coefficient, epsilon_r], energy)?;
+        self.read(stream, energy)
+    }
+
+    /// As [`Self::start_at`], without energies. The forces stay in [`Self::forces`].
+    ///
+    /// # Errors
+    /// See [`Self::start_at`].
+    pub fn launch(
+        &mut self,
+        x: &Buffer<[f32; 3]>,
+        b: &Matrix3,
+        ewald_coefficient: f32,
+        epsilon_r: f32,
+    ) -> GmxResult<()> {
+        self.at(x, b, [ewald_coefficient, epsilon_r], false)?.submit().map(drop)
+    }
+
+    /// The last forces, in the order of the atoms.
+    #[must_use]
+    pub fn forces(&self) -> Option<&Buffer<[f32; 3]>> {
+        self.atoms.as_ref().map(|a| &a.f)
+    }
+
+    fn at(
+        &self,
+        x: &Buffer<[f32; 3]>,
+        b: &Matrix3,
+        settings: [f32; 2],
+        energy: bool,
+    ) -> GmxResult<Stream<'_>> {
+        let Some(atoms) = self.atoms.as_ref().filter(|a| a.f.len() == x.len()) else {
+            return bad("there are no charges for these positions");
+        };
+        self.set(&UnitCell::new(b)?, x.len(), settings)?;
+        let mut stream = self.device.stream();
+        let args = [self.parameters.arg(), x.arg(), atoms.place.arg()];
+        stream.run(&self.locate, &args, self.groups(x.len().div_ceil(GROUP)))?;
+        self.add_to(&mut stream, energy)?;
+        Ok(stream)
+    }
+
+    fn groups(&self, n: usize) -> [u32; 3] {
+        let most = self.device.most_groups() as usize;
+        [n.min(most) as u32, n.div_ceil(most) as u32, 1]
+    }
+
+    fn read(&self, mut stream: Stream<'_>, energy: bool) -> GmxResult<Running<'_>> {
+        let Some(atoms) = &self.atoms else {
+            return bad("there are no charges");
+        };
+        let forces = stream.read(&atoms.f)?;
+        let sums = if energy { Some(stream.read(&self.sums)?) } else { None };
+        Ok(Running { forces, sums, event: stream.submit()?, of: std::marker::PhantomData })
+    }
+
+    /// Sends the parameters.
+    fn set(
+        &self,
+        cell: &UnitCell,
+        atoms: usize,
+        [ewald_coefficient, epsilon_r]: [f32; 2],
+    ) -> GmxResult<()> {
+        let positive = |v: f32| v.is_finite() && v > 0.0;
+        if !positive(ewald_coefficient) || !positive(epsilon_r) {
+            return bad(format!(
+                "Ewald coefficient {ewald_coefficient}, relative permittivity {epsilon_r}"
+            ));
+        }
+        let d = &self.device;
         let most = d.most_groups() as usize;
         let r = &cell.recip;
         let gauss = PI * PI / f64::from(ewald_coefficient * ewald_coefficient);
@@ -518,7 +609,7 @@ impl GpuPme {
             whole(self.n[0]),
             whole(self.n[1]),
             whole(self.n[2]),
-            whole(x.len()),
+            whole(atoms),
             whole(self.n[2] / 2 + 1),
             whole(most),
             (gauss as f32).to_bits(),
@@ -532,14 +623,19 @@ impl GpuPme {
             0,
             0,
         ];
-        d.upload(&self.parameters, &values)?;
+        d.upload(&self.parameters, &values)
+    }
 
-        let groups = |n: usize| [whole(n.min(most)), whole(n.div_ceil(most)), 1];
-        let of_atoms = groups(x.len().div_ceil(GROUP));
+    /// From the coordinates in grid points to forces.
+    fn add_to(&self, stream: &mut Stream<'_>, energy: bool) -> GmxResult<()> {
+        let Some(Atoms { place, f }) = &self.atoms else {
+            return bad("there are no charges");
+        };
+        let groups = |n| self.groups(n);
+        let of_atoms = groups(f.len().div_ceil(GROUP));
         let [nx, ny, nz] = self.n;
         let half = nz / 2 + 1;
         let line = [self.parameters.arg(), self.roots.arg(), self.spectrum.arg()];
-        let mut stream = d.stream();
         stream.clear(&self.grid);
         let args = [self.parameters.arg(), place.arg(), self.grid.arg()];
         stream.run(&self.spread, &args, of_atoms)?;
@@ -556,10 +652,7 @@ impl GpuPme {
         stream.run(&self.y_backward, &line, groups(nx * half))?;
         stream.run(&self.z_backward, &[&line[..], &[self.grid.arg()]].concat(), pairs)?;
         let args = [self.parameters.arg(), place.arg(), self.grid.arg(), f.arg()];
-        stream.run(&self.gather, &args, of_atoms)?;
-        let forces = stream.read(f)?;
-        let sums = if energy { Some(stream.read(&self.sums)?) } else { None };
-        Ok(Running { forces, sums, event: stream.submit()?, of: std::marker::PhantomData })
+        stream.run(&self.gather, &args, of_atoms)
     }
 }
 

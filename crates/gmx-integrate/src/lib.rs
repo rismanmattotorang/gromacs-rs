@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod card;
 pub mod com;
 pub mod coupling;
 pub mod deform;

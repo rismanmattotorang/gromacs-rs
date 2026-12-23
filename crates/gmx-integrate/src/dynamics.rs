@@ -73,10 +73,12 @@ use gmx_topology::mtop::AtomGroupType;
 use gmx_topology::whole::make_molecules_whole;
 use gmx_topology::{Atom, InteractionFunction as F, Mtop};
 
+use crate::card::{self, CardStep, CardUpdate};
 use crate::com::{ComRemoval, ComRemovalMode, ComWarning, com_dimensions};
 use crate::coupling::pressure::{
     BarostatState, Freeze, ParrinelloRahman, PressureCouplingType, PressureOptions, PressureStep,
-    init_parrinello_rahman, update_pcouple_after_coordinates, update_pcouple_before_coordinates,
+    init_parrinello_rahman, scales_coordinates, update_pcouple_after_coordinates,
+    update_pcouple_before_coordinates,
 };
 use crate::coupling::temperature::{
     Annealing, TemperatureGroup, TemperatureOptions, ThermostatState, andersen_randomize,
@@ -95,13 +97,15 @@ use crate::energy::{
     log_order_tensors, output_setting, pressure_coupling, temperature_coupling,
 };
 use crate::expanded::ExpandedEnsemble;
-use crate::forces::{ForceCalculator, ForceStep, StepForces, check_potential_energy, unsupported};
+use crate::forces::{
+    CardForces, ForceCalculator, ForceStep, StepForces, check_potential_energy, unsupported,
+};
 use crate::kinetic::{
     FlowProfile, KineticEnergy, KineticInput, PerturbedMasses, compute_kinetic_energy,
     correct_for_flow_momentum, sum_ekin,
 };
 use crate::lambda::{Lambdas, current_lambdas, initial_lambdas};
-use crate::leapfrog::bad;
+use crate::leapfrog::{CouplingSteps, bad};
 use crate::list_tuning::{self, pbc_type};
 use crate::pull::Pull;
 use crate::pull::output::{PullFile, PullOutput};
@@ -598,6 +602,10 @@ pub struct DynamicsOptions {
     pub gpu: Option<usize>,
     /// Whether that card computes PME, too ([`ForceCalculator::use_gpu_for_pme`]).
     pub pme_on_gpu: bool,
+    /// Whether that card does the update and the constraints, too. Positions and velocities
+    /// then stay there between pair searches. Only for the integrator `md`, and not with
+    /// everything it can do; the error says what is in the way.
+    pub update_on_gpu: bool,
     /// Shorter pair lists between searches with these kernels ([`crate::list_tuning::list_setup`]).
     pub dynamic_pruning: bool,
     /// Number of threads, or 0 for as many as the processor has. It does not change results.
@@ -614,6 +622,7 @@ impl Default for DynamicsOptions {
             vector_kernel: false,
             gpu: None,
             pme_on_gpu: false,
+            update_on_gpu: false,
             dynamic_pruning: true,
             threads: 1,
         }
@@ -635,6 +644,9 @@ pub struct Dynamics<'a> {
     atoms: Atoms,
     forces: ForceCalculator,
     constraints: Option<Constraints>,
+    /// The update on a card. The positions and velocities of the state may be old then, see
+    /// [`Self::fetch`].
+    card: Option<CardUpdate>,
     com: ComRemoval,
     com_mode: ComRemovalMode,
     output: EnergyOutput,
@@ -810,13 +822,19 @@ impl<'a> Dynamics<'a> {
         let mut forces = ForceCalculator::with_tables(ir, mtop, &x, bonded_tables, wall_tables)?;
         let team = Arc::new(Team::new(options.threads)?);
         forces.set_team(&team);
+        if options.update_on_gpu {
+            let pulls = forces.pull().is_some_and(Pull::has_constraint);
+            card::check(ir, mtop, options.gpu.is_some(), pulls)?;
+        }
         let mut pair_lists = String::new();
+        let mut card = None;
         let clusters = if let Some(id) = options.gpu {
             let device = Device::open(id)?;
             forces.use_gpu(&device)?;
             if options.pme_on_gpu {
                 forces.use_gpu_for_pme(&device)?;
             }
+            card = options.update_on_gpu.then_some(device);
             Some(list_tuning::GPU_CLUSTERS)
         } else {
             let there = forces.use_vector_kernel(options.vector_kernel)?;
@@ -910,6 +928,14 @@ impl<'a> Dynamics<'a> {
         if constraints.is_some() && tcoupl == TemperatureCoupling::Andersen {
             return Err(unsupported("the Andersen thermostat with constraints"));
         }
+        let card = match card {
+            Some(device) => {
+                let (inv_mass, groups) = (&atoms.inv_mass, &atoms.temperature);
+                let constraints = constraints.as_ref();
+                Some(CardUpdate::new(&device, inv_mass, groups, num_groups, constraints)?)
+            }
+            None => None,
+        };
         let com_mode = com_mode(ir)?;
         let com_kind = AtomGroupType::MassCenterVelocityRemoval;
         let com = ComRemoval::new(
@@ -984,6 +1010,7 @@ impl<'a> Dynamics<'a> {
             atoms,
             forces,
             constraints,
+            card,
             cycles,
             pair_lists,
         })
@@ -1258,9 +1285,27 @@ impl<'a> Dynamics<'a> {
     }
 
     /// The state before the next step.
-    #[must_use]
-    pub fn state(&self) -> &DynamicsState {
-        &self.state
+    ///
+    /// # Errors
+    /// `Internal` when it is on a card that fails.
+    pub fn state(&mut self) -> GmxResult<&DynamicsState> {
+        self.fetch(true, true)?;
+        Ok(&self.state)
+    }
+
+    /// Brings positions and velocities from the card if they are newer there.
+    fn fetch(&mut self, x: bool, v: bool) -> GmxResult<()> {
+        let Some(card) = &mut self.card else { return Ok(()) };
+        let _time = self.cycles.start(Counter::WaitGpu);
+        let state = &mut self.state;
+        card.fetch(x.then_some(&mut state.x), v.then_some(&mut state.v))
+    }
+
+    /// Notes that the processor has changed positions or velocities.
+    fn changed(&mut self, x: bool, v: bool) {
+        if let Some(card) = &mut self.card {
+            card.changed(x, v);
+        }
     }
 
     /// Pulling, if the run has any.
@@ -1379,17 +1424,39 @@ impl<'a> Dynamics<'a> {
             out.log(&log_header(step, t))?;
         }
 
+        // All forces are needed here for these, else those of the card stay there.
+        let whole = plan.virial || do_per_step(step, self.intervals.f);
+        if whole || search || self.forces.has_other_forces() {
+            self.fetch(true, false)?;
+        }
         let what = ForceStep { search, virial: plan.virial, energy: plan.energy };
         let state = &mut self.state;
-        self.forces.calculate(
+        let there = CardForces {
+            x: self.card.as_ref().filter(|_| !search).and_then(CardUpdate::positions),
+            stay: self.card.is_some() && !whole,
+        };
+        self.forces.calculate_with_card(
             what,
             t,
             &state.barostat.box_,
             &mut state.x,
             Some(&mut state.v),
+            there,
             &mut self.energies,
             &mut self.step_forces,
         )?;
+        if let Some(card) = &mut self.card {
+            if search {
+                // Atoms are put into the box.
+                card.changed(true, false);
+            }
+            let _time = self.cycles.start(Counter::LaunchGpu);
+            if whole {
+                card.set_forces(&self.step_forces.f)?;
+            } else {
+                card.add_forces(self.forces.forces_there()?, &self.step_forces.f)?;
+            }
+        }
         if plan.energy {
             check_potential_energy(step, first, &self.energies, ir)?;
         }
@@ -1398,6 +1465,7 @@ impl<'a> Dynamics<'a> {
         }
         let may_stop_here = (search || ir.nstlist == 0) && !first || plan.last && !first;
         if may_stop_here && out.wants_checkpoint(step, plan.last) {
+            self.fetch(true, true)?;
             out.checkpoint(self.checkpoint(step, t)?)?;
         }
         // After the checkpoint, so that a run that goes on makes the same move in its first step.
@@ -1416,6 +1484,7 @@ impl<'a> Dynamics<'a> {
             self.step_forces.virial = self.state.force_virial_previous;
         }
         if plan.last {
+            self.fetch(true, true)?;
             out.last_state(step, t, &self.state)?;
         }
 
@@ -1470,9 +1539,11 @@ impl<'a> Dynamics<'a> {
                     scaled: false,
                     known: false,
                 };
+                self.fetch(plan.stop_com, true)?;
                 self.globals(what, step, &last_box)?;
                 if plan.stop_com {
                     self.stop_com(false, out)?;
+                    self.changed(true, true);
                 }
             }
         }
@@ -1628,6 +1699,7 @@ impl<'a> Dynamics<'a> {
         if !(x || v || f || compressed) {
             return Ok(());
         }
+        self.fetch(x || compressed, v)?;
         let _time = self.cycles.start(Counter::Trajectory);
         let state = &mut self.state;
         if v && !self.forces.virtual_sites().is_empty() {
@@ -1783,6 +1855,10 @@ impl<'a> Dynamics<'a> {
     ) -> GmxResult<()> {
         let time = self.cycles.start(Counter::Update);
         self.forces.update_restraint_history();
+        if self.card.is_some() {
+            drop(time);
+            return self.update_on_card(step, plan);
+        }
         let ir = self.ir;
         let sd = SdStep {
             dt: ir.delta_t as f32,
@@ -1868,6 +1944,43 @@ impl<'a> Dynamics<'a> {
         let _time = self.cycles.go_on(Counter::Update);
         let constrained = self.constraints.is_some();
         finish_update(&self.atoms.freeze(), constrained, &self.xprime, &mut self.state.x)
+    }
+
+    /// The leap-frog step with constraints on the card.
+    fn update_on_card(&mut self, step: i64, plan: &Plan) -> GmxResult<()> {
+        let Some(card) = &mut self.card else { return Ok(()) };
+        // With the virial it waits, too.
+        let counter = if plan.virial { Counter::WaitGpu } else { Counter::LaunchGpu };
+        let _time = self.cycles.start(counter);
+        let ir = self.ir;
+        let dt = ir.delta_t as f32;
+        let couples = CouplingSteps {
+            step,
+            tcoupl: self.tcoupl,
+            pcoupl: self.pressure_options.pcoupl,
+            nsttcouple: ir.nsttcouple,
+            nstpcouple: ir.nstpcouple,
+        };
+        let lambda: Vec<f32> = self.groups.iter().map(|g| g.lambda).collect();
+        let parrinello_rahman = if couples.pressure() {
+            let dt = ir.nstpcouple as f32 * dt;
+            self.parrinello_rahman_m.map(|row| row.map(|m| dt * m))
+        } else {
+            ZERO
+        };
+        let state = &mut self.state;
+        let input = CardStep {
+            dt,
+            b: &state.barostat.box_,
+            lambda: couples.temperature().then_some(&lambda),
+            parrinello_rahman,
+            virial: plan.virial,
+        };
+        let virial = card.step(&input, &mut state.x, &mut state.v)?;
+        if plan.virial && self.constraints.is_some() {
+            self.constraint_virial = virial;
+        }
+        Ok(())
     }
 
     /// Velocities of velocity Verlet over half a step.
@@ -2010,6 +2123,10 @@ impl<'a> Dynamics<'a> {
 
     fn couple_pressure(&mut self, step: i64, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
         let ir = self.ir;
+        if self.card.is_some() && scales_coordinates(&self.pressure_options, step) {
+            self.fetch(true, true)?;
+            self.changed(true, true);
+        }
         let ensemble_temperature = self.ensemble_temperature();
         let state = &mut self.state;
         let input = PressureStep {

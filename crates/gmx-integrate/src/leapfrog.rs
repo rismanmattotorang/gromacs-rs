@@ -156,6 +156,35 @@ pub struct LeapfrogStep<'a> {
     pub simd: SimdUpdate,
 }
 
+/// When coupling acts on the velocities of a leap-frog step.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CouplingSteps {
+    pub(crate) step: i64,
+    pub(crate) tcoupl: TemperatureCoupling,
+    pub(crate) pcoupl: PressureCoupling,
+    pub(crate) nsttcouple: i32,
+    pub(crate) nstpcouple: i32,
+}
+
+impl CouplingSteps {
+    /// Whether velocities are scaled with the λ of their group in this step.
+    pub(crate) fn temperature(&self) -> bool {
+        self.tcoupl != TemperatureCoupling::No && self.is_after(self.nsttcouple)
+    }
+
+    /// Whether Parrinello-Rahman coupling acts on velocities in this step.
+    pub(crate) fn pressure(&self) -> bool {
+        self.pcoupl == PressureCoupling::ParrinelloRahman && self.is_after(self.nstpcouple)
+    }
+
+    /// Whether the step before is one of those with this period.
+    fn is_after(&self, period: i32) -> bool {
+        // Wrapping, as the reference's two's complement arithmetic at the ends of the range.
+        let period = i64::from(period);
+        do_per_step(self.step.wrapping_add(period).wrapping_sub(1), period)
+    }
+}
+
 /// `do_per_step`: whether something with period `nstep` happens at `step`.
 #[must_use]
 pub fn do_per_step(step: i64, nstep: i64) -> bool {
@@ -209,14 +238,16 @@ pub fn update_md(
     }
 
     let dt = p.dt;
-    let tc_period = i64::from(p.nsttcouple);
-    let pc_period = i64::from(p.nstpcouple);
-    // Wrapping, as the reference's two's complement arithmetic at the ends of the range.
-    let do_temp_couple = p.tcoupl != TemperatureCoupling::No
-        && do_per_step(p.step.wrapping_add(tc_period).wrapping_sub(1), tc_period);
+    let couples = CouplingSteps {
+        step: p.step,
+        tcoupl: p.tcoupl,
+        pcoupl: p.pcoupl,
+        nsttcouple: p.nsttcouple,
+        nstpcouple: p.nstpcouple,
+    };
+    let do_temp_couple = couples.temperature();
     let do_nose_hoover = p.tcoupl == TemperatureCoupling::NoseHoover && do_temp_couple;
-    let do_pr = p.pcoupl == PressureCoupling::ParrinelloRahman
-        && do_per_step(p.step.wrapping_add(pc_period).wrapping_sub(1), pc_period);
+    let do_pr = couples.pressure();
     let m = p.parrinello_rahman_m;
     let anisotropic = do_pr && (m[1][0] != 0.0 || m[2][0] != 0.0 || m[2][1] != 0.0);
     let dt_pressure_couple = if do_pr { p.nstpcouple as f32 * dt } else { 0.0 };

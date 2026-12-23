@@ -351,6 +351,11 @@ fn what_cannot_be_done_is_refused_before_files_change() {
         ("md-nve", "-pme gpu"),
         ("md-shake", "-nb gpu -pme gpu"),
         ("md-p3m-ljpme", "-nb gpu -pme gpu"),
+        ("md-nve", "-update gpu"),
+        ("sd", "-nb gpu -update gpu"),
+        ("vv-nve", "-nb gpu -update gpu"),
+        ("md-cosine", "-nb gpu -update gpu"),
+        ("md-shake", "-nb gpu -update gpu"),
     ] {
         assert!(dir.mdrun(name, more).is_err() && dir.names().is_empty(), "{name}");
     }
@@ -527,43 +532,87 @@ fn a_card_gives_the_same_run() {
         return;
     }
     let dir = Scratch::new("card");
-    for (name, more) in [
-        ("md-nve", ""),
-        ("md-nve", "-pme gpu"),
-        ("vv-nve", "-pme gpu"),
-        ("md-tilted", ""),
-        ("md-walls", ""),
-        ("../tpr/villin-pme", "-nsteps 40 -nstlist 40"),
-        ("../tpr/villin-pme", "-nsteps 40 -nstlist 40 -pme gpu"),
+    let villin = "-nsteps 40 -nstlist 40";
+    let mut trajectories = 0;
+    for (name, more, on) in [
+        ("md-nve", "", ""),
+        ("md-nve", "", "-pme gpu"),
+        ("vv-nve", "", "-pme gpu"),
+        ("md-tilted", "", ""),
+        ("md-walls", "", ""),
+        ("../tpr/villin-pme", villin, ""),
+        ("../tpr/villin-pme", villin, "-pme gpu"),
+        // The update there, with each kind of coupling and output at various intervals.
+        ("md-nve", "", "-update gpu"),
+        ("md-nve", "", "-pme gpu -update gpu"),
+        ("md-vrescale", "", "-update gpu"),
+        ("md-berendsen", "", "-update gpu"),
+        ("md-pr-each-step", "", "-update gpu"),
+        ("md-annealing", "", "-update gpu"),
+        ("md-angular", "", "-update gpu"),
+        ("md-init-step", "", "-update gpu"),
+        ("md-continuation", "", "-update gpu"),
+        ("md-intervals", "", "-update gpu"),
+        ("pull-distances", "", "-update gpu"),
+        ("../tpr/villin-pme", villin, "-update gpu"),
+        ("../tpr/villin-pme", villin, "-pme gpu -update gpu"),
     ] {
-        let mut potentials = Vec::new();
-        let without = more.replace("-pme gpu", "");
-        for (kind, on, more) in
-            [("cpu", "-nb cpu", without.as_str()), ("gpu", "-nb gpu -gpu_id 0", more)]
-        {
+        let mut results = Vec::new();
+        for (kind, on) in [("cpu", "-nb cpu"), ("gpu", &format!("-nb gpu -gpu_id 0 {on}"))] {
             dir.mdrun(name, &format!("{on} {more} -deffnm {kind}")).unwrap();
             let log = dir.log(&format!("{kind}.log"));
             assert_eq!(log.contains("Using GPU 8x8 nonbonded"), kind == "gpu", "{name}");
-            assert_eq!(log.contains("computed on card 0: "), kind == "gpu", "{name}");
-            let pme = kind == "gpu" && more.contains("-pme gpu");
-            assert_eq!(log.contains("forces and PME are"), pme, "{name}");
+            let there = log.lines().find(|l| l.contains("computed on card 0: ")).unwrap_or("");
+            assert_eq!(!there.is_empty(), kind == "gpu", "{name}");
+            assert_eq!(there.contains("PME"), on.contains("-pme gpu"), "{name}: {there}");
+            assert_eq!(there.contains("the update"), on.contains("-update gpu"), "{name}: {there}");
             if name.contains("villin") && kind == "gpu" {
                 assert!(log.contains("Using a dual 8x4 pair-list setup"), "{log}");
             }
             let energies = edr::EdrFile::read(&dir.path(&format!("{kind}.edr"))).unwrap();
-            let at = energies.names.iter().position(|n| n.name == "Potential").unwrap();
-            let of: Vec<f64> = energies.frames.iter().map(|f| f.energies[at].e).collect();
-            potentials.push(of);
+            let of = |term: &str| -> Vec<f64> {
+                let at = energies.names.iter().position(|n| n.name == term).unwrap();
+                energies.frames.iter().map(|f| f.energies[at].e).collect()
+            };
+            // Some of the inputs write no trajectory.
+            let frames = dir.path(&format!("{kind}.trr"));
+            let last = frames.exists().then(|| trr::read_file(&frames).unwrap().pop()).flatten();
+            results.push((of("Potential"), of("Kinetic En."), of("Pressure"), last));
             for file in dir.names() {
                 if !file.ends_with("log") {
                     std::fs::remove_file(dir.path(&file)).unwrap();
                 }
             }
         }
-        assert_eq!(potentials[0].len(), potentials[1].len());
-        assert!(!potentials[0].is_empty());
-        for (step, (cpu, gpu)) in potentials[0].iter().zip(&potentials[1]).enumerate() {
-            assert!((cpu - gpu).abs() < 1e-5 * cpu.abs(), "{name}: frame {step}: {cpu} {gpu}");
+        let what = format!("{name} {on}");
+        let [cpu, gpu] = &results[..] else { panic!() };
+        assert_eq!(cpu.0.len(), gpu.0.len());
+        assert!(!cpu.0.is_empty());
+        for frame in 0..cpu.0.len() {
+            let (a, b) = (cpu.0[frame], gpu.0[frame]);
+            assert!((a - b).abs() < 1e-5 * a.abs(), "{what}: potential {frame}: {a} {b}");
+            // It comes out of the potential energy: villin starts nearly at rest, and there the
+            // two kernels for processors differ by 0.019 of 70 kJ/mol, 7e-6 of the potential.
+            let all = a.abs() + cpu.1[frame].abs();
+            let (a, b) = (cpu.1[frame], gpu.1[frame]);
+            assert!((a - b).abs() < 1e-5 * all, "{what}: kinetic {frame}: {a} {b}");
+            // Of a sum of terms of some thousand bar.
+            let (a, b) = (cpu.2[frame], gpu.2[frame]);
+            assert!((a - b).abs() < 0.5, "{what}: pressure {frame}: {a} {b}");
+        }
+        assert_eq!(cpu.3.is_some(), gpu.3.is_some(), "{what}");
+        let (Some(cpu), Some(gpu)) = (&cpu.3, &gpu.3) else { continue };
+        trajectories += 1;
+        assert_eq!(cpu.step, gpu.step, "{what}");
+        for (kind, limit, a, b) in [("x", 1e-4, &cpu.x, &gpu.x), ("v", 1e-2, &cpu.v, &gpu.v)] {
+            assert_eq!(a.is_some(), b.is_some());
+            let (Some(a), Some(b)) = (a, b) else { continue };
+            let (a, b) = (a.to_f32(), b.to_f32());
+            let off: f32 =
+                a.iter().flatten().zip(b.iter().flatten()).map(|(a, b)| (a - b).powi(2)).sum();
+            let off = (off / a.len() as f32).sqrt();
+            assert!(off < limit, "{what}: {kind} differ by {off}");
         }
     }
+    assert!(trajectories > 0);
 }

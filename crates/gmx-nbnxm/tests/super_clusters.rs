@@ -216,7 +216,8 @@ fn the_kernel_agrees_with_the_one_for_atoms() {
 #[test]
 fn the_cut_off_does_not_belong_to_the_range() {
     let b = boxes::rectangular(2.6, 2.7, 2.8);
-    let ic = InteractionConstants::new(&settings(CoulombType::ReactionField, 0.75)).unwrap();
+    // The force of a reaction field may end at the cut-off anyway, that of Ewald does not.
+    let ic = InteractionConstants::new(&settings(CoulombType::Ewald, 0.75)).unwrap();
     let tables = EwaldTables::new(&ic, 1.0, 0.0, false).unwrap();
     let mut nbfp = vec![0.0; 8];
     nbfp[..2].copy_from_slice(&[0.0157, 3.16e-5]);

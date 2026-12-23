@@ -2,6 +2,7 @@
 //! Constraint algorithms of gromacs-rs (layer L1, SPECS §5.2).
 //!
 //! * [`all`] — all constraints of a system in one step.
+//! * [`gpu`] — LINCS and SETTLE on graphics cards.
 //! * [`lincs`] — LINCS, distance constraints by matrix expansion.
 //! * [`settle`] — the analytical SETTLE algorithm for rigid three-site water.
 //! * [`shake`] — SHAKE and RATTLE, iterative distance constraints.
@@ -10,6 +11,7 @@
 #![warn(missing_docs)]
 
 pub mod all;
+pub mod gpu;
 pub mod lincs;
 pub mod settle;
 pub mod shake;
