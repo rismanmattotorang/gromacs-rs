@@ -10,18 +10,23 @@ import type {
   Artefact,
   Event,
   Fork,
+  FromManifest,
   Job,
+  Manifest,
   NewAnalysis,
   NewJob,
   NewPlan,
   NewSelection,
+  NewWorkflow,
   ObservedTerm,
   Problem,
   Selected,
   System,
   Word,
+  WorkflowDetail,
   WorkflowPack,
   WorkflowPlan,
+  WorkflowSummary,
 } from "./types";
 
 /** An error the server described, or a network failure. */
@@ -248,6 +253,34 @@ export class Client {
   /** The energy terms of a run, with what each did: for comparing runs. */
   observables(id: number): Promise<ObservedTerm[]> {
     return this.json<ObservedTerm[]>(`/jobs/${id}/observables`);
+  }
+
+  /** The manifest of a run: what it was run with, what came out, what was not checked. */
+  manifest(id: number): Promise<Manifest> {
+    return this.json<Manifest>(`/jobs/${id}/manifest`);
+  }
+
+  /** Runs again exactly what a manifest describes. */
+  resubmit(from: FromManifest): Promise<Job> {
+    return this.json<Job>("/jobs", { method: "POST", body: JSON.stringify(from) });
+  }
+
+  /** Starts a workflow from a pack, the answers, and a file for each step to be run. */
+  startWorkflow(request: NewWorkflow): Promise<WorkflowDetail> {
+    return this.json<WorkflowDetail>("/workflows", {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+  }
+
+  /** Every workflow, the newest first. */
+  workflows(): Promise<WorkflowSummary[]> {
+    return this.json<WorkflowSummary[]>("/workflows");
+  }
+
+  /** One workflow with its steps, as they stand now. */
+  workflow(id: number): Promise<WorkflowDetail> {
+    return this.json<WorkflowDetail>(`/workflows/${id}`);
   }
 
   /** What this build can measure over a trajectory. */

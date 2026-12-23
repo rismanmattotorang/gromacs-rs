@@ -20,8 +20,9 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::api::{
-    AnalysisAnswer, AnalysisKind, Artefact, Event, Fork, Job, NewAnalysis, NewJob, NewPlan,
-    NewSelection, ObservedTerm, Problem, Selected, System, Word, WorkflowPack, WorkflowPlan,
+    AnalysisAnswer, AnalysisKind, Artefact, Event, Fork, FromManifest, Job, Manifest, NewAnalysis,
+    NewJob, NewPlan, NewSelection, NewWorkflow, ObservedTerm, Problem, Selected, System, Word,
+    WorkflowDetail, WorkflowPack, WorkflowPlan, WorkflowSummary,
 };
 use crate::gate::{Gate, Guarded};
 use crate::runner::Runner;
@@ -52,6 +53,8 @@ struct App {
     /// What shows clients that the server knows the token, see [`proof`].
     proof: [u8; 32],
     uploads: Semaphore,
+    /// Starts workflows and moves them along.
+    conductor: crate::conductor::Conductor,
     /// The workflow packs this server was started with; empty when it was given none.
     packs: Vec<gmx_workflows::Pack>,
 }
@@ -109,8 +112,16 @@ pub fn router(
             .map_err(|e| ControlError::Internal(format!("the packs: {e}")))?,
         None => Vec::new(),
     };
-    let app =
-        Arc::new(App { store, runner, token, proof, uploads: Semaphore::new(UPLOADS), packs });
+    let conductor = crate::conductor::Conductor::new(Arc::clone(&store), Arc::clone(&runner));
+    let app = Arc::new(App {
+        store,
+        runner,
+        token,
+        proof,
+        uploads: Semaphore::new(UPLOADS),
+        conductor,
+        packs,
+    });
     let api = Router::new()
         .route("/v1/system", get(system))
         .route("/v1/artefacts", post(upload))
@@ -123,12 +134,15 @@ pub fn router(
         .route("/v1/jobs/{id}/frames", get(job_frames))
         .route("/v1/jobs/{id}/structure", get(job_structure))
         .route("/v1/jobs/{id}/report", get(job_report))
+        .route("/v1/jobs/{id}/manifest", get(job_manifest))
         .route("/v1/jobs/{id}/observables", get(job_observables))
         .route("/v1/structures/{hash}", get(structure))
         .route("/v1/select", post(select_atoms))
         .route("/v1/select/vocabulary", get(select_vocabulary))
         .route("/v1/packs", get(workflow_packs))
         .route("/v1/workflows/plan", post(plan_workflow))
+        .route("/v1/workflows", get(workflows).post(start_workflow))
+        .route("/v1/workflows/{id}", get(workflow))
         .route("/v1/analyses", get(analysis_kinds).post(run_analysis))
         // An address under `/v1/` that this server does not have is still answered behind
         // the token: a caller without it learns nothing, not even which addresses exist.
@@ -265,9 +279,58 @@ async fn jobs(State(app): Shared) -> ControlResult<Json<Vec<Job>>> {
     blocking(app, |app| app.store.jobs()).await.map(Json)
 }
 
+/// Puts a job into the queue, either from what to run or from the manifest of a run that
+/// has already happened.
+///
+/// A manifest is the way a run is reproduced: it names the run input file by its content,
+/// so running it again either runs the same bytes or says plainly that those bytes are
+/// not here. Nothing in between.
 async fn submit(State(app): Shared, body: Bytes) -> ControlResult<Json<Job>> {
+    if looks_like_a_manifest(&body) {
+        let from: FromManifest = parse(&body)?;
+        return blocking(app, move |app| {
+            let mut new = crate::manifest::resubmit_of(&app.store, &from.manifest)?;
+            if let Some(name) = from.name {
+                new.name = name;
+            }
+            app.runner.submit(&new)
+        })
+        .await
+        .map(Json);
+    }
     let new: NewJob = parse(&body)?;
     blocking(app, move |app| app.runner.submit(&new)).await.map(Json)
+}
+
+/// Whether a body is a request to run a manifest again rather than a new job.
+///
+/// Both shapes refuse fields they do not know, so they cannot be told apart by trying one
+/// and then the other without losing the first one's error. The key decides it.
+fn looks_like_a_manifest(body: &Bytes) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("manifest").map(|_| ()))
+        .is_some()
+}
+
+/// The manifest of a job: what it was run with, what came out, and what was not checked.
+///
+/// The manifest is also kept in the store as a file of its own, so that it has a hash
+/// like everything else and the same bytes can be fetched again later.
+async fn job_manifest(State(app): Shared, Path(id): Path<i64>) -> ControlResult<Json<Manifest>> {
+    blocking(app, move |app| {
+        let manifest = crate::manifest::of_job(
+            &app.store,
+            &app.conductor,
+            id,
+            gmx_simd::Level::widest().name(),
+            env!("CARGO_PKG_VERSION"),
+        )?;
+        let _ = crate::manifest::keep(&app.store, &manifest);
+        Ok(manifest)
+    })
+    .await
+    .map(Json)
 }
 
 async fn job(State(app): Shared, Path(id): Path<i64>) -> ControlResult<Json<Job>> {
@@ -508,6 +571,39 @@ async fn plan_workflow(
             ControlError::NotFound(format!("there is no pack `{}`", request.pack))
         })?;
     crate::packs::plan(pack, &request.answers).map(Json)
+}
+
+/// Starts a workflow from a pack and a person's answers, and submits whatever can start
+/// at once. What cannot be run is written down as not run, with the reason.
+async fn start_workflow(State(app): Shared, body: Bytes) -> ControlResult<Json<WorkflowDetail>> {
+    let request: NewWorkflow = parse(&body)?;
+    blocking(app, move |app| {
+        let id = app.conductor.start(&request, &app.packs)?;
+        app.conductor.detail(id)
+    })
+    .await
+    .map(Json)
+}
+
+/// Every workflow, the newest first. Each one is moved along first, so that what is
+/// listed is what is true now and not what was true when something last asked.
+async fn workflows(State(app): Shared) -> ControlResult<Json<Vec<WorkflowSummary>>> {
+    blocking(app, |app| {
+        let _ = app.conductor.advance_all();
+        app.conductor.summaries()
+    })
+    .await
+    .map(Json)
+}
+
+/// One workflow with its steps, moved along first.
+async fn workflow(State(app): Shared, Path(id): Path<i64>) -> ControlResult<Json<WorkflowDetail>> {
+    blocking(app, move |app| {
+        app.conductor.advance(id)?;
+        app.conductor.detail(id)
+    })
+    .await
+    .map(Json)
 }
 
 /// What this build can measure.

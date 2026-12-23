@@ -16,5 +16,10 @@ gmx-core.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml = "1.2.3"
 
+[dev-dependencies]
+# Only the tests need it, to check that a workflow is taken up again from what was
+# written down; the crate itself does not choose a format.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
 [lints]
 workspace = true

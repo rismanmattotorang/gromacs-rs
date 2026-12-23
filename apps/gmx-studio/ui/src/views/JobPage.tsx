@@ -116,6 +116,40 @@ export function JobPage({ id }: { id: number }) {
           >
             {t("job.report")}
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActionError(null);
+              void client
+                .manifest(id)
+                .then((manifest) =>
+                  download(
+                    `gromacs-rs-run-${id}-manifest.json`,
+                    `${JSON.stringify(manifest, null, 2)}\n`,
+                    "application/json",
+                  ),
+                )
+                .catch(setActionError);
+            }}
+          >
+            {t("job.manifest")}
+          </button>
+          <button
+            type="button"
+            title={t("job.again.help")}
+            onClick={() => {
+              setActionError(null);
+              void client
+                .manifest(id)
+                .then((manifest) => client.resubmit({ manifest, name: null }))
+                .then((made) => {
+                  window.location.hash = href({ view: "job", id: made.id });
+                })
+                .catch(setActionError);
+            }}
+          >
+            {t("job.again")}
+          </button>
           <button type="button" onClick={() => act("checkpoint")} disabled={busy || !alive}>
             {t("job.checkpoint")}
           </button>

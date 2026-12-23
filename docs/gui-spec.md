@@ -199,6 +199,11 @@ Existing routes are unchanged (`crates/gmx-control/src/api.rs`). Added:
 | GET (SSE) | `/v1/workflows/{id}/events` | Step transitions, merged job events. |
 | GET | `/v1/jobs/{id}/manifest` | The reproducibility manifest (§7.1). |
 | GET | `/v1/jobs/{id}/report` | **Built**: a self-contained HTML report of the run — the hashes of its input and engine, the files it wrote, a chart of every term that moved, and what the report does not say. Nothing is fetched when it is opened. |
+| POST | `/v1/workflows` | **Built**: starts a workflow from a pack, the answers, and a run input file for each step that is to run (`NewWorkflow` → `WorkflowDetail`). Refuses `-maxwarn` above zero without a written reason. |
+| GET | `/v1/workflows` | **Built**: every workflow, newest first, each moved along first. |
+| GET | `/v1/workflows/{id}` | **Built**: one workflow with its steps, where each stands, and why a step did not run. |
+| GET | `/v1/jobs/{id}/manifest` | **Built**: the manifest of §7.1. Also kept in the store, so it has a hash of its own. |
+| POST | `/v1/jobs` with `{manifest}` | **Built**: runs again exactly what a manifest describes, or says which bytes are missing. |
 | GET | `/v1/jobs/{id}/observables` | **Built**: the same terms as data (`ObservedTerm[]`), with each one's mean, drift and whether it moved. This is what the Compare view reads. |
 | GET | `/` and `/assets/*` | The Studio bundle, when the server was built with the feature `studio`. |
 

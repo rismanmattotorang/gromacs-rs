@@ -18,6 +18,11 @@ const en = {
   "nav.packs": "Workflows",
   "nav.analyses": "Analyses",
   "nav.compare": "Compare runs",
+  "nav.workflows": "Workflow runs",
+  "job.manifest": "Manifest",
+  "job.again": "Run this again",
+  "job.again.help":
+    "Submits the same run input file, by its hash, with the same settings. If those bytes are not in this store, it says so rather than running something else.",
   "job.report": "Report",
   "compare.pick": "Which runs",
   "compare.go": "Compare",
@@ -119,6 +124,11 @@ const zh: Record<MessageKey, string> = {
   "nav.packs": "工作流",
   "nav.analyses": "分析",
   "nav.compare": "任务对比",
+  "nav.workflows": "流程运行",
+  "job.manifest": "运行清单",
+  "job.again": "再运行一次",
+  "job.again.help":
+    "按哈希提交同一个运行输入文件，设置不变。若本存储没有这些字节，它会直言相告，而不会改跑别的。",
   "job.report": "报告",
   "compare.pick": "选择任务",
   "compare.go": "对比",

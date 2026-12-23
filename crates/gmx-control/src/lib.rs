@@ -29,7 +29,9 @@
 pub mod analyses;
 pub mod api;
 pub mod client;
+pub mod conductor;
 mod gate;
+pub mod manifest;
 pub mod packs;
 pub mod report;
 pub mod runner;

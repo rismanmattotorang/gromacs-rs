@@ -14,11 +14,13 @@
 
 pub mod pack;
 pub mod plan;
+pub mod progress;
 
 use std::path::{Path, PathBuf};
 
 pub use pack::{Kind, Pack, Parameter, Requirement, Step, StepKind};
 pub use plan::{Abilities, Answers, Plan, Planned, plan};
+pub use progress::{Progress, Standing, State};
 
 /// What is wrong with a pack, and which file it is in.
 #[derive(Debug, Clone, PartialEq, Eq)]

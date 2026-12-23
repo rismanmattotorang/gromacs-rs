@@ -378,6 +378,10 @@ label.field > span {
   border-left-color: var(--bad);
   color: var(--bad);
 }
+.notice.warn {
+  border-left-color: var(--warn);
+  color: var(--warn);
+}
 
 .empty {
   color: var(--ink-faint);

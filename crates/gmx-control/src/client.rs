@@ -9,7 +9,10 @@ use serde::de::DeserializeOwned;
 use ureq::http::Response;
 use ureq::{Agent, Body, SendBody};
 
-use crate::api::{Artefact, Event, Fork, Job, NewJob, Problem, System};
+use crate::api::{
+    Artefact, Event, Fork, FromManifest, Job, Manifest, NewJob, NewWorkflow, Problem, System,
+    WorkflowDetail, WorkflowSummary,
+};
 use crate::server::{proof, proof_key};
 use crate::store::{random_name, read_token};
 use crate::{ControlError, ControlResult};
@@ -153,6 +156,46 @@ impl Client {
     /// See [`Self::system`].
     pub fn submit(&self, new: &NewJob) -> ControlResult<Job> {
         self.json("POST", "/jobs", &serde_json::to_vec(new).map_err(broken)?)
+    }
+
+    /// The manifest of a job.
+    ///
+    /// # Errors
+    /// See [`Self::system`].
+    pub fn manifest(&self, id: i64) -> ControlResult<Manifest> {
+        self.json("GET", &format!("/jobs/{id}/manifest"), &[])
+    }
+
+    /// Runs again what a manifest describes.
+    ///
+    /// # Errors
+    /// See [`Self::system`].
+    pub fn resubmit(&self, from: &FromManifest) -> ControlResult<Job> {
+        self.json("POST", "/jobs", &serde_json::to_vec(from).map_err(broken)?)
+    }
+
+    /// Starts a workflow from a pack and a person's answers.
+    ///
+    /// # Errors
+    /// See [`Self::system`].
+    pub fn start_workflow(&self, new: &NewWorkflow) -> ControlResult<WorkflowDetail> {
+        self.json("POST", "/workflows", &serde_json::to_vec(new).map_err(broken)?)
+    }
+
+    /// Every workflow, the newest first.
+    ///
+    /// # Errors
+    /// See [`Self::system`].
+    pub fn workflows(&self) -> ControlResult<Vec<WorkflowSummary>> {
+        self.json("GET", "/workflows", &[])
+    }
+
+    /// One workflow with its steps, moved along first.
+    ///
+    /// # Errors
+    /// See [`Self::system`].
+    pub fn workflow(&self, id: i64) -> ControlResult<WorkflowDetail> {
+        self.json("GET", &format!("/workflows/{id}"), &[])
     }
 
     /// Ends a job.

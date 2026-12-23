@@ -32,9 +32,10 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-integrate L2   leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output; steps on graphics cards (`mdrun -update gpu`); energy minimization by steepest descent, conjugate gradients and L-BFGS
                gmx-select   L1    the selection language: lexer, parser, evaluator (PyMOL's grammar, ADR 0015)
                gmx-analysis L2    analyses over frames: RMSD, RMSF, Rg, MSD, density, RDF, SASA, hydrogen bonds, order parameters
-               gmx-workflows L3   workflow packs as data (TOML) and the planner over them (ADR 0016)
+               gmx-workflows L3   workflow packs as data (TOML), the planner, and where a running workflow stands (ADR 0016)
                gmx-prep     L3   preparation of runs: topologies, parameters, `grompp`
-               gmx-control  L5   the control plane: jobs, events, frames, structures, selections, analyses, packs; serves Studio
+               gmx-control  L5   the control plane: jobs, events, frames, structures, selections, analyses, packs,
+                                 workflows, run reports and manifests; serves Studio
                gmx-cli      L6   the program `gmx`: `pdb2gmx`, `editconf`, `solvate`, `insert-molecules`, `grompp`, `genion`, `mdrun`, `selection`
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata

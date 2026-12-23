@@ -55,7 +55,7 @@ export function StatePill({ state }: { state: JobState }) {
   return <span className={`pill ${state}`}>{t(`state.${state}` as MessageKey)}</span>;
 }
 
-export function Notice({ children, kind }: { children: ReactNode; kind?: "error" }) {
+export function Notice({ children, kind }: { children: ReactNode; kind?: "error" | "warn" }) {
   return <p className={kind ? `notice ${kind}` : "notice"}>{children}</p>;
 }
 

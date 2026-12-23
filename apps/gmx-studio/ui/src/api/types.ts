@@ -175,6 +175,20 @@ export type Fork = {
 };
 
 /**
+ * A request to run again exactly what a manifest describes.
+ */
+export type FromManifest = {
+  /**
+   * The manifest, as it was given out.
+   */
+  manifest: Manifest;
+  /**
+   * What to call the new run; the old name if missing.
+   */
+  name: string | null;
+};
+
+/**
  * A job. Times are seconds since 1970.
  */
 export type Job = {
@@ -244,6 +258,206 @@ export type Job = {
  * Where a job is on its way.
  */
 export type JobState = "queued" | "running" | "finished" | "cancelled" | "failed" | "interrupted";
+
+/**
+ * Everything needed to say what a run was, and enough to run it again. See §7.1 of
+ * `docs/gui-spec.md`.
+ */
+export type Manifest = {
+  /**
+   * What shape this manifest is: `gromacs-rs/manifest/1`.
+   */
+  schema: string;
+  /**
+   * The version of the program that wrote it.
+   */
+  gromacs_rs_version: string;
+  /**
+   * BLAKE3 of the program that ran the job.
+   */
+  engine_blake3: string;
+  /**
+   * The operating system and the architecture it ran on.
+   */
+  platform: string;
+  /**
+   * The widest vectors the kernels used.
+   */
+  simd: string;
+  /**
+   * The accelerators it used; empty when it used none.
+   */
+  devices: Array<string>;
+  /**
+   * The files that went in.
+   */
+  inputs: Array<ManifestFile>;
+  /**
+   * What it was asked for, and what that came to.
+   */
+  params: ManifestParams;
+  /**
+   * What was checked, and what was not checked here.
+   */
+  checks: ManifestChecks;
+  /**
+   * Every time a warning was allowed past zero, with the reason given for it.
+   */
+  maxwarn_overrides: Array<MaxwarnOverride>;
+  /**
+   * The workflow it was a step of, when it was.
+   */
+  workflow: ManifestWorkflow | null;
+  /**
+   * The files that came out.
+   */
+  produced: Array<ManifestFile>;
+  /**
+   * When it ran, and how far.
+   */
+  timing: ManifestTiming;
+};
+
+/**
+ * What was checked, in words. A field that says "not run here" means exactly that.
+ */
+export type ManifestChecks = {
+  /**
+   * What was checked about the settings of the run.
+   */
+  mdp_validation: string;
+  /**
+   * What was checked about the structure.
+   */
+  structure: string;
+  /**
+   * What is known about how it ended.
+   */
+  post_run: string;
+};
+
+/**
+ * A file a manifest names, by its content.
+ */
+export type ManifestFile = {
+  /**
+   * What it is called.
+   */
+  name: string;
+  /**
+   * What it is for: `tpr`, `energies`, `log`, `trajectory`, `checkpoint`, `structure`.
+   */
+  role: string;
+  /**
+   * BLAKE3 of its content.
+   */
+  blake3: string;
+  /**
+   * Its size in bytes.
+   */
+  bytes: number;
+};
+
+/**
+ * What a run was asked for, and what that came to.
+ */
+export type ManifestParams = {
+  /**
+   * What it was called.
+   */
+  name: string;
+  /**
+   * Threads; `None` for all of the machine.
+   */
+  threads: number | null;
+  /**
+   * Steps from the start; -1 for no end.
+   */
+  nsteps: number;
+  /**
+   * Length of a step (ps), as text.
+   */
+  timestep: string;
+  /**
+   * Atoms in the system.
+   */
+  atoms: number;
+  /**
+   * The job whose checkpoint it started from.
+   */
+  parent: number | null;
+};
+
+/**
+ * When a run ran, and how far it got.
+ */
+export type ManifestTiming = {
+  /**
+   * When it was submitted.
+   */
+  created: number;
+  /**
+   * When it was last started.
+   */
+  started: number | null;
+  /**
+   * When it ended.
+   */
+  ended: number | null;
+  /**
+   * Steps it was asked for.
+   */
+  steps: number;
+  /**
+   * Nanoseconds a day, when it was measured. Never guessed at: `None` means nobody
+   * measured it, not that it was slow.
+   */
+  ns_per_day: number | null;
+};
+
+/**
+ * The workflow a run was a step of.
+ */
+export type ManifestWorkflow = {
+  /**
+   * The pack, by its id.
+   */
+  pack: string;
+  /**
+   * The workflow's number on this server.
+   */
+  id: number;
+  /**
+   * The pack the plan came from, as the plan recorded it.
+   */
+  version: string;
+  /**
+   * Which step of the plan it was.
+   */
+  step: string;
+  /**
+   * The answers the workflow was started with.
+   */
+  parameters: { [key in string]: string };
+};
+
+/**
+ * Raising `-maxwarn`, and the reason a person typed for it.
+ */
+export type MaxwarnOverride = {
+  /**
+   * How many warnings are to be allowed past zero.
+   */
+  count: number;
+  /**
+   * Why, in the words of whoever asked for it. Not optional, and not a tick box.
+   */
+  justification: string;
+  /**
+   * Who asked. The server does not know its people, so this is what the client said.
+   */
+  who: string | null;
+};
 
 /**
  * A request to measure something over the frames of a job.
@@ -357,6 +571,43 @@ export type NewSelection = {
    * Most indices to answer with; the rest are left out and `truncated` says so.
    */
   limit: number | null;
+};
+
+/**
+ * A request to start a workflow: the pack, the answers, and a run input file for each
+ * step that is to be run.
+ *
+ * This build makes no run input files, so a step it is to run must be given one. A step
+ * with no file is skipped when it comes up, with that said in the open rather than the
+ * workflow quietly doing less than the plan showed.
+ */
+export type NewWorkflow = {
+  /**
+   * The pack, by its id: `B5`.
+   */
+  pack: string;
+  /**
+   * What to call this run of it; the pack's name if missing.
+   */
+  name: string | null;
+  /**
+   * The answers, by parameter name.
+   */
+  answers: { [key in string]: string };
+  /**
+   * A run input file for a step, by the step's id in the plan (`run.2`), each the hash
+   * of a file in the store.
+   */
+  inputs: { [key in string]: string };
+  /**
+   * Threads for every job it submits; all of the machine if missing.
+   */
+  threads: number | null;
+  /**
+   * Why a warning was raised past zero, when one was. Without this, raising it is
+   * refused: see §7.3 of the specification.
+   */
+  maxwarn: MaxwarnOverride | null;
 };
 
 /**
@@ -640,6 +891,32 @@ export type Word = {
 };
 
 /**
+ * A workflow with its steps and where each one stands.
+ */
+export type WorkflowDetail = {
+  /**
+   * The workflow itself.
+   */
+  workflow: WorkflowSummary;
+  /**
+   * The answers it was started with.
+   */
+  answers: { [key in string]: string };
+  /**
+   * What the result does not mean.
+   */
+  caveats: Array<string>;
+  /**
+   * What the plan needs and this build has not.
+   */
+  missing: Array<string>;
+  /**
+   * The steps, in the order of the plan.
+   */
+  steps: Array<WorkflowStep>;
+};
+
+/**
  * A workflow pack: one of the sequences of steps the domain work is made of.
  */
 export type WorkflowPack = {
@@ -725,4 +1002,85 @@ export type WorkflowPlan = {
    * How many of the steps this build can run.
    */
   runnable: number;
+};
+
+/**
+ * One step of a workflow, and where it stands.
+ */
+export type WorkflowStep = {
+  /**
+   * Its id in the plan: `run.2`.
+   */
+  id: string;
+  /**
+   * What it is called.
+   */
+  label: string;
+  /**
+   * `build`, `prepare`, `run`, `analyse`, `report` or `manual`.
+   */
+  kind: string;
+  /**
+   * The steps that must be done before it.
+   */
+  after: Array<string>;
+  /**
+   * What it does, in a sentence, and — for a step a file was given for — that it does
+   * not wait for the steps that would have made that file.
+   */
+  note: string | null;
+  /**
+   * `waiting`, `running`, `done`, `failed` or `skipped`.
+   */
+  state: string;
+  /**
+   * The job that ran it, when one did.
+   */
+  job: number | null;
+  /**
+   * Why it failed or was skipped.
+   */
+  why: string | null;
+  /**
+   * Its settings, with the answers filled in.
+   */
+  options: { [key in string]: string };
+};
+
+/**
+ * A workflow as it stands, without its steps.
+ */
+export type WorkflowSummary = {
+  /**
+   * Its number.
+   */
+  id: number;
+  /**
+   * The pack it came from.
+   */
+  pack: string;
+  /**
+   * What it is called.
+   */
+  name: string;
+  /**
+   * `running`, `finished` or `stopped`.
+   */
+  standing: string;
+  /**
+   * When it was started, in seconds since the epoch.
+   */
+  created: number;
+  /**
+   * When it ended, if it has.
+   */
+  ended: number | null;
+  /**
+   * How many steps are done.
+   */
+  done: number;
+  /**
+   * How many steps the plan has.
+   */
+  total: number;
 };

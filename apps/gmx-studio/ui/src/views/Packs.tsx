@@ -11,6 +11,7 @@ import type { PackParameter, WorkflowPack, WorkflowPlan } from "../api/types";
 import { useI18n } from "../app/i18n";
 import { useSession } from "../app/session";
 import { Notice, Panel, Spinner } from "../components/ui";
+import { StartWorkflow } from "./StartWorkflow";
 
 export function Packs() {
   const { t } = useI18n();
@@ -207,6 +208,7 @@ function Wizard({ pack, onBack }: { pack: WorkflowPack; onBack: () => void }) {
       </Panel>
 
       {plan && <PlanView plan={plan} />}
+      {plan && <StartWorkflow plan={plan} />}
     </>
   );
 }

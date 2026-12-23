@@ -18,6 +18,7 @@ const Viewer = lazy(async () => ({ default: (await import("../views/Viewer")).Vi
 import { Analyses } from "../views/Analyses";
 import { Compare } from "../views/Compare";
 import { Packs } from "../views/Packs";
+import { WorkflowPage, Workflows } from "../views/Workflows";
 import type { MessageKey } from "./i18n";
 import { useI18n } from "./i18n";
 import type { Route } from "./router";
@@ -54,6 +55,7 @@ const links: { route: Route; label: MessageKey }[] = [
   { route: { view: "submit" }, label: "nav.submit" },
   { route: { view: "viewer" }, label: "nav.viewer" },
   { route: { view: "packs" }, label: "nav.packs" },
+  { route: { view: "workflows" }, label: "nav.workflows" },
   { route: { view: "analyses" }, label: "nav.analyses" },
   { route: { view: "compare" }, label: "nav.compare" },
   { route: { view: "settings" }, label: "nav.settings" },
@@ -116,6 +118,10 @@ function View({ route }: { route: Route }) {
       return <Analyses job={route.job ?? null} />;
     case "compare":
       return <Compare />;
+    case "workflows":
+      return <Workflows />;
+    case "workflow":
+      return <WorkflowPage id={route.id} />;
     case "settings":
       return <Settings />;
     case "unknown":

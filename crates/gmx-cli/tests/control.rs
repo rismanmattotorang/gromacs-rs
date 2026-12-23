@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gmx_control::ControlError;
-use gmx_control::api::{Event, FRAME_MAGIC, Fork, Job, JobState, NewJob};
+use gmx_control::api::{
+    Event, FRAME_MAGIC, Fork, FromManifest, Job, JobState, MaxwarnOverride, NewJob, NewWorkflow,
+};
 use gmx_control::client::Client;
 use gmx_control::runner::Runner;
 use gmx_control::server;
@@ -27,7 +29,11 @@ struct Server {
 
 impl Server {
     fn new(name: &str, max_running: usize) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("control-{name}"));
+        // The process is in the name because a store belongs to one server at a time: two
+        // runs of this suite at once, or one starting while the last one's tasks are still
+        // ending, would otherwise wait on each other's lock.
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("control-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         Self::open(root, max_running)
     }
@@ -51,7 +57,8 @@ impl Server {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (listener, router) = runtime.block_on(async {
             let listener = server::listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-            (listener, server::router(Arc::clone(&store), runner, None).unwrap())
+            let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+            (listener, server::router(Arc::clone(&store), runner, Some(&packs)).unwrap())
         });
         let address = listener.local_addr().unwrap().to_string();
         runtime.spawn(async { server::serve(listener, router).await });
@@ -612,4 +619,202 @@ fn strangers_do_not_take_all_connections() {
     idle[0].set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     assert!(matches!(idle[0].read(&mut [0; 16]), Ok(0) | Err(_)));
     assert!(start.elapsed() < Duration::from_secs(40));
+}
+
+/// A workflow of a real pack, run by the control plane.
+///
+/// This build has no `grompp`, so the only steps it can run are the ones a run input file
+/// was given for. The test is written around that rather than past it: the workflow that
+/// is given nothing does nothing and says why, and the workflow that is given a file runs
+/// exactly that step.
+#[test]
+fn a_workflow_runs_the_steps_it_was_given_files_for() {
+    let server = Server::new("workflow", 1);
+
+    // The pack asks for two files before it will plan at all; this build runs none of the
+    // steps that would read them, but a plan is not made from blanks.
+    let tpr = std::fs::read(refdata::path("runs/md-vrescale.tpr")).unwrap();
+    let tpr = server.client.upload(&tpr).unwrap().hash;
+    let answers = || -> std::collections::BTreeMap<String, String> {
+        [("target".to_owned(), tpr.clone()), ("poses".to_owned(), tpr.clone())]
+            .into_iter()
+            .collect()
+    };
+
+    // With no files for its steps, every step is accounted for and none is run.
+    let empty = NewWorkflow { pack: "H5".to_owned(), answers: answers(), ..NewWorkflow::default() };
+    let dry = server.client.start_workflow(&empty).unwrap();
+    assert_eq!(dry.workflow.pack, "H5");
+    assert!(dry.steps.iter().all(|s| s.state == "skipped"), "{:?}", dry.steps);
+    assert!(dry.steps.iter().all(|s| s.why.is_some()));
+    assert_eq!(dry.workflow.standing, "finished");
+    assert_eq!(dry.workflow.done, 0);
+    assert!(!dry.caveats.is_empty(), "a pack always says what its result does not mean");
+
+    // A step that is a run, given a file, really runs. The shortest one is taken, so that
+    // the test waits for a run and not for a week of simulation.
+    let step = dry
+        .steps
+        .iter()
+        .filter(|s| s.kind == "run")
+        .min_by_key(|s| {
+            s.options.get("nsteps").and_then(|n| n.trim().parse::<i64>().ok()).unwrap_or(0)
+        })
+        .expect("a run step")
+        .id
+        .clone();
+    let new = NewWorkflow {
+        pack: "H5".to_owned(),
+        answers: answers(),
+        name: Some("poses, one step".to_owned()),
+        inputs: [(step.clone(), tpr)].into_iter().collect(),
+        threads: Some(1),
+        ..NewWorkflow::default()
+    };
+    let started = server.client.start_workflow(&new).unwrap();
+    let running = started.steps.iter().find(|s| s.id == step).expect("the step");
+    // A run this short can be over before the answer is written, so either is right.
+    assert!(matches!(running.state.as_str(), "running" | "done"), "{running:?}");
+    let job = running.job.expect("a job");
+    // It does not wait for the preparation this build cannot do, and says so.
+    assert!(running.note.as_deref().unwrap_or_default().contains("does not wait"));
+
+    server.wait(job, "an end", |j| j.state.is_final());
+    let id = started.workflow.id;
+    let done = loop {
+        let now = server.client.workflow(id).unwrap();
+        if now.workflow.standing != "running" {
+            break now;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let ran = done.steps.iter().find(|s| s.id == step).expect("the step");
+    assert_eq!((ran.state.as_str(), ran.job), ("done", Some(job)));
+    assert_eq!(done.workflow.done, 1);
+    // Everything after it waited for a step that will never finish, and says that.
+    let waited = done.steps.iter().filter(|s| s.state == "skipped").count();
+    assert_eq!(waited, done.steps.len() - 1);
+    assert_eq!(done.workflow.standing, "finished");
+
+    // It is listed, and listing it does not change it.
+    let listed = server.client.workflows().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, id);
+    assert_eq!(listed[0].name, "poses, one step");
+}
+
+/// `-maxwarn` cannot be raised without a reason, whatever the client does.
+#[test]
+fn raising_maxwarn_takes_a_written_reason() {
+    let server = Server::new("maxwarn", 1);
+    let tpr = std::fs::read(refdata::path("runs/md-vrescale.tpr")).unwrap();
+    let tpr = server.client.upload(&tpr).unwrap().hash;
+    let answers: std::collections::BTreeMap<String, String> =
+        [("target".to_owned(), tpr.clone()), ("poses".to_owned(), tpr.clone())]
+            .into_iter()
+            .collect();
+    let with = |count, justification: &str| NewWorkflow {
+        pack: "H5".to_owned(),
+        answers: answers.clone(),
+        maxwarn: Some(MaxwarnOverride {
+            count,
+            justification: justification.to_owned(),
+            who: None,
+        }),
+        ..NewWorkflow::default()
+    };
+    let refused = server.client.start_workflow(&with(1, "because")).unwrap_err();
+    assert!(matches!(refused, ControlError::BadRequest(_)), "{refused:?}");
+    let far = server.client.start_workflow(&with(99, &"a".repeat(40))).unwrap_err();
+    assert!(matches!(far, ControlError::BadRequest(_)), "{far:?}");
+    // With a reason, it is allowed and the reason is kept with the workflow.
+    let said = "The warning is about the small box, which is deliberate here.";
+    let made = server.client.start_workflow(&with(2, said)).unwrap();
+    assert_eq!(made.workflow.pack, "H5");
+}
+
+/// A workflow is taken up again by the server that comes after a crash.
+#[test]
+fn a_workflow_is_taken_up_again_after_a_crash() {
+    let server = Server::new("workflow-crash", 1);
+    let tpr = std::fs::read(refdata::path("runs/md-vrescale.tpr")).unwrap();
+    let tpr = server.client.upload(&tpr).unwrap().hash;
+    let answers: std::collections::BTreeMap<String, String> =
+        [("target".to_owned(), tpr.clone()), ("poses".to_owned(), tpr.clone())]
+            .into_iter()
+            .collect();
+    let dry = server
+        .client
+        .start_workflow(&NewWorkflow {
+            pack: "H5".to_owned(),
+            answers: answers.clone(),
+            ..NewWorkflow::default()
+        })
+        .unwrap();
+    let step = dry
+        .steps
+        .iter()
+        .filter(|s| s.kind == "run")
+        .min_by_key(|s| {
+            s.options.get("nsteps").and_then(|n| n.trim().parse::<i64>().ok()).unwrap_or(0)
+        })
+        .expect("a run step")
+        .id
+        .clone();
+    let started = server
+        .client
+        .start_workflow(&NewWorkflow {
+            pack: "H5".to_owned(),
+            answers,
+            inputs: [(step.clone(), tpr)].into_iter().collect(),
+            threads: Some(1),
+            ..NewWorkflow::default()
+        })
+        .unwrap();
+    let id = started.workflow.id;
+
+    let server = server.restart();
+    // The new server knows nothing of what the old one was doing; it reads it back.
+    let now = server.client.workflow(id).unwrap();
+    assert_eq!(now.workflow.id, id);
+    assert!(now.steps.iter().any(|s| s.id == step && s.job.is_some()));
+}
+
+/// A run is reproduced from its manifest alone, which is `A4` of the specification.
+#[test]
+fn a_run_is_submitted_again_from_its_manifest() {
+    let server = Server::new("manifest", 1);
+    let first = server.submit("md-vrescale", Some(20));
+    server.wait(first.id, "an end", |j| j.state.is_final());
+
+    let manifest = server.client.manifest(first.id).unwrap();
+    assert_eq!(manifest.schema, "gromacs-rs/manifest/1");
+    assert_eq!(manifest.engine_blake3, first.engine);
+    // The run input file is named by its content, and so is everything that came out.
+    let input = manifest.inputs.iter().find(|f| f.role == "tpr").expect("the input");
+    assert_eq!(input.blake3, first.tpr);
+    assert!(manifest.produced.iter().any(|f| f.role == "energies"), "{:?}", manifest.produced);
+    assert!(manifest.produced.iter().all(|f| f.blake3.len() == 64));
+    // What was not checked here says so, rather than being left out.
+    assert!(manifest.checks.mdp_validation.contains("not run here"));
+    assert_eq!(manifest.maxwarn_overrides, []);
+    assert_eq!(manifest.timing.ns_per_day, None, "nothing measured it, so nothing claims it");
+
+    // The same bytes run again.
+    let again = server
+        .client
+        .resubmit(&FromManifest { manifest: manifest.clone(), name: Some("again".to_owned()) })
+        .unwrap();
+    assert_eq!((again.tpr.clone(), again.nsteps), (first.tpr.clone(), first.nsteps));
+    assert_eq!(again.name, "again");
+    let ended = server.wait(again.id, "an end", |j| j.state.is_final());
+    assert_eq!(ended.state, JobState::Finished);
+
+    // A manifest whose input is not in this store says which bytes are missing.
+    let mut elsewhere = manifest;
+    elsewhere.inputs[0].blake3 = "b".repeat(64);
+    let refused =
+        server.client.resubmit(&FromManifest { manifest: elsewhere, name: None }).unwrap_err();
+    let ControlError::NotFound(said) = refused else { panic!("expected NotFound") };
+    assert!(said.contains(&"b".repeat(64)), "{said}");
 }

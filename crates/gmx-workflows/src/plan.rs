@@ -73,10 +73,17 @@ pub struct Abilities {
 
 impl Abilities {
     /// What `gmx-control` can do today: run molecular dynamics and energy minimisation
-    /// from a run input file, and nothing that needs another program.
+    /// from a run input file, write a report of a run, and measure the few things
+    /// `gmx-analysis` measures. Everything else — building a system, making a run input
+    /// file, free energy, clustering, MM/PBSA — is named here by its absence.
     #[must_use]
     pub fn of_this_build() -> Self {
-        Self { has: vec!["mdrun".to_owned()] }
+        Self {
+            has: ["mdrun", "report", "rmsd", "rdf", "density", "order-parameters"]
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect(),
+        }
     }
 
     /// A build that has these names.
@@ -205,7 +212,13 @@ pub fn plan(pack: &Pack, given: &Answers, abilities: &Abilities) -> PackResult<P
         }
         made.insert(step.id.as_str(), ids);
     }
-    let missing: Vec<String> = pack.needs().into_iter().filter(|n| !abilities.knows(n)).collect();
+    // What the whole plan needs: what its steps say they need, and what their kinds need
+    // without saying so.
+    let mut wanted = pack.needs();
+    wanted.extend(pack.steps.iter().filter_map(|s| ability_of_kind(s.kind)).map(ToOwned::to_owned));
+    wanted.sort();
+    wanted.dedup();
+    let missing: Vec<String> = wanted.into_iter().filter(|n| !abilities.knows(n)).collect();
     Ok(Plan {
         pack: pack.id.clone(),
         name: pack.name.clone(),
@@ -217,13 +230,39 @@ pub fn plan(pack: &Pack, given: &Answers, abilities: &Abilities) -> PackResult<P
 }
 
 /// Why this build cannot run a step, when it cannot.
+///
+/// A step is blocked by what it says it needs, and also by what its kind needs, which a
+/// pack does not spell out: building a system is not mdrun, and nothing in this build
+/// does it. A step a person does by hand is blocked too — not because something is
+/// missing, but because waiting for a person is not running.
 fn blocked_by(step: &Step, abilities: &Abilities) -> Option<String> {
-    let missing: Vec<&str> =
-        step.needs.iter().map(String::as_str).filter(|n| !abilities.knows(n)).collect();
+    if step.kind == StepKind::Manual {
+        return Some("a person does this step, with their own tools".to_owned());
+    }
+    let mut missing: Vec<&str> = Vec::new();
+    if let Some(needed) = ability_of_kind(step.kind)
+        && !abilities.knows(needed)
+    {
+        missing.push(needed);
+    }
+    missing.extend(step.needs.iter().map(String::as_str).filter(|n| !abilities.knows(n)));
+    missing.dedup();
     if missing.is_empty() {
         return None;
     }
     Some(format!("this build has no {}", missing.join(", no ")))
+}
+
+/// What a kind of step needs of a build, by the name an ability goes by.
+fn ability_of_kind(kind: StepKind) -> Option<&'static str> {
+    match kind {
+        StepKind::Build => Some("build"),
+        StepKind::Prepare => Some("grompp"),
+        StepKind::Run => Some("mdrun"),
+        StepKind::Report => Some("report"),
+        // An analysis says what it needs; there is no one ability behind all of them.
+        StepKind::Analyse | StepKind::Manual => None,
+    }
 }
 
 /// How many times a step runs.
@@ -389,14 +428,17 @@ needs = ["mbar"]
         let plan = plan(&pack(), &Answers::new(), &Abilities::of_this_build()).expect("a plan");
         let last = plan.steps.iter().find(|s| s.step == "free-energy").expect("the analysis");
         assert_eq!(last.blocked.as_deref(), Some("this build has no mbar"));
-        assert_eq!(plan.missing, ["mbar"]);
-        assert_eq!(plan.runnable(), plan.steps.len() - 1);
+        // Nothing here makes a run input file, which the pack never had to say.
+        let prepare = plan.steps.iter().find(|s| s.step == "prepare").expect("the preparation");
+        assert_eq!(prepare.blocked.as_deref(), Some("this build has no grompp"));
+        assert_eq!(plan.missing, ["grompp", "mbar"]);
+        assert_eq!(plan.runnable(), plan.steps.len() - 2);
     }
 
     #[test]
     fn a_build_that_has_what_a_step_needs_is_not_blocked() {
-        let plan =
-            plan(&pack(), &Answers::new(), &Abilities::with(&["mdrun", "mbar"])).expect("a plan");
+        let plan = plan(&pack(), &Answers::new(), &Abilities::with(&["mdrun", "grompp", "mbar"]))
+            .expect("a plan");
         assert!(plan.steps.iter().all(|s| s.blocked.is_none()));
         assert!(plan.missing.is_empty());
     }

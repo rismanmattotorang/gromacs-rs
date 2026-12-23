@@ -443,6 +443,236 @@ pub struct PlannedStep {
     pub blocked: Option<String>,
 }
 
+/// A request to start a workflow: the pack, the answers, and a run input file for each
+/// step that is to be run.
+///
+/// This build makes no run input files, so a step it is to run must be given one. A step
+/// with no file is skipped when it comes up, with that said in the open rather than the
+/// workflow quietly doing less than the plan showed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct NewWorkflow {
+    /// The pack, by its id: `B5`.
+    pub pack: String,
+    /// What to call this run of it; the pack's name if missing.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The answers, by parameter name.
+    #[serde(default)]
+    pub answers: std::collections::BTreeMap<String, String>,
+    /// A run input file for a step, by the step's id in the plan (`run.2`), each the hash
+    /// of a file in the store.
+    #[serde(default)]
+    pub inputs: std::collections::BTreeMap<String, String>,
+    /// Threads for every job it submits; all of the machine if missing.
+    #[serde(default)]
+    pub threads: Option<u32>,
+    /// Why a warning was raised past zero, when one was. Without this, raising it is
+    /// refused: see §7.3 of the specification.
+    #[serde(default)]
+    pub maxwarn: Option<MaxwarnOverride>,
+}
+
+/// Raising `-maxwarn`, and the reason a person typed for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct MaxwarnOverride {
+    /// How many warnings are to be allowed past zero.
+    pub count: u32,
+    /// Why, in the words of whoever asked for it. Not optional, and not a tick box.
+    pub justification: String,
+    /// Who asked. The server does not know its people, so this is what the client said.
+    #[serde(default)]
+    pub who: Option<String>,
+}
+
+/// A workflow as it stands, without its steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct WorkflowSummary {
+    /// Its number.
+    pub id: i64,
+    /// The pack it came from.
+    pub pack: String,
+    /// What it is called.
+    pub name: String,
+    /// `running`, `finished` or `stopped`.
+    pub standing: String,
+    /// When it was started, in seconds since the epoch.
+    pub created: i64,
+    /// When it ended, if it has.
+    pub ended: Option<i64>,
+    /// How many steps are done.
+    pub done: u32,
+    /// How many steps the plan has.
+    pub total: u32,
+}
+
+/// A workflow with its steps and where each one stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct WorkflowDetail {
+    /// The workflow itself.
+    pub workflow: WorkflowSummary,
+    /// The answers it was started with.
+    pub answers: std::collections::BTreeMap<String, String>,
+    /// What the result does not mean.
+    pub caveats: Vec<String>,
+    /// What the plan needs and this build has not.
+    pub missing: Vec<String>,
+    /// The steps, in the order of the plan.
+    pub steps: Vec<WorkflowStep>,
+}
+
+/// One step of a workflow, and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct WorkflowStep {
+    /// Its id in the plan: `run.2`.
+    pub id: String,
+    /// What it is called.
+    pub label: String,
+    /// `build`, `prepare`, `run`, `analyse`, `report` or `manual`.
+    pub kind: String,
+    /// The steps that must be done before it.
+    pub after: Vec<String>,
+    /// What it does, in a sentence, and — for a step a file was given for — that it does
+    /// not wait for the steps that would have made that file.
+    pub note: Option<String>,
+    /// `waiting`, `running`, `done`, `failed` or `skipped`.
+    pub state: String,
+    /// The job that ran it, when one did.
+    pub job: Option<i64>,
+    /// Why it failed or was skipped.
+    pub why: Option<String>,
+    /// Its settings, with the answers filled in.
+    pub options: std::collections::BTreeMap<String, String>,
+}
+
+/// Everything needed to say what a run was, and enough to run it again. See §7.1 of
+/// `docs/gui-spec.md`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct Manifest {
+    /// What shape this manifest is: `gromacs-rs/manifest/1`.
+    pub schema: String,
+    /// The version of the program that wrote it.
+    pub gromacs_rs_version: String,
+    /// BLAKE3 of the program that ran the job.
+    pub engine_blake3: String,
+    /// The operating system and the architecture it ran on.
+    pub platform: String,
+    /// The widest vectors the kernels used.
+    pub simd: String,
+    /// The accelerators it used; empty when it used none.
+    pub devices: Vec<String>,
+    /// The files that went in.
+    pub inputs: Vec<ManifestFile>,
+    /// What it was asked for, and what that came to.
+    pub params: ManifestParams,
+    /// What was checked, and what was not checked here.
+    pub checks: ManifestChecks,
+    /// Every time a warning was allowed past zero, with the reason given for it.
+    pub maxwarn_overrides: Vec<MaxwarnOverride>,
+    /// The workflow it was a step of, when it was.
+    pub workflow: Option<ManifestWorkflow>,
+    /// The files that came out.
+    pub produced: Vec<ManifestFile>,
+    /// When it ran, and how far.
+    pub timing: ManifestTiming,
+}
+
+/// A file a manifest names, by its content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct ManifestFile {
+    /// What it is called.
+    pub name: String,
+    /// What it is for: `tpr`, `energies`, `log`, `trajectory`, `checkpoint`, `structure`.
+    pub role: String,
+    /// BLAKE3 of its content.
+    pub blake3: String,
+    /// Its size in bytes.
+    pub bytes: u64,
+}
+
+/// What a run was asked for, and what that came to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct ManifestParams {
+    /// What it was called.
+    pub name: String,
+    /// Threads; `None` for all of the machine.
+    pub threads: Option<u32>,
+    /// Steps from the start; -1 for no end.
+    pub nsteps: i64,
+    /// Length of a step (ps), as text.
+    pub timestep: String,
+    /// Atoms in the system.
+    pub atoms: i64,
+    /// The job whose checkpoint it started from.
+    pub parent: Option<i64>,
+}
+
+/// What was checked, in words. A field that says "not run here" means exactly that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct ManifestChecks {
+    /// What was checked about the settings of the run.
+    pub mdp_validation: String,
+    /// What was checked about the structure.
+    pub structure: String,
+    /// What is known about how it ended.
+    pub post_run: String,
+}
+
+/// The workflow a run was a step of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct ManifestWorkflow {
+    /// The pack, by its id.
+    pub pack: String,
+    /// The workflow's number on this server.
+    pub id: i64,
+    /// The pack the plan came from, as the plan recorded it.
+    pub version: String,
+    /// Which step of the plan it was.
+    pub step: String,
+    /// The answers the workflow was started with.
+    pub parameters: std::collections::BTreeMap<String, String>,
+}
+
+/// When a run ran, and how far it got.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct ManifestTiming {
+    /// When it was submitted.
+    pub created: i64,
+    /// When it was last started.
+    pub started: Option<i64>,
+    /// When it ended.
+    pub ended: Option<i64>,
+    /// Steps it was asked for.
+    pub steps: i64,
+    /// Nanoseconds a day, when it was measured. Never guessed at: `None` means nobody
+    /// measured it, not that it was slow.
+    pub ns_per_day: Option<f64>,
+}
+
+/// A request to run again exactly what a manifest describes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct FromManifest {
+    /// The manifest, as it was given out.
+    pub manifest: Manifest,
+    /// What to call the new run; the old name if missing.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
 /// One analysis this build can run, and what it needs to be told.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
@@ -559,10 +789,12 @@ mod ts {
     use ts_rs::{Config, TS};
 
     use super::{
-        AnalysisAnswer, AnalysisKind, AnalysisSeries, Artefact, Event, Fork, Job, JobState,
-        NewAnalysis, NewJob, NewPlan, NewSelection, ObservedTerm, Output, PackParameter,
-        PackRequirement, PlannedStep, Problem, Selected, System, Term, Word, WorkflowPack,
-        WorkflowPlan,
+        AnalysisAnswer, AnalysisKind, AnalysisSeries, Artefact, Event, Fork, FromManifest, Job,
+        JobState, Manifest, ManifestChecks, ManifestFile, ManifestParams, ManifestTiming,
+        ManifestWorkflow, MaxwarnOverride, NewAnalysis, NewJob, NewPlan, NewSelection, NewWorkflow,
+        ObservedTerm, Output, PackParameter, PackRequirement, PlannedStep, Problem, Selected,
+        System, Term, Word, WorkflowDetail, WorkflowPack, WorkflowPlan, WorkflowStep,
+        WorkflowSummary,
     };
 
     #[test]
@@ -592,5 +824,17 @@ mod ts {
         AnalysisSeries::export_all(&cfg).unwrap();
         AnalysisAnswer::export_all(&cfg).unwrap();
         ObservedTerm::export_all(&cfg).unwrap();
+        MaxwarnOverride::export_all(&cfg).unwrap();
+        NewWorkflow::export_all(&cfg).unwrap();
+        WorkflowSummary::export_all(&cfg).unwrap();
+        WorkflowStep::export_all(&cfg).unwrap();
+        WorkflowDetail::export_all(&cfg).unwrap();
+        ManifestFile::export_all(&cfg).unwrap();
+        ManifestParams::export_all(&cfg).unwrap();
+        ManifestChecks::export_all(&cfg).unwrap();
+        ManifestWorkflow::export_all(&cfg).unwrap();
+        ManifestTiming::export_all(&cfg).unwrap();
+        Manifest::export_all(&cfg).unwrap();
+        FromManifest::export_all(&cfg).unwrap();
     }
 }

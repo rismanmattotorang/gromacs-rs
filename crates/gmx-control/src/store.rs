@@ -40,10 +40,32 @@ CREATE TABLE IF NOT EXISTS jobs (
     outputs TEXT NOT NULL DEFAULT '[]',
     pid INTEGER,
     wanted TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS workflows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pack TEXT NOT NULL,
+    name TEXT NOT NULL,
+    standing TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    ended INTEGER,
+    body TEXT NOT NULL
+) STRICT;";
+
+/// What the `workflows` table holds, as SQL, so that a store made before this table
+/// existed gains it without being rebuilt.
+const WORKFLOWS: &str = "
+CREATE TABLE IF NOT EXISTS workflows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pack TEXT NOT NULL,
+    name TEXT NOT NULL,
+    standing TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    ended INTEGER,
+    body TEXT NOT NULL
 ) STRICT;";
 
 /// Version of the tables, in `user_version` of the database.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 /// What is known of a job when it is made.
 #[derive(Debug, Clone)]
@@ -239,6 +261,11 @@ impl Store {
             }
             1 => {
                 db.execute_batch("ALTER TABLE jobs ADD COLUMN wanted TEXT")?;
+                db.execute_batch(WORKFLOWS)?;
+                db.pragma_update(None, "user_version", VERSION)?;
+            }
+            2 => {
+                db.execute_batch(WORKFLOWS)?;
                 db.pragma_update(None, "user_version", VERSION)?;
             }
             VERSION => {}
@@ -487,6 +514,111 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Writes down a workflow that is starting, and gives it its number.
+    ///
+    /// `body` is the whole of what is known about it, as JSON: the plan and where each
+    /// step stands. It is kept as one piece on purpose — a workflow read back later says
+    /// what it was going to do, which a table of steps alone would not.
+    ///
+    /// # Errors
+    /// Those of the database.
+    pub fn add_workflow(
+        &self,
+        pack: &str,
+        name: &str,
+        standing: &str,
+        body: &str,
+    ) -> ControlResult<i64> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO workflows (pack, name, standing, created, body)              VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![pack, name, standing, now(), body],
+        )?;
+        Ok(db.last_insert_rowid())
+    }
+
+    /// Writes down where a workflow stands now.
+    ///
+    /// # Errors
+    /// `NotFound` when there is no such workflow, and those of the database.
+    pub fn set_workflow(&self, id: i64, standing: &str, body: &str) -> ControlResult<()> {
+        let ended = (standing != "running").then(now);
+        let changed = self.db().execute(
+            "UPDATE workflows SET standing = ?2, body = ?3, ended = ?4 WHERE id = ?1",
+            params![id, standing, body, ended],
+        )?;
+        if changed == 0 {
+            return Err(ControlError::NotFound(format!("there is no workflow {id}")));
+        }
+        Ok(())
+    }
+
+    /// A workflow as it was written down: its number, pack, name, standing, times, body.
+    ///
+    /// # Errors
+    /// `NotFound`, and those of the database.
+    pub fn workflow(&self, id: i64) -> ControlResult<StoredWorkflow> {
+        self.db()
+            .query_row("SELECT * FROM workflows WHERE id = ?1", [id], workflow_of_row)
+            .optional()?
+            .ok_or_else(|| ControlError::NotFound(format!("there is no workflow {id}")))
+    }
+
+    /// Every workflow, the newest first.
+    ///
+    /// # Errors
+    /// Those of the database.
+    pub fn workflows(&self) -> ControlResult<Vec<StoredWorkflow>> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT * FROM workflows ORDER BY id DESC")?;
+        let rows = query.query_map([], workflow_of_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// The workflows that have not finished, the oldest first, for a server that takes
+    /// them up again after a restart.
+    ///
+    /// # Errors
+    /// Those of the database.
+    pub fn unfinished_workflows(&self) -> ControlResult<Vec<StoredWorkflow>> {
+        let db = self.db();
+        let mut query =
+            db.prepare("SELECT * FROM workflows WHERE standing = 'running' ORDER BY id")?;
+        let rows = query.query_map([], workflow_of_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
+/// A row of the `workflows` table, as it is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorkflow {
+    /// Its number.
+    pub id: i64,
+    /// The pack it came from.
+    pub pack: String,
+    /// What it is called.
+    pub name: String,
+    /// `running`, `finished` or `stopped`.
+    pub standing: String,
+    /// When it was started, in seconds since the epoch.
+    pub created: i64,
+    /// When it ended, if it has.
+    pub ended: Option<i64>,
+    /// The plan and where each step stands, as JSON.
+    pub body: String,
+}
+
+fn workflow_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredWorkflow> {
+    Ok(StoredWorkflow {
+        id: row.get("id")?,
+        pack: row.get("pack")?,
+        name: row.get("name")?,
+        standing: row.get("standing")?,
+        created: row.get("created")?,
+        ended: row.get("ended")?,
+        body: row.get("body")?,
+    })
 }
 
 /// The token in the store at `root`, for a client on the same machine.

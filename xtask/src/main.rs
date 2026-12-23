@@ -116,6 +116,8 @@ fn validate_gui(ctx: &Ctx, phase: &str) -> Res {
     if n >= 4 {
         println!("== {phase}.1c the workflow packs, and that every shipped pack holds together");
         run(&ctx.root, "cargo", &["test", "-q", "-p", "gmx-workflows"], &[])?;
+        println!("== {phase}.1c2 the control plane with the real program: workflows, manifests");
+        run(&ctx.root, "cargo", &["test", "-q", "-p", "gmx-cli", "--test", "control"], &[])?;
     }
     if n >= 5 {
         println!("== {phase}.1d the analyses, and that every kind the server offers can run");

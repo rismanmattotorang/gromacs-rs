@@ -15,6 +15,8 @@ export type Route =
   | { view: "packs" }
   | { view: "analyses"; job?: number }
   | { view: "compare" }
+  | { view: "workflows" }
+  | { view: "workflow"; id: number }
   | { view: "settings" }
   | { view: "unknown"; path: string };
 
@@ -42,6 +44,11 @@ export function parseRoute(path: string): Route {
     return Number.isInteger(id) ? { view: "analyses", job: id } : { view: "analyses" };
   }
   if (head === "compare") return { view: "compare" };
+  if (head === "workflows") {
+    if (second === undefined) return { view: "workflows" };
+    const id = Number(second);
+    if (Number.isInteger(id) && id >= 0) return { view: "workflow", id };
+  }
   if (head === "settings") return { view: "settings" };
   return { view: "unknown", path: `/${parts.join("/")}` };
 }
@@ -65,6 +72,10 @@ export function href(route: Route): string {
       return route.job === undefined ? "#/analyses" : `#/analyses/${route.job}`;
     case "compare":
       return "#/compare";
+    case "workflows":
+      return "#/workflows";
+    case "workflow":
+      return `#/workflows/${route.id}`;
     case "settings":
       return "#/settings";
     case "unknown":

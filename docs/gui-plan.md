@@ -95,7 +95,7 @@ scene (§4.4 of the specification).
   with status 200, `ok: false` and the position of the word, because a half-typed
   selection is not a failed request — the bar shows the count as the person types.
 
-## G4 — Workflow packs ◐
+## G4 — Workflow packs ☑
 
 | # | Item | Done when |
 |---|---|---|
@@ -105,9 +105,10 @@ scene (§4.4 of the specification).
 | 4-4 | Manifest (`docs/gui-spec.md` §7.1) written for every job and step; manifest view; re-submit from a manifest | Round trip reproduces a run |
 | 4-5 | `-maxwarn` audit flow | e2e: no path raises it without a justification |
 | 4-6 | Packs **H5** (dock-and-simulate with MM/PBSA ranking) and **B5** (solvent evaporation and annealing) first, as they exercise the graph hardest; then B1, B2, B3, B4, B6, H1–H4 | Each pack runs end to end on a small fixture system |
+
 | 4-7 | Gate `validate G4` | Green |
 
-**What was built, and what is left.**
+**What was built, and what is not.**
 
 * `crates/gmx-workflows` (L3, ADR 0016) holds the pack format, its checks and the
   planner. A pack that does not hold together — a step after a step that is not there, a
@@ -123,11 +124,41 @@ scene (§4.4 of the specification).
   renders the list, the wizard from each pack's schema, and the plan.
 * **A plan is not a run.** The planner expands the repeats (twenty evaporation rounds,
   twenty λ windows), puts the steps in order, fills each step's settings from the
-  answers, and says for each step whether this build can run it. What it does not do is
-  submit the jobs: items 4-1's state machine and resumption, 4-2's workflow events, 4-4's
-  manifest and 4-5's `-maxwarn` audit are the rest of this phase. Planning first is what
-  makes the rest safe to build: nothing is submitted until the person has seen, in their
-  own units, what would be submitted.
+  answers, and says for each step whether this build can run it. Planning first is what
+  makes the rest safe: nothing is submitted until the person has seen, in their own
+  units, what would be submitted.
+* **Running one** (4-1, 4-2) is `gmx_workflows::progress` and `gmx_control::conductor`.
+  `Progress` is where each step stands and nothing else: it is plain data, so a server
+  that is restarted takes up the workflows it left running by reading them back from the
+  store and asking the jobs how they ended. A step that fails takes the steps waiting for
+  it with it, each saying which step it waited for. `POST /v1/workflows` starts one,
+  `GET /v1/workflows` and `GET /v1/workflows/{id}` read it; both move it along first, so
+  what is listed is what is true now. There is no separate event stream for a workflow:
+  its steps are jobs, and a job's events are already served.
+* **What a workflow here can actually run.** This build has no `grompp`, so it makes no
+  run input files. A step that is to run must be given one by hash; a step with no file is
+  written down as not run, with that reason, and so is everything after it. A step a file
+  *was* given for does not wait for the steps that would have made that file, and says so
+  on the page — which is the real way this is used: the preparation was done elsewhere and
+  the run input file is handed over. The planner was tightened to match: a step is blocked
+  by what its kind needs as well as by what it says it needs, so `build` and `prepare`
+  steps now say plainly that this build cannot do them, instead of looking runnable.
+* **The manifest** (4-4) is `gmx_control::manifest`, §7.1 of the specification, at
+  `GET /v1/jobs/{id}/manifest`. Every file is named by its BLAKE3; the manifest is itself
+  put into the store, so it has a hash like everything else. Fields this build cannot fill
+  say so in words — `mdp_validation` is `"not run here: this build is given a run input
+  file, not the settings that made it"` — because a field left out reads as a check that
+  passed. `ns_per_day` is `null` unless something measured it. `POST /v1/jobs` with
+  `{manifest}` runs it again: the same bytes, or a refusal naming the hash that is
+  missing. That is `A4`, reproduction from provenance, and it is tested as a round trip.
+* **`-maxwarn`** (4-5) is refused past zero without a written reason of at least twenty
+  characters, and refused above ten with any reason. The refusal is in the server, not in
+  the page, because a client can always be rewritten; the reason is kept and comes out in
+  the manifest. The wizard shows the reason field only when the number is raised, and will
+  not submit until it is filled.
+* What is **not** built: a workflow cannot be paused or resumed by hand, and there is no
+  retry of a failed step. Both are deliberate for now — a step that failed should be
+  looked at, not repeated automatically.
 
 ## G5 — Analysis and charts ◐
 

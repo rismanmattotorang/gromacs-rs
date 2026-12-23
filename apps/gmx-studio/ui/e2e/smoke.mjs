@@ -124,6 +124,34 @@ check(
   (await page.getByText(/this build has no/).count()) > 0,
 );
 
+// Starting it: the files for the steps that can be run, and the -maxwarn rule.
+check(
+  "a planned workflow offers to run the steps this build can run",
+  (await page.getByRole("button", { name: /start this workflow/i }).count()) > 0,
+);
+await page.getByLabel(/warnings allowed/i).fill("2");
+await page.waitForTimeout(300);
+check(
+  "raising -maxwarn asks for a reason before it will start",
+  (await page.getByRole("button", { name: /start this workflow/i }).isDisabled()) &&
+    (await page.getByText(/written reason/i).count()) > 0,
+);
+await page.getByLabel(/why those warnings/i).fill("The box is small on purpose, and that is what the warning is about.");
+await page.waitForTimeout(300);
+check(
+  "a written reason lets it start",
+  await page.getByRole("button", { name: /start this workflow/i }).isEnabled(),
+);
+await page.getByLabel(/warnings allowed/i).fill("0");
+
+// The workflow runs page.
+await page.getByRole("link", { name: "Workflow runs" }).click();
+await page.waitForTimeout(1200);
+check(
+  "the workflow runs page says where a workflow begins",
+  (await page.getByText(/Nothing has been started yet|Workflow/).count()) > 0,
+);
+
 // The analyses: what the server offers, an answer over real frames, and its notes.
 await page.getByRole("link", { name: "Analyses" }).click();
 await page.waitForTimeout(1200);

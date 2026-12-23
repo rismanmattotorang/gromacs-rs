@@ -51,3 +51,39 @@ as data.
 - TOML has no loops or conditions. A step may `repeat` a parameter's number of times
   (which is what solvent evaporation and λ windows need) and nothing more. Anything more
   complicated belongs in a crate, not in a pack.
+
+## Running a workflow, and where that state lives
+
+Added when G4 was finished. Planning a workflow and running one are kept apart on
+purpose, and the second was built so that it cannot quietly do more than the first
+showed.
+
+- **The state machine is in `gmx-workflows` (`progress.rs`), not in the control plane.**
+  `Progress` is a plan plus where each step stands, and it is plain data: serialising it
+  and reading it back *is* resumption. The control plane keeps it in the store as one
+  piece of JSON, so a server that restarts takes up what the last one left running by
+  reading it and asking the jobs how they ended. Nothing of a workflow lives only in a
+  running task, which is the failure that makes a "resume" button a lie.
+- **Deciding what may run next is not running it.** `Progress::ready` says which steps
+  may start; who submits them is the caller's. That is what lets the same machine be
+  driven by the control plane, by a test, or by a person working by hand.
+- **A failed step takes what waited for it.** Each affected step is marked skipped with
+  the step it was waiting for named. The alternative — leaving them waiting for ever —
+  reads on a screen as "still working".
+- **The conductor (`gmx-control/src/conductor.rs`) submits only what the plan allowed.**
+  This build has no `grompp`, so it makes no run input files: a step that is to run must
+  be given one by hash, and a step with no file is written down as not run, with that
+  reason. A step a file *was* given for does not wait for the steps that would have made
+  it, and the step says so in words. This is how the packs are actually used: the
+  preparation happens elsewhere and the run input file is handed over.
+- **The planner was tightened to match.** A step is now blocked by what its kind needs
+  (`build`, `grompp`, `mdrun`, `report`) as well as by what it declares in `needs`. Before
+  this, a `build` step with no `needs` looked runnable, which was not true of any build.
+- **`-maxwarn` is refused in the server.** Past zero it takes a written reason of at least
+  twenty characters; above ten it is refused whatever the reason. The page shows the
+  reason field only when the number is raised — but the page is not where this is
+  enforced, because a client can be rewritten and the server cannot be talked round.
+- **`serde_json` as a dev-dependency of `gmx-workflows`.** Only the tests need it, to
+  check that a workflow is taken up again from what was written down; the crate itself
+  chooses no format. It is already a workspace dependency of `gmx-control`, so nothing new
+  enters the build.
