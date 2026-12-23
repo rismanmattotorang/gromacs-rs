@@ -29,6 +29,8 @@ fn text(error: &GmxError) -> String {
 struct System {
     name: String,
     path: PathBuf,
+    /// The file was written for the test and is removed after it.
+    written: bool,
     mtop: Mtop,
     b: Matrix3,
     x: Vec<RVec>,
@@ -36,7 +38,7 @@ struct System {
 
 impl Drop for System {
     fn drop(&mut self) {
-        if self.path.starts_with(std::env::temp_dir()) {
+        if self.written {
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -51,7 +53,7 @@ fn systems(test: &str) -> Vec<System> {
         let path = refdata::path(&format!("{name}.tpr"));
         let tpr = tpr::read_file(&path).unwrap();
         let (b, x) = (tpr.state.box_, tpr.state.x.unwrap());
-        out.push(System { name: name.into(), path, mtop: tpr.mtop.unwrap(), b, x });
+        out.push(System { name: name.into(), path, written: false, mtop: tpr.mtop.unwrap(), b, x });
     }
     let original = tpr::read_file(refdata::path("runs/md-solute.tpr")).unwrap();
     let solute = original.mtop.as_ref().unwrap().moltype[0].atoms.atom.len();
@@ -65,7 +67,7 @@ fn systems(test: &str) -> Vec<System> {
         // As others read it.
         let tpr = tpr::read_file(&path).unwrap();
         let (b, x) = (tpr.state.box_, tpr.state.x.unwrap());
-        out.push(System { name: name.into(), path, mtop: tpr.mtop.unwrap(), b, x });
+        out.push(System { name: name.into(), path, written: true, mtop: tpr.mtop.unwrap(), b, x });
     };
     let water_first = |mtop: &mut Mtop, x: &mut Vec<RVec>| {
         assert_eq!(mtop.molblock.len(), 2);
@@ -107,7 +109,7 @@ fn systems(test: &str) -> Vec<System> {
 fn whole_molecules_match_upstream() {
     let mut g = Gen::new(0x3a11);
     let (mut same, mut refused, mut inconsistent) = (0, 0, 0);
-    for System { name, path, mtop, b: box_, x: start } in &systems("mtop") {
+    for System { name, path, mtop, b: box_, x: start, .. } in &systems("mtop") {
         for case in 0..40 {
             let mut b: Matrix3 = *box_;
             if case % 2 == 1 {
@@ -169,7 +171,7 @@ fn whole_molecules_match_upstream() {
 fn frames_match_upstream() {
     let mut g = Gen::new(0x3a12);
     let (mut same, mut short, mut partial, mut inconsistent) = (0, 0, 0, 0);
-    for System { name, path, mtop, b: box_, x: start } in &systems("frames") {
+    for System { name, path, mtop, b: box_, x: start, .. } in &systems("frames") {
         let top = LocalTopology::generate(mtop, false).unwrap();
         for case in 0..40 {
             let pbc_type =

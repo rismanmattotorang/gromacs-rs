@@ -63,6 +63,11 @@ opt-level = 1
 [profile.dev.package.gmx-io]
 opt-level = 1
 
+# The control plane hashes the program that it starts, which is large without optimization:
+# that took 17 s for each server of a test, and a test that needs a quick start failed.
+[profile.dev.package.blake3]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"
