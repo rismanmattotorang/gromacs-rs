@@ -14,12 +14,14 @@
 
 #include "gromacs/fileio/tpxio.h"
 #include "gromacs/mdlib/calc_verletbuf.h"
+#include "gromacs/mdlib/constraintrange.h"
 #include "gromacs/mdlib/updategroups.h"
 #include "gromacs/mdtypes/inputrec.h"
 #include "gromacs/mdtypes/state.h"
 #include "gromacs/topology/block.h"
 #include "gromacs/topology/topology.h"
 #include "gromacs/utility/fatalerror.h"
+#include "gromacs/utility/logger.h"
 
 namespace
 {
@@ -131,6 +133,30 @@ extern "C"
             }
             *cell = minCellSizeForAtomDisplacement(
                     mtop, ir, groupings, chance, perAtom != 0 ? ChanceTarget::Atom : ChanceTarget::System);
+            return 0;
+        }
+        catch (const FatalError&)
+        {
+            return -1;
+        }
+        catch (const std::exception&)
+        {
+            return -1;
+        }
+    }
+
+    //! The range of the constraints for P-LINCS (`constr_r_max`). Returns 0, or -1 for an
+    //! exception.
+    int gmxo_constraint_range(const char* tpr, float* range)
+    {
+        gmx_set_error_handler(throwFatal);
+        try
+        {
+            t_inputrec ir;
+            t_state    state;
+            gmx_mtop_t mtop;
+            read_tpx_state(tpr, &ir, &state, &mtop);
+            *range = gmx::constr_r_max(gmx::MDLogger(), &mtop, &ir);
             return 0;
         }
         catch (const FatalError&)

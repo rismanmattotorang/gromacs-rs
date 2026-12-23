@@ -79,9 +79,10 @@ it finds the grid that GROMACS chooses for all reference cases (`tests/refdata/r
 The update groups (`mdlib/updategroups.cpp`) are in `gmx-constraints::update_groups` and
 agree bit for bit with GROMACS, radius included.
 The limit of the cell from the displacement of atoms (`minCellSizeForAtomDisplacement`) is in
-`gmx-integrate::verlet_buffer`, also bit for bit.
+`gmx-integrate::verlet_buffer` and the range of P-LINCS (`constr_r_max`) in
+`gmx-constraints::constraint_range`, both also bit for bit.
 Open: the rest of the smallest cell and the cut-off (`DDSystemInfo`: the largest distances in
-bonded interactions, constraints, with the radius of the update groups), the
+bonded interactions, and putting the limits together), the
 number of ranks for PME when it is not given (`guess_npme`), and the sizes of the cells with
 the number of pulses (`cellsizes.cpp`).
 

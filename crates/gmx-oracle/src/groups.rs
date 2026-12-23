@@ -24,6 +24,7 @@ unsafe extern "C" {
         reason_size: c_int,
         reason: *mut c_char,
     ) -> c_int;
+    fn gmxo_constraint_range(tpr: *const c_char, range: *mut f32) -> c_int;
     fn gmxo_min_cell_displacement(
         tpr: *const c_char,
         use_groups: c_int,
@@ -132,5 +133,22 @@ pub fn min_cell_for_displacement(
         0 => Ok(Some(cell)),
         1 => Ok(None),
         _ => Err(api("GROMACS failed to find the smallest cell")),
+    }
+}
+
+/// The range of the constraints of a run input file for P-LINCS (`constr_r_max`).
+///
+/// # Errors
+/// The file cannot be read, or upstream fails.
+pub fn constraint_range(tpr: &Path) -> GmxResult<f32> {
+    let tpr = c_path(tpr)?;
+    let _guard = serial();
+    let mut range = 0.0_f32;
+    // SAFETY: the path is NUL-terminated and `range` is one number.
+    let status = unsafe { gmxo_constraint_range(tpr.as_ptr(), &raw mut range) };
+    if status == 0 {
+        Ok(range)
+    } else {
+        Err(api("GROMACS failed to find the range of constraints"))
     }
 }

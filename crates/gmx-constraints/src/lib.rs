@@ -23,8 +23,8 @@ pub use all::{
     Constraints, OtherConstraints,
 };
 pub use lincs::{
-    Lincs, LincsDeviations, LincsOptions, LincsReport, LincsVariable, LincsWarning,
-    count_flexible_constraints,
+    Lincs, LincsDeviations, LincsOptions, LincsReport, LincsVariable, LincsWarning, RangeSettings,
+    constraint_range, count_flexible_constraints,
 };
 pub use settle::{SettleData, SettleParameters, csettle, settle_proj};
 pub use shake::{ShakeData, ShakeOptions, ShakeVariable, constrain_shake, cshake};

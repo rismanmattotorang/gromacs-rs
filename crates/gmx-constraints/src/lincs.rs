@@ -31,6 +31,7 @@
 //
 // Ported from: src/gromacs/mdlib/lincs.cpp @ ee69e670
 // Ported from: src/gromacs/mdlib/constr.cpp @ ee69e670 (make_at2con)
+// Ported from: src/gromacs/mdlib/constraintrange.cpp @ ee69e670
 
 //! LINCS (`lincs.cpp`): distance constraints by expanding the inverse of the constraint
 //! coupling matrix.
@@ -465,6 +466,122 @@ fn atoms_to_constraints(
         }
     }
     at2con
+}
+
+/// What of the run parameters the range of the constraints depends on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RangeSettings {
+    /// The order of the expansion (`lincs-order`).
+    pub order: i32,
+    /// The integrator is one of dynamics (`EI_DYNAMICS`).
+    pub dynamics: bool,
+    /// The run has free-energy perturbation.
+    pub perturbed: bool,
+    /// λ at step zero without states, the change of λ in a step, and the first step and the
+    /// number of steps of the run.
+    pub init_lambda: f64,
+    /// See `init_lambda`.
+    pub delta_lambda: f64,
+    /// See `init_lambda`.
+    pub init_step: i64,
+    /// See `init_lambda`.
+    pub nsteps: i64,
+}
+
+/// What a walk along constraints carries (`constr_recur`).
+struct RangeWalk<'a> {
+    constraints: &'a [([usize; 2], f32, f32)],
+    at2con: &'a [Vec<usize>],
+    state_b: bool,
+    links: usize,
+    path: Vec<Option<usize>>,
+    longest2: f32,
+    count: usize,
+}
+
+impl RangeWalk<'_> {
+    fn recur(&mut self, at: usize, depth: usize, r0: f32, r1: f32) {
+        self.count += 1;
+        let at2con = self.at2con;
+        for &con in &at2con[at] {
+            // Not over a constraint that the walk has used.
+            if self.path[..depth].contains(&Some(con)) {
+                continue;
+            }
+            let (atoms, d_a, d_b) = self.constraints[con];
+            let length = if self.state_b { d_b } else { d_a };
+            // Upstream means the directions of the bonds to alternate at angles of 120
+            // degrees, but chooses by the number of links and not by the depth, so one of the
+            // two sums stays zero and the range is that of a straight line (F-169).
+            let (rn0, rn1) =
+                if self.links.is_multiple_of(2) { (r0 + length, r1) } else { (r0, r1 + length) };
+            if rn0 * rn0 + rn1 * rn1 + rn0 * rn1 > self.longest2 {
+                self.longest2 = rn0 * rn0 + rn1 * rn1 + r0 * rn1;
+            }
+            // No more than 1000 steps for each link, so that the walk ends in time.
+            if depth + 1 < self.links && self.count < 1000 * self.links {
+                let next = if atoms[0] == at { atoms[1] } else { atoms[0] };
+                self.path[depth] = Some(con);
+                self.recur(next, depth + 1, rn0, rn1);
+                self.path[depth] = None;
+            }
+        }
+    }
+}
+
+/// The distance over which P-LINCS needs the positions of other atoms: that of
+/// `1 + lincs-order` constraints in a row at angles of 120 degrees, the largest of all
+/// molecule types (`constr_r_max`).
+///
+/// # Errors
+/// `InvalidInput` for constraint lists that refer to missing atoms or parameters.
+pub fn constraint_range(mtop: &Mtop, settings: &RangeSettings) -> GmxResult<f32> {
+    let links = usize::try_from(settings.order).unwrap_or(0) + 1;
+    let mut longest = 0.0f32;
+    for molt in &mtop.moltype {
+        let constraints = molecule_constraints(mtop, molt)?;
+        if constraints.is_empty() {
+            continue;
+        }
+        let natoms = molt.atoms.atom.len();
+        let at2con = atoms_to_constraints(&constraints, natoms, settings.dynamics);
+        let walk = |state_b: bool| {
+            let mut walk = RangeWalk {
+                constraints: &constraints,
+                at2con: &at2con,
+                state_b,
+                links,
+                path: vec![None; links],
+                longest2: 0.0,
+                count: 0,
+            };
+            for at in 0..natoms {
+                walk.count = 0;
+                walk.recur(at, 0, 0.0, 0.0);
+            }
+            walk.longest2.sqrt()
+        };
+        let a = walk(false);
+        let range = if settings.perturbed {
+            let b = walk(true);
+            let mut lambda = settings.init_lambda as f32;
+            if settings.dynamics {
+                lambda =
+                    (f64::from(lambda) + settings.init_step as f64 * settings.delta_lambda) as f32;
+            }
+            let mut range = (1.0 - lambda) * a + lambda * b;
+            if settings.dynamics {
+                let steps = settings.init_step.wrapping_add(settings.nsteps);
+                let last = (settings.init_lambda + steps as f64 * settings.delta_lambda) as f32;
+                range = range.max((1.0 - last) * a + last * b);
+            }
+            range
+        } else {
+            a
+        };
+        longest = longest.max(range);
+    }
+    Ok(longest)
 }
 
 /// Number of constraints that are part of a triangle (`count_triangle_constraints`).

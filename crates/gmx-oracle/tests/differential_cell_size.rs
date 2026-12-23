@@ -6,9 +6,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use gmx_constraints::update_groups::groupings;
+use gmx_constraints::{RangeSettings, constraint_range};
 use gmx_integrate::verlet_buffer::min_cell_size_for_atom_displacement;
 use gmx_io::tpr;
-use gmx_oracle::groups::min_cell_for_displacement;
+use gmx_oracle::groups::{constraint_range as their_constraint_range, min_cell_for_displacement};
 use gmx_testkit::{Gen, refdata};
 use gmx_topology::{IParams, InteractionFunction as F};
 
@@ -121,4 +122,120 @@ fn cells_for_displacement_are_those_of_upstream() {
     eprintln!("{} estimates from {least} to {most}", cells.len());
     assert!(cases > 700 && with_groups > 100 && cells.len() > 300, "{cases} {with_groups}");
     assert!(least < 0.05 && most > 0.5, "{least} {most}");
+}
+
+/// The range of constraints for P-LINCS, with constraints of random lengths in both states in
+/// place of bonds, for several orders, integrators and paths of λ.
+#[test]
+fn ranges_of_constraints_are_those_of_upstream() {
+    let dir = std::env::temp_dir().join(format!("gmx-constraint-range-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("changed.tpr");
+    let mut g = Gen::new(0x6204);
+    let mut ranges = Vec::new();
+    let (mut perturbed, mut cut_short, mut densely) = (0, 0, 0);
+    for name in [
+        "tpr/alanine-posres",
+        "tpr/alanine-vsite",
+        "tpr/glycine-nocons",
+        "tpr/villin-pme",
+        "tpr/spc-methanol",
+        "tpr/nonanol-fep",
+        "tpr/spc216-pme-npt",
+        "ranks/lysozyme",
+    ] {
+        let base = tpr::read_file(refdata::path(&format!("{name}.tpr"))).unwrap();
+        for round in 0..25 {
+            let mut input = base.clone();
+            let ir = input.ir.as_mut().unwrap();
+            ir.e_i = g.pick(&[0, 0, 9, 1]);
+            ir.n_proj_order = g.pick(&[1, 2, 4, 4, 6, 8, 12]);
+            ir.efep = g.pick(&[0, 0, 1]);
+            ir.fepvals.init_lambda_without_states = g.pick(&[0.0, 0.25, 1.0, -1.0]);
+            ir.fepvals.delta_lambda = g.pick(&[0.0, 1e-5, -1e-5]);
+            ir.init_step = g.pick(&[0, 1000]);
+            ir.nsteps = g.pick(&[0, 50_000, -1]);
+            let mtop = input.mtop.as_mut().unwrap();
+            let params = &mut mtop.ffparams;
+            let mut kinds = Vec::new();
+            for _ in 0..4 {
+                let d_a = if g.chance(0.25) { 0.0 } else { g.f32(0.09, 0.2) };
+                let d_b = if g.chance(0.5) { d_a } else { g.f32(0.0, 0.25) };
+                params.functype.push(g.pick(&[F::Constraints, F::ConstraintsNoCoupling]));
+                params.iparams.push(IParams::Constraint { d_a, d_b });
+                kinds.push(params.iparams.len() - 1);
+            }
+            let share = g.pick(&[0.0, 0.3, 1.0]);
+            let functype = params.functype.clone();
+            for molecule in &mut mtop.moltype {
+                let all = std::mem::take(&mut molecule.ilist[F::Bonds].iatoms);
+                for bond in all.chunks(3) {
+                    if g.chance(share) {
+                        let kind = g.pick(&kinds);
+                        molecule.ilist[functype[kind]].iatoms.extend([
+                            kind as i32,
+                            bond[1],
+                            bond[2],
+                        ]);
+                    } else {
+                        molecule.ilist[F::Bonds].iatoms.extend(bond);
+                    }
+                }
+            }
+            // Water with constraints, so that the last molecule type is not the one with the
+            // longest range, and a molecule in which every atom of nine is constrained to
+            // every other, so that the walk is cut short.
+            let (water, dense) = (g.chance(0.5), g.chance(0.2));
+            for molecule in &mut mtop.moltype {
+                let all = std::mem::take(&mut molecule.ilist[F::Settle].iatoms);
+                if water {
+                    for s in all.chunks(4) {
+                        let kind = g.pick(&kinds);
+                        let pairs = [kind as i32, s[1], s[2], kind as i32, s[1], s[3]];
+                        molecule.ilist[functype[kind]].iatoms.extend(pairs);
+                    }
+                } else {
+                    molecule.ilist[F::Settle].iatoms = all;
+                }
+                if dense && molecule.atoms.len() >= 9 {
+                    for i in 0..9 {
+                        for j in i + 1..9 {
+                            let kind = g.pick(&kinds);
+                            molecule.ilist[functype[kind]].iatoms.extend([kind as i32, i, j]);
+                        }
+                    }
+                    densely += 1;
+                }
+            }
+            tpr::write_file(&path, &input, "test").unwrap();
+            let (ir, mtop) = (input.ir.as_ref().unwrap(), input.mtop.as_ref().unwrap());
+            let settings = RangeSettings {
+                order: ir.n_proj_order,
+                dynamics: matches!(ir.e_i, 0 | 3 | 9 | 10),
+                perturbed: ir.efep != 0,
+                init_lambda: ir.fepvals.init_lambda_without_states,
+                delta_lambda: ir.fepvals.delta_lambda,
+                init_step: ir.init_step,
+                nsteps: ir.nsteps,
+            };
+            let what = format!("{name}, round {round}, {settings:?}");
+            let ours = constraint_range(mtop, &settings).expect(&what);
+            let theirs = their_constraint_range(&path).expect(&what);
+            assert_eq!(ours.to_bits(), theirs.to_bits(), "{what}: {ours} {theirs}");
+            ranges.push(ours);
+            perturbed += usize::from(settings.perturbed && ours > 0.0);
+            cut_short += usize::from(ir.n_proj_order >= 8 && ours > 0.0);
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    ranges.sort_by(f32::total_cmp);
+    let positive = ranges.iter().filter(|r| **r > 0.0).count();
+    let most = ranges[ranges.len() - 1];
+    eprintln!(
+        "{} cases, {positive} with a range up to {most}, {perturbed} perturbed",
+        ranges.len()
+    );
+    assert!(positive > 100 && perturbed > 30 && cut_short > 20 && most > 1.0, "{positive} {most}");
+    assert!(densely > 10, "{densely}");
 }
