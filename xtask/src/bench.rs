@@ -33,11 +33,11 @@ const SYSTEMS: [(&str, &str); 3] = [("P1", "benchMEM"), ("P2", "benchRIB"), ("P3
 
 /// What to run.
 #[derive(Debug, PartialEq)]
-struct Plan {
-    tpr: PathBuf,
-    steps: u32,
-    repeats: u32,
-    threads: Vec<u32>,
+pub(crate) struct Plan {
+    pub(crate) tpr: PathBuf,
+    pub(crate) steps: u32,
+    pub(crate) repeats: u32,
+    pub(crate) threads: Vec<u32>,
 }
 
 /// One row of a table of times: name and seconds.
@@ -45,14 +45,14 @@ type Row = (String, f64);
 
 /// What the end of a log says.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Times {
+pub(crate) struct Times {
     /// The first part of the table, whose rows add up to the total.
     activities: Vec<Row>,
     /// Parts of those rows.
     parts: Vec<Row>,
     total: f64,
-    ns_per_day: f64,
-    ms_per_step: f64,
+    pub(crate) ns_per_day: f64,
+    pub(crate) ms_per_step: f64,
     /// Steps, from the number of calls of the forces.
     steps: f64,
     /// Ranks of the run; the port has one.
@@ -125,7 +125,7 @@ fn row(line: &str) -> Option<(&str, f64, f64)> {
 }
 
 impl Plan {
-    fn parse(ctx: &Ctx, system: &str, options: &[&str]) -> Res<Self> {
+    pub(crate) fn parse(ctx: &Ctx, system: &str, options: &[&str]) -> Res<Self> {
         let known = SYSTEMS.iter().find(|s| s.0 == system);
         let mut plan = Self {
             tpr: known.map_or_else(
@@ -173,14 +173,22 @@ fn sweep(max: u32) -> Vec<u32> {
     threads
 }
 
-/// One run of `gmx mdrun` in `dir`.
-fn mdrun(gmx: &Path, plan: &Plan, ranks: u32, threads: u32, dir: &Path) -> Res<Times> {
+/// One run of `gmx mdrun` in `dir`, with `more` options.
+pub(crate) fn mdrun(
+    gmx: &Path,
+    plan: &Plan,
+    ranks: u32,
+    threads: u32,
+    dir: &Path,
+    more: &[&str],
+) -> Res<Times> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let text = |p: &Path| p.to_string_lossy().into_owned();
     let output = Command::new(gmx)
         .args(["mdrun", "-s", &text(&plan.tpr), "-deffnm", "bench"])
         .args(["-nsteps", &plan.steps.to_string(), "-ntomp", &threads.to_string()])
         .args(["-ntmpi", &ranks.to_string()])
+        .args(more)
         .env("GMX_MAXBACKUP", "-1")
         .env("GMX_CYCLE_SUBCOUNTERS", "1")
         .env_remove("GMX_DISABLE_SIMD_KERNELS")
@@ -247,7 +255,7 @@ pub(crate) fn mdrun_against_oracle(ctx: &Ctx, system: &str, options: &[&str]) ->
             // With one core the last is the one before it.
             for &(program, gmx, ranks) in &runs[..if threads == 1 { 2 } else { 3 }] {
                 let dir = dir.join(["port", "cxx"][program]);
-                let times = mdrun(gmx, &plan, ranks, threads / ranks, &dir)?;
+                let times = mdrun(gmx, &plan, ranks, threads / ranks, &dir, &[])?;
                 let best = &mut best[program];
                 if best.as_ref().is_none_or(|b| times.ms_per_step < b.ms_per_step) {
                     *best = Some(times);
@@ -287,7 +295,7 @@ pub(crate) fn mdrun_against_oracle(ctx: &Ctx, system: &str, options: &[&str]) ->
 }
 
 /// Load of the last minute, where the system tells it.
-fn load_average() -> Option<f64> {
+pub(crate) fn load_average() -> Option<f64> {
     std::fs::read_to_string("/proc/loadavg").ok()?.split_whitespace().next()?.parse().ok()
 }
 

@@ -3,11 +3,11 @@
 //! say so, unless `GMX_ACCEL_REQUIRED` is set.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)]
 
-use gmx_accel::{Access, Device, devices};
+use gmx_accel::{Access, Device, devices_for_tests};
 use gmx_core::GmxError;
 
 fn on_all(test: impl Fn(&Device)) {
-    let all = devices();
+    let all = devices_for_tests();
     if all.is_empty() {
         assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no device");
         eprintln!("there is no device: nothing was tested");
@@ -140,4 +140,42 @@ fn faults_are_errors_and_the_device_goes_on() {
         let read = device.stream().read(&b).unwrap();
         invalid(read.wait(&device.stream().submit().unwrap()));
     });
+}
+
+/// `GMX_ACCEL_VENDOR` leaves the cards of one maker, or the device that is the processor, and
+/// each keeps its number.
+#[test]
+fn devices_are_chosen_by_maker() {
+    use gmx_accel::{Class, DeviceInfo, Vendor, chosen};
+    let device = |id, pci, class| DeviceInfo {
+        id,
+        name: String::new(),
+        interface: String::new(),
+        class,
+        vendor: Vendor::of(pci),
+        driver: String::new(),
+    };
+    let all = vec![
+        device(0, 0x10DE, Class::Portable),
+        device(1, 0x1002, Class::Portable),
+        device(2, 0x8086, Class::Portable),
+        device(3, 0x106B, Class::Portable),
+        device(4, 0x1234, Class::Portable),
+        device(5, 0x10005, Class::Software),
+        // A driver that runs on the processor can carry the number of a maker of cards.
+        device(6, 0x10DE, Class::Software),
+    ];
+    let ids = |wanted: Option<&str>| -> Vec<usize> {
+        chosen(all.clone(), wanted).iter().map(|d| d.id).collect()
+    };
+    assert_eq!(ids(None), [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(ids(Some("nvidia")), [0]);
+    assert_eq!(ids(Some("NVIDIA")), [0]);
+    assert_eq!(ids(Some("amd")), [1]);
+    assert_eq!(ids(Some("intel")), [2]);
+    assert_eq!(ids(Some("apple")), [3]);
+    assert_eq!(ids(Some("other")), [4]);
+    assert_eq!(ids(Some("software")), [5, 6]);
+    assert_eq!(ids(Some("none")), Vec::<usize>::new());
+    assert_eq!(Vendor::of(0x1022), Vendor::Amd);
 }

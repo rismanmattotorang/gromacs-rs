@@ -33,6 +33,47 @@ pub enum Class {
     Software,
 }
 
+/// Who made a card, from its number on the PCI bus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vendor {
+    /// NVIDIA.
+    Nvidia,
+    /// AMD.
+    Amd,
+    /// Intel.
+    Intel,
+    /// Apple.
+    Apple,
+    /// Another one, or the processor.
+    Other,
+}
+
+impl Vendor {
+    /// The maker with the number `id` on the PCI bus.
+    #[must_use]
+    pub fn of(id: u32) -> Self {
+        match id {
+            0x10DE => Self::Nvidia,
+            0x1002 | 0x1022 => Self::Amd,
+            0x8086 => Self::Intel,
+            0x106B => Self::Apple,
+            _ => Self::Other,
+        }
+    }
+
+    /// Its name in lower case, as `GMX_ACCEL_VENDOR` takes it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nvidia => "nvidia",
+            Self::Amd => "amd",
+            Self::Intel => "intel",
+            Self::Apple => "apple",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// A card that was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
@@ -44,6 +85,10 @@ pub struct DeviceInfo {
     pub interface: String,
     /// What it can do.
     pub class: Class,
+    /// Who made it.
+    pub vendor: Vendor,
+    /// Its driver with the version, as far as the driver tells.
+    pub driver: String,
 }
 
 fn failed(what: &str, why: impl std::fmt::Display) -> GmxError {
@@ -72,13 +117,42 @@ fn describe(id: usize, adapter: &wgpu::Adapter) -> DeviceInfo {
         wgpu::DeviceType::Cpu => Class::Software,
         _ => Class::Portable,
     };
-    DeviceInfo { id, name: info.name, interface: info.backend.to_string(), class }
+    let driver = format!("{} {}", info.driver, info.driver_info).trim().to_owned();
+    DeviceInfo {
+        id,
+        name: info.name,
+        interface: info.backend.to_string(),
+        class,
+        vendor: Vendor::of(info.vendor),
+        driver,
+    }
 }
 
 /// The devices of the machine. None is no error.
 #[must_use]
 pub fn devices() -> Vec<DeviceInfo> {
     adapters().iter().enumerate().map(|(id, a)| describe(id, a)).collect()
+}
+
+/// Those of `all` that tests are to run on: all, or with `GMX_ACCEL_VENDOR` set to the name
+/// of a maker ([`Vendor::name`]) or to `software` only those, so that a machine with cards of
+/// two makers can test one at a time. Each keeps its number.
+#[must_use]
+pub fn chosen(all: Vec<DeviceInfo>, wanted: Option<&str>) -> Vec<DeviceInfo> {
+    let Some(wanted) = wanted else { return all };
+    let wanted = wanted.to_ascii_lowercase();
+    all.into_iter()
+        .filter(|d| match d.class {
+            Class::Software => wanted == "software",
+            Class::Portable => wanted == d.vendor.name(),
+        })
+        .collect()
+}
+
+/// [`devices`] as far as `GMX_ACCEL_VENDOR` wants them ([`chosen`]), for tests.
+#[must_use]
+pub fn devices_for_tests() -> Vec<DeviceInfo> {
+    chosen(devices(), std::env::var("GMX_ACCEL_VENDOR").ok().as_deref())
 }
 
 /// A function in WGSL, `add_to_` and the name of a buffer, that adds to a number in it which

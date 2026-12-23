@@ -25,7 +25,7 @@ interface, `gmx-accel::Device`, and one source per kernel (SPECS §7).
 | 5-6 | Bonded forces, LINCS, SETTLE, leap-frog; positions that stay on the card (**done**, speed not measured) | `listed_forces/listed_forces_gpu*`, `mdlib/*_gpu*` | `gmx-bonded`, `gmx-constraints`, `gmx-integrate` | T1 for a step; whole runs as in Phase 3 | to run |
 | 5-7 | Division of the work between processor and card (`-nb`, `-pme`, `-bonded`, `-update`) and its errors (**done**: `-nb`, `-pme`, `-bonded`, `-update` and `-gpu_id`) | `taskassignment/` | `gmx-integrate`, `gmx-cli` | the same decisions as upstream for the same input | no |
 | 5-8 | Studio v1 with Mol* | — | `gmx-control`, web | SPECS §9 | no |
-| 5-9 | Benchmarks P1 and P3-h | — | `xtask` | the gate | yes |
+| 5-9 | Benchmarks P1 and P3-h (**the command is there**: `cargo xtask gpu` lists the cards, runs all tests of kernels on those of one maker and times runs with each division of the work, also next to GROMACS; docs/gpu-testing.md. Not yet run on a card) | — | `xtask` | the gate | yes |
 
 Order: 5-8 next. `auto` stays with the processor until it is known on which cards
 `gpu` is faster; upstream takes a card whenever there is one. All run on the

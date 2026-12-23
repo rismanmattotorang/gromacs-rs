@@ -3,14 +3,14 @@
 //! pass and say so, unless `GMX_ACCEL_REQUIRED` is set.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::print_stderr)]
 
-use gmx_accel::{Device, devices};
+use gmx_accel::{Device, devices_for_tests};
 use gmx_core::{GmxError, Matrix3, RVec};
 use gmx_pme::Pme;
 use gmx_pme::gpu::GpuPme;
 use gmx_testkit::{Gen, boxes};
 
 fn on_all(test: impl Fn(&Device)) {
-    let all = devices();
+    let all = devices_for_tests();
     if all.is_empty() {
         assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no device");
         eprintln!("there is no device: nothing was tested");

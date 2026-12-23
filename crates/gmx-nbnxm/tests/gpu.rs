@@ -5,7 +5,7 @@
 
 use std::f64::consts::FRAC_2_SQRT_PI;
 
-use gmx_accel::{Device, devices};
+use gmx_accel::{Device, devices_for_tests};
 use gmx_core::pbc::{NUM_SHIFT_VECTORS, PbcType, calc_shifts, put_atoms_in_box};
 use gmx_core::special::erf;
 use gmx_core::{GmxError, Matrix3, RVec};
@@ -24,7 +24,7 @@ use gmx_testkit::{Gen, boxes};
 use gmx_topology::ListOfLists;
 
 fn on_all(test: impl Fn(&Device)) {
-    let all = devices();
+    let all = devices_for_tests();
     if all.is_empty() {
         assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no device");
         eprintln!("there is no device: nothing was tested");

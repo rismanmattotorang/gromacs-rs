@@ -540,10 +540,11 @@ fn the_interval_between_searches_is_that_of_upstream() {
 /// `GMX_ACCEL_REQUIRED` is set.
 #[test]
 fn a_card_gives_the_same_run() {
-    if gmx_accel::devices().is_empty() {
+    // The first card, or the first of the maker that `GMX_ACCEL_VENDOR` names.
+    let Some(card) = gmx_accel::devices_for_tests().first().map(|d| d.id) else {
         assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no card");
         return;
-    }
+    };
     let dir = Scratch::new("card");
     let villin = "-nsteps 40 -nstlist 40";
     let mut trajectories = 0;
@@ -579,11 +580,14 @@ fn a_card_gives_the_same_run() {
         ("../tpr/alanine-posres", "-nsteps 20", "-bonded gpu"),
     ] {
         let mut results = Vec::new();
-        for (kind, on) in [("cpu", "-nb cpu"), ("gpu", &format!("-nb gpu -gpu_id 0 {on}"))] {
+        for (kind, on) in [("cpu", "-nb cpu"), ("gpu", &format!("-nb gpu -gpu_id {card} {on}"))] {
             dir.mdrun(name, &format!("{on} {more} -deffnm {kind}")).unwrap();
             let log = dir.log(&format!("{kind}.log"));
             assert_eq!(log.contains("Using GPU 8x8 nonbonded"), kind == "gpu", "{name}");
-            let there = log.lines().find(|l| l.contains("computed on card 0: ")).unwrap_or("");
+            let there = log
+                .lines()
+                .find(|l| l.contains(&format!("computed on card {card}: ")))
+                .unwrap_or("");
             assert_eq!(!there.is_empty(), kind == "gpu", "{name}");
             assert_eq!(there.contains("bonded"), on.contains("-bonded gpu"), "{name}: {there}");
             assert_eq!(there.contains("PME"), on.contains("-pme gpu"), "{name}: {there}");

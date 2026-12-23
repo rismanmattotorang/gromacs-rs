@@ -83,7 +83,8 @@ impl Server {
             if done(&job) {
                 return job;
             }
-            assert!(start.elapsed() < Duration::from_secs(120), "no {what}: {job:?}");
+            // Long enough for a machine that runs many other tests at the same time.
+            assert!(start.elapsed() < Duration::from_secs(600), "no {what}: {job:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }

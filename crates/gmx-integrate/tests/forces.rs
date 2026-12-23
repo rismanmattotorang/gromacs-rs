@@ -466,7 +466,8 @@ fn distance_restraints_of_copies_are_one() {
 /// tested, unless `GMX_ACCEL_REQUIRED` is set.
 #[test]
 fn a_card_gives_the_same_forces() {
-    let Some(card) = gmx_accel::devices().first().map(|d| gmx_accel::Device::open(d.id).unwrap())
+    let Some(card) =
+        gmx_accel::devices_for_tests().first().map(|d| gmx_accel::Device::open(d.id).unwrap())
     else {
         assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no card");
         return;
@@ -567,7 +568,8 @@ fn a_card_gives_the_same_forces() {
 /// the last time interact.
 #[test]
 fn a_card_prunes_again_after_each_interval() {
-    let Some(card) = gmx_accel::devices().first().map(|d| gmx_accel::Device::open(d.id).unwrap())
+    let Some(card) =
+        gmx_accel::devices_for_tests().first().map(|d| gmx_accel::Device::open(d.id).unwrap())
     else {
         assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no card");
         return;

@@ -82,6 +82,7 @@ cargo xtask check all                        # layering, unsafe policy, PORTING.
 cargo xtask validate F0 [--no-oracle]        # the foundation gate: fmt, checks, clippy, tests, docs
 cargo xtask validate <pipeline>              # C1..C8, M1..M4, A1..A4 (SPECS §14): says which phase
 cargo xtask bench F0                         # Rust vs oracle, names the hardware
+cargo xtask gpu [--vendor nvidia|amd]        # tests and times on the graphics cards of the machine (docs/gpu-testing.md)
 cargo xtask fuzz all 60                      # libFuzzer on the file readers, seconds each (ADR 0008)
 cd paper && tectonic -X compile gromacs-rs.tex
 ```

@@ -15,6 +15,8 @@
 //! cargo xtask bench F0                           Rust vs oracle, substrate kernels
 //! cargo xtask bench <P1|P2|P3|FILE.tpr> [--steps N] [--repeats N] [--threads 1,2,4]
 //!                                                whole runs against the production build
+//! cargo xtask gpu [--vendor NAME] [--system P1|FILE.tpr] [--steps N] [--repeats N]
+//!                 [--gromacs GMX] [--no-tests]   tests and times on the graphics cards of the machine
 //! cargo xtask calibrate                          spread of C++ builds, and our distance from them
 //! cargo xtask fuzz <TARGET|all> <SECONDS>        libFuzzer on the file readers (ADR 0008)
 //! ```
@@ -24,6 +26,7 @@
 mod bench;
 mod check;
 mod fuzz;
+mod gpu;
 mod oracle;
 mod util;
 mod vendors;
@@ -33,7 +36,7 @@ use std::process::ExitCode;
 use util::{Ctx, Res, run};
 
 const USAGE: &str = "usage: cargo xtask <vendors fetch|vendors status|oracle build|oracle status|\
-check layers|check porting|check all|validate <pipeline>|bench <F0|P1|P2|P3|file.tpr>|calibrate|fuzz <target> <seconds>> [options]";
+check layers|check porting|check all|validate <pipeline>|bench <F0|P1|P2|P3|file.tpr>|gpu|calibrate|fuzz <target> <seconds>> [options]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,6 +64,7 @@ fn dispatch(args: &[&str]) -> Res {
         ["validate", pipeline, rest @ ..] => validate(&ctx, pipeline, rest),
         ["bench", "F0"] => bench_f0(&ctx),
         ["bench", system, rest @ ..] => bench::mdrun_against_oracle(&ctx, system, rest),
+        ["gpu", rest @ ..] => gpu::check(&ctx, rest),
         ["calibrate"] => calibrate(&ctx),
         ["fuzz", target, seconds] => fuzz::fuzz(&ctx, target, seconds),
         _ => Err(USAGE.to_owned()),
