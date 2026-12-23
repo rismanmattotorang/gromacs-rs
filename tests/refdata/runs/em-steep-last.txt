@@ -1,0 +1,14 @@
+Steepest Descents:
+   Tolerance (Fmax)   =  1.00000e+06
+   Number of steps    =            0
+Step=    0, Dmax= 1.0e-02 nm, Epot= -8.10702e+03 Fmax= 3.00459e+03, atom= 187
+
+Energy minimization reached the maximum number of steps before the forces
+reached the requested precision Fmax < 1e+06.
+
+writing lowest energy coordinates.
+
+Steepest Descents converged to Fmax < 1e+06 in 1 steps
+Potential Energy  = -8.1070200e+03
+Maximum force     =  3.0045886e+03 on atom 187
+Norm of force     =  1.0046698e+03

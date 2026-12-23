@@ -695,15 +695,32 @@ fn energy_minimization_is_that_of_upstream() {
         ("em-steep-frozen", 1e-3, usize::MAX),
         ("em-steep-done", 0.5, usize::MAX),
         ("em-steep-small", 1e-3, 11),
+        ("em-steep-last", 0.5, usize::MAX),
+        ("em-steep-wild", 0.5, usize::MAX),
+        ("em-steep-fep", 5e-3, usize::MAX),
     ] {
         let dir = Scratch::new(&format!("minimization-{name}"));
         // With the kernels that the reference runs had.
         let options = ["-deffnm", "em", "-v"].map(str::to_owned);
         let all = dir.mdrun_in(name, &options, &[("GMX_DISABLE_SIMD_KERNELS", "1")]).unwrap();
         let whole = most == usize::MAX;
-        let ours = minimization_text(&all);
-        let theirs =
-            minimization_text(&std::fs::read_to_string(input(&format!("{name}.txt"))).unwrap());
+        let (mut ours, mut theirs) = (
+            minimization_text(&all),
+            minimization_text(&std::fs::read_to_string(input(&format!("{name}.txt"))).unwrap()),
+        );
+        if name == "em-steep-wild" {
+            // The port tells in its own words that a molecule could not be constrained, and
+            // writes no structures of it (docs/findings.md, F-166).
+            let told = |l: &String| {
+                let l = l.to_lowercase();
+                l.is_empty()
+                    || l.starts_with("step ")
+                    || l.starts_with("check for bad contacts")
+                    || l.starts_with("wrote pdb files")
+            };
+            ours.retain(|l| !told(l));
+            theirs.retain(|l| !told(l));
+        }
         assert!(!theirs.is_empty());
         if whole {
             assert_eq!(ours.len(), theirs.len(), "{name}: {all}");
@@ -715,8 +732,11 @@ fn energy_minimization_is_that_of_upstream() {
                 (Some(a), Some(b)) => {
                     steps += 1;
                     assert_eq!((a.0, &a.1, a.4), (b.0, &b.1, b.4), "{name}");
-                    assert!((a.2 - b.2).abs() < energy_bound, "{name} step {}: {a:?} {b:?}", a.0);
-                    assert!((a.3 - b.3).abs() < 1e-3 * b.3, "{name} step {}: {a:?} {b:?}", a.0);
+                    // A move that cannot be constrained has an infinite energy.
+                    let same = a.2 == b.2 || (a.2 - b.2).abs() < energy_bound;
+                    assert!(same, "{name} step {}: {a:?} {b:?}", a.0);
+                    let same = a.3 == b.3 || (a.3 - b.3).abs() < 1e-3 * b.3;
+                    assert!(same, "{name} step {}: {a:?} {b:?}", a.0);
                 }
                 _ if !whole => {}
                 _ => match (a.split_once(" = "), b.split_once(" = ")) {
@@ -742,7 +762,7 @@ fn energy_minimization_is_that_of_upstream() {
                 },
             }
         }
-        assert!(steps > 4, "{name}");
+        assert!(steps > if name == "em-steep-last" { 0 } else { 4 }, "{name}");
         let said = |text: &str| ours.iter().any(|l| l.contains(text));
         match name {
             "em-steep-done" => assert!(said("converged to Fmax < 1500 in 5 steps")),
@@ -750,6 +770,13 @@ fn energy_minimization_is_that_of_upstream() {
                 assert!(said("tried to make a new step whose size was too"), "{all}");
                 assert!(said("Steepest Descents converged to machine precision in"), "{all}");
                 assert!(said("but did not reach the requested Fmax < 0.001."), "{all}");
+            }
+            "em-steep-last" => {
+                assert!(said("reached the maximum number of steps before the forces"), "{all}");
+                assert!(said("Steepest Descents converged to Fmax < 1e+06 in 1 steps"), "{all}");
+            }
+            "em-steep-wild" => {
+                assert!(said("Epot=          inf Fmax= 0.00000e+00, atom= 1"), "{all}");
             }
             _ => assert!(said("Steepest Descents did not converge to Fmax < 10 in"), "{name}"),
         }
@@ -803,8 +830,16 @@ fn energy_minimization_is_that_of_upstream() {
                 // Pressures are differences of large numbers.
                 // The potential energy is a sum of terms: two with long-range
                 // electrostatics that differ by 5e-6 of the larger each.
-                let bound = if n.unit == "bar" { 2.0 } else { 2e-5 * scale };
                 let what = &n.name;
+                let bound = match (n.unit.as_str(), name) {
+                    ("bar", _) => 2.0,
+                    // One small molecule in a large box: all terms are small next to the
+                    // error of the mesh part (3e-4 kJ/mol in the energy from the first step
+                    // on), and the virial is a difference of far larger numbers.
+                    (_, "em-steep-fep") if what.starts_with("Vir-") => 3e-2,
+                    (_, "em-steep-fep") => 5e-3,
+                    _ => 2e-5 * scale,
+                };
                 assert!((a.e - b.e).abs() < bound, "{name} step {step} {what}: {a:?} {b:?}");
             }
         }

@@ -492,5 +492,14 @@ em em-steep-solute    alanine_vsite_solvated "constraints=h-bonds;define=-DPOSRE
 em em-steep-frozen    spc-and-methanol "freezegrps=SOL;freezedim=N N Y;$PME;rlist=0.8;nstfout=0"
 em em-steep-done      spc216 "define=-DFLEXIBLE;emtol=1500;nsteps=-1;nstxout=0"
 em em-steep-small     spc-and-methanol "emtol=0.001;nsteps=-1;nstxout=0;nstfout=0;rlist=0.8" "nsteps=500;nstxout=4"
+# Converged at the last step: both texts. Moves that SETTLE cannot make.
+em em-steep-last      spc216 "define=-DFLEXIBLE;emtol=1e6;nsteps=0"
+em em-steep-wild      spc216 "emstep=1;nsteps=5"
+# Minimizers do not ask for dV/dl: only some of its parts are there.
+em em-steep-fep       nonanol_vacuo "$PME;nsteps=12;constraints=all-bonds;free-energy=yes;\
+init-lambda-state=3;coul-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;vdw-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;\
+bonded-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;mass-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;sc-alpha=0.5;\
+sc-power=1;sc-sigma=0.3;sc-coul=yes;nstdhdl=1;calc-lambda-neighbors=-1;couple-moltype=nonanol;\
+couple-lambda0=vdw-q;couple-lambda1=none;separate-dhdl-file=no"
 
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

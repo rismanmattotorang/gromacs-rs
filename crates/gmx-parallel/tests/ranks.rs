@@ -275,3 +275,74 @@ fn a_ring_of_messages_and_sums() {
         assert_eq!(once(), first);
     }
 }
+
+/// Ranks that do not agree on what they exchange are told so; none waits for ever and no
+/// message is lost without a word.
+#[test]
+fn ranks_that_do_not_agree_are_told() {
+    let text = |r: GmxResult<Vec<()>>| match r {
+        Err(GmxError::ParallelConsistency(text)) => text,
+        other => panic!("{other:?}"),
+    };
+    in_time(move || {
+        for _ in 0..50 {
+            // A rank waits for a message of one that ends well without sending it.
+            let got = run(2, |rank: &Rank| {
+                if rank.id() == 0 {
+                    rank.receive::<u8>(1, 1)?;
+                }
+                Ok(())
+            });
+            assert_eq!(
+                text(got),
+                "rank 0 waits for a message of rank 1 with tag 1 that is not sent"
+            );
+            // The last message of a rank that ends is still received.
+            let got = run(3, |rank: &Rank| {
+                if rank.id() == 2 {
+                    rank.send(0, 4, 7_u8)?;
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                if rank.id() == 0 { rank.receive::<u8>(2, 4) } else { Ok(0) }
+            });
+            assert_eq!(got.unwrap(), [7, 0, 0]);
+            // A sum that one rank does not take part in.
+            let got = run(3, |rank: &Rank| {
+                if rank.id() < 2 {
+                    rank.sum(&mut [1.0])?;
+                }
+                Ok(())
+            });
+            assert!(text(got).contains("waits for a message of rank 2"));
+            // A rank waits for a message of its own.
+            let got = run(2, |rank: &Rank| rank.receive::<u8>(rank.id(), 0).map(|_| ()));
+            assert_eq!(
+                text(got),
+                "rank 0 waits for a message of rank 0 with tag 0 that is not sent"
+            );
+            // Every rank learns that the numbers of values differ.
+            let got = run(3, |rank: &Rank| {
+                let mut values = vec![1_u32; if rank.id() == 2 { 0 } else { 2 }];
+                let told = rank.reduce(&mut values, |a, b| a + b).is_err();
+                assert!(told, "rank {}", rank.id());
+                Ok(())
+            });
+            got.unwrap();
+            // Messages that nobody asks for, also to a rank that has ended.
+            let got = run(2, |rank: &Rank| {
+                rank.send(1 - rank.id(), 3, 1_u8)?;
+                rank.barrier()
+            });
+            assert_eq!(text(got), "a message of rank 1 to rank 0 with tag 3 was not received");
+            let got = run(2, |rank: &Rank| {
+                if rank.id() == 0 {
+                    std::thread::sleep(Duration::from_millis(3));
+                    rank.send(1, 9, 1_u8)?;
+                }
+                Ok(())
+            });
+            assert_eq!(text(got), "a message of rank 0 to rank 1 with tag 9 was not received");
+        }
+    });
+}

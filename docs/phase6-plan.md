@@ -68,8 +68,10 @@ systems (`gmx-integrate/tests/ranks.rs`).
 
 State of 6-1 (done, 2026-12-23): `gmx-parallel::ranks` (ADR 0013). Ranks are threads;
 `send`/`receive` by sender and tag, `sum`, `reduce`, `broadcast`, `barrier`; an error or a panic
-on one rank ends the others. Tests with a time limit: order of messages, sums that give the same
-bits whichever rank is first, errors of every function, a ring of 7 ranks over 200 steps.
+on one rank ends the others; a rank that waits for a rank that has ended gets an error, and
+messages that nobody received are an error of the run (both found by the independent review).
+Tests with a time limit: order of messages, sums that give the same bits whichever rank is
+first, errors of every function, a ring of 7 ranks over 200 steps.
 
 Order: 6-0, 6-1, 6-2, 6-3, 6-4 with 6-5, 6-6, 6-8 for systems without constraints, 6-7, 6-9,
 6-11, 6-10. 6-11 depends only on 6-1 and can be done at any time.

@@ -18,6 +18,8 @@
 //! - An error on one rank ends the others: every rank that waits for a message, or asks for
 //!   one later, gets an error instead of waiting for ever, and [`run`] returns the error of
 //!   the rank that failed first by its number.
+//! - Ranks that do not agree are told: a rank that waits for a message of a rank that has
+//!   ended gets an error, and so does [`run`] when messages are left that nobody received.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -53,6 +55,8 @@ pub struct Rank {
     /// Messages that arrived while another one was waited for, oldest first.
     kept: RefCell<Vec<Message>>,
     failed: Arc<AtomicBool>,
+    /// Which ranks have ended; what they sent is in the inboxes by then.
+    ended: Arc<Vec<AtomicBool>>,
 }
 
 fn other_failed() -> GmxError {
@@ -99,11 +103,25 @@ impl Rank {
         let message = match kept {
             Some(at) => self.kept.borrow_mut().remove(at),
             None => loop {
-                match self.inbox.recv_timeout(LOOK) {
+                // A rank that has ended sends nothing more. Whether it has is looked at before
+                // the inbox, so that its last message is not missed.
+                let last = from == self.id || self.ended[from].load(Ordering::Acquire);
+                let wait = if last { Duration::ZERO } else { LOOK };
+                match self.inbox.recv_timeout(wait) {
                     Ok(m) if fits(&m) => break m,
                     Ok(m) => self.kept.borrow_mut().push(m),
-                    Err(RecvTimeoutError::Timeout) if !self.failed.load(Ordering::Acquire) => {}
-                    Err(_) => return Err(other_failed()),
+                    // A wait for an own message does not depend on the other ranks.
+                    Err(_) if from != self.id && self.failed.load(Ordering::Acquire) => {
+                        return Err(other_failed());
+                    }
+                    Err(RecvTimeoutError::Timeout) if !last => {}
+                    Err(_) => {
+                        return Err(GmxError::ParallelConsistency(format!(
+                            "rank {} waits for a message of rank {from} with tag {tag} that \
+                             is not sent",
+                            self.id
+                        )));
+                    }
                 }
             },
         };
@@ -119,8 +137,8 @@ impl Rank {
     /// itself.
     ///
     /// # Errors
-    /// `Range` for a rank that does not exist or a reserved tag; `ParallelConsistency` when
-    /// the receiver has ended.
+    /// `Range` for a rank that does not exist or a reserved tag. A message that is never
+    /// received is an error of [`run`].
     pub fn send<T: Send + 'static>(&self, to: usize, tag: u32, data: T) -> GmxResult<()> {
         self.check(to, tag, false)?;
         self.post(to, tag, Box::new(data))
@@ -129,8 +147,9 @@ impl Rank {
     /// Waits for the next message of the rank `from` with this tag.
     ///
     /// # Errors
-    /// `ParallelConsistency` when another rank has failed or the message has another type
-    /// than `T`; `Range` as for [`Self::send`].
+    /// `ParallelConsistency` when another rank has failed, when the sender has ended without
+    /// sending it, or when the message has another type than `T`; `Range` as for
+    /// [`Self::send`].
     pub fn receive<T: 'static>(&self, from: usize, tag: u32) -> GmxResult<T> {
         self.check(from, tag, false)?;
         self.take(from, tag)
@@ -153,14 +172,16 @@ impl Rank {
         }
         if !self.is_main() {
             self.post(0, TAG_REDUCE, Box::new(values.to_vec()))?;
-            let all: Vec<T> = self.take(0, TAG_REDUCED)?;
-            if all.len() != values.len() {
-                return Err(GmxError::ParallelConsistency(
+            let all: Option<Vec<T>> = self.take(0, TAG_REDUCED)?;
+            return match all {
+                Some(all) if all.len() == values.len() => {
+                    values.copy_from_slice(&all);
+                    Ok(())
+                }
+                _ => Err(GmxError::ParallelConsistency(
                     "ranks combine different numbers of values".into(),
-                ));
-            }
-            values.copy_from_slice(&all);
-            return Ok(());
+                )),
+            };
         }
         let mut fits = true;
         for rank in 1..self.count() {
@@ -170,8 +191,7 @@ impl Rank {
                 values.iter_mut().zip(more).for_each(|(a, b)| *a = combine(*a, b));
             }
         }
-        // The others learn of a mismatch by the length of what they get.
-        let result = if fits { values.to_vec() } else { Vec::new() };
+        let result = fits.then(|| values.to_vec());
         for rank in 1..self.count() {
             self.post(rank, TAG_REDUCED, Box::new(result.clone()))?;
         }
@@ -234,8 +254,10 @@ impl Rank {
 ///
 /// # Errors
 /// The error of the rank with the lowest number that failed by itself; the ranks that only
-/// ended because of it do not count. `InvalidInput` for no ranks. A panic on a rank goes on
-/// in the caller once all ranks have ended.
+/// ended because of it do not count. `ParallelConsistency` also when a rank waits for a
+/// message of a rank that has ended, and when messages are left that no rank received.
+/// `InvalidInput` for no ranks. A panic on a rank goes on in the caller once all ranks have
+/// ended.
 pub fn run<R, F>(count: usize, work: F) -> GmxResult<Vec<R>>
 where
     R: Send,
@@ -245,6 +267,8 @@ where
         return Err(GmxError::InvalidInput("a run needs at least one rank".into()));
     }
     let failed = Arc::new(AtomicBool::new(false));
+    let ended: Arc<Vec<AtomicBool>> =
+        Arc::new((0..count).map(|_| AtomicBool::new(false)).collect());
     let (senders, inboxes): (Vec<_>, Vec<_>) = (0..count).map(|_| channel::<Message>()).unzip();
     let ranks: Vec<Rank> = inboxes
         .into_iter()
@@ -255,6 +279,7 @@ where
             inbox,
             kept: RefCell::default(),
             failed: Arc::clone(&failed),
+            ended: Arc::clone(&ended),
         })
         .collect();
     drop(senders);
@@ -264,7 +289,9 @@ where
         if !matches!(result, Ok(Ok(_))) {
             rank.failed.store(true, Ordering::Release);
         }
-        result
+        rank.ended[rank.id].store(true, Ordering::Release);
+        // The inbox stays until all ranks have ended: what is left in it is counted then.
+        result.map(|result| (result, Some(rank)))
     };
     let mut results = if count == 1 {
         ranks.into_iter().map(guarded).collect::<Vec<_>>()
@@ -286,7 +313,7 @@ where
                     Ok(thread) => thread.join().unwrap_or_else(Err),
                     Err(e) => {
                         failed.store(true, Ordering::Release);
-                        Ok(Err(GmxError::Internal(format!("cannot start a rank: {e}"))))
+                        Ok((Err(GmxError::Internal(format!("cannot start a rank: {e}"))), None))
                     }
                 })
                 .collect::<Vec<_>>()
@@ -297,13 +324,30 @@ where
     {
         resume_unwind(panic);
     }
-    let results: Vec<GmxResult<R>> = results.into_iter().filter_map(Result::ok).collect();
+    let (results, ranks): (Vec<GmxResult<R>>, Vec<Option<Rank>>) =
+        results.into_iter().filter_map(Result::ok).unzip();
     let own = |r: &GmxResult<R>| matches!(r, Err(e) if !matches!(e, GmxError::ParallelConsistency(m) if m == "another rank has failed"));
     let first = results.iter().position(own).or_else(|| results.iter().position(Result::is_err));
     match first {
         Some(at) => {
             Err(results.into_iter().nth(at).and_then(Result::err).unwrap_or_else(other_failed))
         }
-        None => Ok(results.into_iter().filter_map(Result::ok).collect()),
+        None => {
+            let left = |rank: &Rank| -> Option<String> {
+                let kept = rank.kept.borrow();
+                let m = match kept.first() {
+                    Some(m) => (m.from, m.tag),
+                    None => rank.inbox.try_recv().ok().map(|m| (m.from, m.tag))?,
+                };
+                Some(format!(
+                    "a message of rank {} to rank {} with tag {} was not received",
+                    m.0, rank.id, m.1
+                ))
+            };
+            match ranks.iter().flatten().find_map(left) {
+                Some(text) => Err(GmxError::ParallelConsistency(text)),
+                None => Ok(results.into_iter().filter_map(Result::ok).collect()),
+            }
+        }
     }
 }

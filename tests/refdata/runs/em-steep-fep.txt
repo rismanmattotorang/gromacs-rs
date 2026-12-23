@@ -1,0 +1,26 @@
+Steepest Descents:
+   Tolerance (Fmax)   =  1.00000e+01
+   Number of steps    =           12
+Step=    0, Dmax= 1.0e-02 nm, Epot=  1.19186e+02 Fmax= 1.03898e+03, atom= 6
+Step=    1, Dmax= 1.0e-02 nm, Epot=  6.61417e+01 Fmax= 6.66969e+02, atom= 8
+Step=    2, Dmax= 1.2e-02 nm, Epot=  8.82081e+01 Fmax= 1.63435e+03, atom= 8
+Step=    3, Dmax= 6.0e-03 nm, Epot=  5.55592e+01 Fmax= 5.11322e+02, atom= 5
+Step=    4, Dmax= 7.2e-03 nm, Epot=  6.21111e+01 Fmax= 1.06982e+03, atom= 8
+Step=    5, Dmax= 3.6e-03 nm, Epot=  5.02207e+01 Fmax= 2.94590e+02, atom= 8
+Step=    6, Dmax= 4.3e-03 nm, Epot=  5.09703e+01 Fmax= 6.48483e+02, atom= 11
+Step=    7, Dmax= 2.2e-03 nm, Epot=  4.76576e+01 Fmax= 1.98746e+02, atom= 4
+Step=    8, Dmax= 2.6e-03 nm, Epot=  4.63636e+01 Fmax= 3.70662e+02, atom= 11
+Step=    9, Dmax= 3.1e-03 nm, Epot=  4.49468e+01 Fmax= 3.20819e+02, atom= 11
+Step=   10, Dmax= 3.7e-03 nm, Epot=  4.61389e+01 Fmax= 5.45412e+02, atom= 11
+Step=   11, Dmax= 1.9e-03 nm, Epot=  4.30323e+01 Fmax= 1.32345e+02, atom= 12
+Step=   12, Dmax= 2.2e-03 nm, Epot=  4.25367e+01 Fmax= 3.00324e+02, atom= 14
+
+Energy minimization reached the maximum number of steps before the forces
+reached the requested precision Fmax < 10.
+
+writing lowest energy coordinates.
+
+Steepest Descents did not converge to Fmax < 10 in 13 steps.
+Potential Energy  =  4.2536713e+01
+Maximum force     =  3.0032379e+02 on atom 14
+Norm of force     =  1.3990186e+02

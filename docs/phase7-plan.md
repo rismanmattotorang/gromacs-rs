@@ -30,10 +30,14 @@ All can be verified here with the strict oracle on one rank; none needs special 
 | 7-9 | Workflows W4 to W7 | — | `tests/physval` | T4: free energies and a PMF within the statistical error of GROMACS's own; W7 after 6-11 |
 
 State of 7-1: steepest descent is done (`gmx mdrun` with `integrator = steep`, `-c` with the
-lowest energy, `-v` with a line for each step). In six reference runs it accepts the same steps
+lowest energy, `-v` with a line for each step). In nine reference runs it accepts the same steps
 with the same step sizes as GROMACS and tells the same texts; energies agree to 5e-6 of the
-largest term and forces to 1e-3 after 30 steps. Open: conjugate gradients and L-BFGS, which
-need the calibration named under Risks first; minimization with shells; cards.
+largest term and forces to 1e-3 after 30 steps. An independent review found five
+points (dV/dλ in the output of a free-energy minimization, a missing text, the step growth in
+single precision, a printed atom number, F-166 and F-167); all are fixed and in the reference
+runs. Open: conjugate gradients and L-BFGS, which need the calibration named under Risks first;
+minimization with shells; cards; `-c` with another format than `.gro`; walls, pulling and
+distance restraints in a minimization are untested.
 
 Order: 7-1 first (every workflow starts with a minimization, and until now inputs had to be
 minimized with GROMACS); then 7-2, 7-3, 7-5, 7-6, 7-7. 7-9 runs long and is started as soon as

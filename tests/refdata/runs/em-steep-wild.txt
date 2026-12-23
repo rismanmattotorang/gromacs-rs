@@ -1,0 +1,39 @@
+Steepest Descents:
+   Tolerance (Fmax)   =  1.00000e+01
+   Number of steps    =            5
+Step=    0, Dmax= 1.0e+00 nm, Epot= -8.13405e+03 Fmax= 9.83248e+02, atom= 388
+
+step 1: One or more water molecules can not be settled.
+Check for bad contacts and/or reduce the timestep if appropriate.
+Wrote pdb files with previous and current coordinates
+Step=    1, Dmax= 1.0e+00 nm, Epot=          inf Fmax= 0.00000e+00, atom= 1
+
+step 2: One or more water molecules can not be settled.
+Check for bad contacts and/or reduce the timestep if appropriate.
+Wrote pdb files with previous and current coordinates
+Step=    2, Dmax= 5.0e-01 nm, Epot=          inf Fmax= 0.00000e+00, atom= 1
+
+step 3: One or more water molecules can not be settled.
+Check for bad contacts and/or reduce the timestep if appropriate.
+Wrote pdb files with previous and current coordinates
+Step=    3, Dmax= 2.5e-01 nm, Epot=          inf Fmax= 0.00000e+00, atom= 1
+
+step 4: One or more water molecules can not be settled.
+Check for bad contacts and/or reduce the timestep if appropriate.
+Wrote pdb files with previous and current coordinates
+Step=    4, Dmax= 1.2e-01 nm, Epot=          inf Fmax= 0.00000e+00, atom= 1
+
+step 5: One or more water molecules can not be settled.
+Check for bad contacts and/or reduce the timestep if appropriate.
+Wrote pdb files with previous and current coordinates
+Step=    5, Dmax= 6.2e-02 nm, Epot=          inf Fmax= 0.00000e+00, atom= 1
+
+Energy minimization reached the maximum number of steps before the forces
+reached the requested precision Fmax < 10.
+
+writing lowest energy coordinates.
+
+Steepest Descents did not converge to Fmax < 10 in 6 steps.
+Potential Energy  = -8.1340493e+03
+Maximum force     =  9.8324756e+02 on atom 388
+Norm of force     =  2.4910668e+02

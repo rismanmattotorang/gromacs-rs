@@ -87,7 +87,7 @@ const FEP: usize = LambdaComponent::Fep as usize;
 /// The name that upstream gives the method in its texts.
 const NAME: &str = "Steepest Descents";
 /// A step below this size (nm) changes nothing in single precision.
-const SMALLEST_STEP: f32 = 1e-6;
+const SMALLEST_STEP: f64 = 1e-6;
 /// Width of the lines of a warning.
 const LINE_WIDTH: usize = 78;
 
@@ -281,7 +281,13 @@ impl<'a> Minimization<'a> {
             return Err(bad("Can not do energy minimization with SHAKE, use LINCS"));
         }
         let n = run.state.x.len();
-        let point = || Point { x: vec![[0.0; 3]; n], f: vec![[0.0; 3]; n], ..Point::default() };
+        // A point that was never evaluated names the first atom, as upstream's does.
+        let point = || Point {
+            x: vec![[0.0; 3]; n],
+            f: vec![[0.0; 3]; n],
+            a_fmax: Some(0),
+            ..Point::default()
+        };
         let mut search = Self {
             run,
             min: point(),
@@ -435,6 +441,8 @@ impl<'a> Minimization<'a> {
         let state = &mut run.state;
         let b = state.barostat.box_;
         let (energies, forces) = (&mut run.energies, &mut run.step_forces);
+        // Upstream's minimizers do not ask for dV/dλ (no `GMX_FORCE_DHDL`).
+        run.forces.set_lambda_derivatives(false);
         run.forces.calculate(what, ir.init_t, &b, &mut state.x, None, energies, forces)?;
         self.trial.epot = run.energies.term[F::PotentialEnergy.index()];
         self.virial = run.step_forces.virial;
@@ -578,7 +586,8 @@ impl<'a> Minimization<'a> {
             }
             std::mem::swap(&mut self.min, &mut self.trial);
             if !first {
-                self.ustep *= 1.2;
+                // In double precision, as the constant is upstream.
+                self.ustep = (f64::from(self.ustep) * 1.2) as f32;
             }
             let wanted = |every: i64| do_per_step(self.accepted, every);
             let at = self.run.intervals;
@@ -589,12 +598,15 @@ impl<'a> Minimization<'a> {
         // With a tiny force after the last step the division could be one by zero.
         if end != Some(End::Converged) {
             self.stepsize = self.ustep / self.min.fmax;
-            if count == steps || self.ustep < SMALLEST_STEP {
-                let last = count == steps;
-                let constraints = self.run.constraints.is_some();
-                let text = warning(ir.em_tol, self.min.fmax, last, constraints);
-                out.message(&text)?;
-                out.log(&text)?;
+        }
+        // Also when the last step has converged: both texts are written then.
+        if count == steps || f64::from(self.ustep) < SMALLEST_STEP {
+            let last = count == steps;
+            let constraints = self.run.constraints.is_some();
+            let text = warning(ir.em_tol, self.min.fmax, last, constraints);
+            out.message(&text)?;
+            out.log(&text)?;
+            if end != Some(End::Converged) {
                 end = Some(if last { End::Steps } else { End::StepSize });
             }
         }

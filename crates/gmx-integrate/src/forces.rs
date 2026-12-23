@@ -745,6 +745,17 @@ impl ForceCalculator {
         self.perturbation.as_ref().map_or(self.num_tempering_states, Perturbation::num_foreign)
     }
 
+    /// Whether steps with energies compute all of dV/dλ and the energies at other λ (the
+    /// default), or as upstream's minimizers, which do not set `GMX_FORCE_DHDL`, only the parts
+    /// that are not summed over threads there: the mesh, walls, pulling, the dispersion
+    /// correction and the constraints. The pairs, the listed interactions and the position
+    /// restraints then add nothing, and nothing is added for other λ.
+    pub fn set_lambda_derivatives(&mut self, all: bool) {
+        if let Some(p) = &mut self.perturbation {
+            p.derivatives = all;
+        }
+    }
+
     /// Sets λ for the next steps; at the start they are those of the run input. Without
     /// free-energy perturbation they have no effect.
     pub fn set_lambda(&mut self, lambda: &Lambdas) {
@@ -1119,13 +1130,14 @@ impl ForceCalculator {
         }
 
         listed_result?;
-        if let Some(p) = self.perturbation.as_ref().filter(|_| step.energy) {
+        let derivatives = self.perturbation.as_ref().is_none_or(|p| p.derivatives);
+        if let Some(p) = self.perturbation.as_ref().filter(|_| step.energy && derivatives) {
             self.listed_at_points(p, b, x, &pbc, energies)?;
         }
         add(&mut out.f, &self.listed.f);
         add(&mut fshift, &self.listed.fshift);
         add_listed_energies(energies, &self.listed);
-        if step.energy {
+        if step.energy && derivatives {
             for (sum, dvdl) in energies.dvdl_nonlinear.iter_mut().zip(&self.listed.dvdl) {
                 *sum += f64::from(*dvdl);
             }

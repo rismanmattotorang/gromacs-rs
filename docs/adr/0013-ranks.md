@@ -25,6 +25,9 @@ decomposition.
 - **An error on one rank ends all.** A rank that waits for a message looks every 5 ms whether
   another one failed. `ranks::run` returns the error of the failing rank, not those of the
   ranks that it stopped. Upstream ends the program with `MPI_Abort`; a library cannot.
+- **Ranks that do not agree are told.** A rank that waits for a message of a rank that has
+  ended gets an error, and a message that no rank received is an error of the run. With MPI
+  the first waits for ever and the second is lost.
 - **Threads within a rank** stay with `Team` (ADR 0010): each rank has its own.
 
 ## Consequences

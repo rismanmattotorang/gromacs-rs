@@ -114,6 +114,9 @@ pub(super) struct Perturbation {
     coulomb_cutoff: f32,
     /// Excluded pairs that must all be in the pair list: the Ewald grids act on them.
     num_exclusions: Option<usize>,
+    /// What a step with energies computes of dV/dλ and of the energies at other λ: all, or as
+    /// upstream without `GMX_FORCE_DHDL` only what is not summed over threads.
+    pub(super) derivatives: bool,
 }
 
 impl Perturbation {
@@ -162,6 +165,7 @@ impl Perturbation {
                 Vec::new()
             },
             coulomb_cutoff: constants.coulomb.cutoff,
+            derivatives: true,
             num_exclusions: (any_atom && uses_ewald)
                 .then(|| num_perturbed_exclusions(&is_perturbed, &top.excls)),
             any_atom,
@@ -270,7 +274,7 @@ impl Perturbation {
         for (to, from) in [(&mut out.coulomb, &sum.coulomb), (&mut out.vdw, &sum.vdw)] {
             to.iter_mut().zip(from).for_each(|(to, from)| *to += from);
         }
-        if !step.energy {
+        if !step.energy || !self.derivatives {
             return Ok(());
         }
         let linear = !kernel.has_soft_core();
