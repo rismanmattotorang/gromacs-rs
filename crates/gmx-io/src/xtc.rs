@@ -207,7 +207,26 @@ pub fn skip_frame(r: &mut XdrReader<'_>) -> GmxResult<Option<XtcFrameInfo>> {
     })
 }
 
+/// Bytes at the start of a frame that [`frame_info`] needs, if the frame is that long.
+pub const FRAME_INFO_BYTES: usize = HEADER_BYTES + 4 + 4 + 6 * 4 + 4 + 8;
+
+/// Header and length of the frame that starts with `head`, whose offset is 0. For files that
+/// are too large to be read at once, or still being written.
+///
+/// # Errors
+/// As [`skip_frame`]; `FileIo` if `head` is shorter than the frame and [`FRAME_INFO_BYTES`].
+pub fn frame_info(head: &[u8]) -> GmxResult<XtcFrameInfo> {
+    info_of_frame(&mut XdrReader::new(head), 0)
+}
+
 fn skip_frame_inner(r: &mut XdrReader<'_>, offset: usize) -> GmxResult<XtcFrameInfo> {
+    let info = info_of_frame(r, offset)?;
+    r.seek(offset + info.len)
+        .map_err(|_| GmxError::FileIo("unexpected end of XTC frame".to_owned()))?;
+    Ok(info)
+}
+
+fn info_of_frame(r: &mut XdrReader<'_>, offset: usize) -> GmxResult<XtcFrameInfo> {
     let (magic, natoms, step, time) = read_header(r)?;
     let short = || GmxError::FileIo("unexpected end of XTC frame".to_owned());
     // Box, then the atom count repeated at the start of the coordinate block.
@@ -234,7 +253,6 @@ fn skip_frame_inner(r: &mut XdrReader<'_>, offset: usize) -> GmxResult<XtcFrameI
         len.checked_add(padding(len)).ok_or_else(short)?
     };
     let end = r.position().checked_add(rest).ok_or_else(short)?;
-    r.seek(end).map_err(|_| short())?;
     Ok(XtcFrameInfo { offset, len: end - offset, magic, natoms, step, time })
 }
 

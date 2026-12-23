@@ -1,0 +1,37 @@
+[package]
+name = "gmx-control"
+description = "gromacs-rs control plane: jobs, live events, files and provenance over HTTP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 5
+
+# See docs/adr/0011.
+[dependencies]
+gmx-core.workspace = true
+gmx-io.workspace = true
+gmx-simd.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
+getrandom = "0.3"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+# Energies arrive as the same bits.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-stream = "0.1"
+ureq = { version = "3", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }
+
+[dev-dependencies]
+gmx-testkit.workspace = true
+
+[lints]
+workspace = true

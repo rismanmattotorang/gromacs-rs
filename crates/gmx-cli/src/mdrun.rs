@@ -488,6 +488,8 @@ impl DynamicsOutput for Files<'_> {
             let time = frame.time as f32;
             xtc::write_frame(&mut w, frame.step, time, frame.box_, x, self.precision)?;
             out.write(w.as_bytes())?;
+            // For programs that show the run while it goes on.
+            out.flush()?;
         }
         if frame.x.is_none() && frame.v.is_none() && frame.f.is_none() {
             return Ok(());

@@ -1,0 +1,20 @@
+[package]
+name = "gmx-tui"
+description = "gromacs-rs terminal console for the control plane"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 6
+
+# See docs/adr/0011.
+[dependencies]
+gmx-control.workspace = true
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+
+[lints]
+workspace = true

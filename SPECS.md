@@ -194,7 +194,7 @@ gromacs-rs/
 | `gmx-workflows` | L3 | Declarative workflows and domain packs | no | — |
 | `gmx-ml` | L4 | `MlPotential`, model bundles, ML/MM embedding, ML-DD | no | ort; tch optional |
 | `gmx-smiley` | L4 | Smiley Core client (HTTP) and optional in-process engine | no | smiley-core optional |
-| `gmx-control` | L5 | Job store, scheduler front, event bus, artefact store, provenance | no | axum, tokio, rusqlite |
+| `gmx-control` | L5 | Job store, scheduler front, live events, artefact store, provenance (ADR 0011) | no | axum, tokio, rusqlite |
 | `gmx-agent` | L5 | MCP server, tool schemas, policy and budget engine | no | rmcp, schemars |
 | `gmx-py` | L6 | PyO3 bindings | no | pyo3 |
 | `gmx-cli` | L6 | `gmx` multiplexer, GROMACS-compatible flags | no | clap |
@@ -352,7 +352,7 @@ Tools (MCP via `rmcp`, mirrored as HTTP): `system.prepare`, `topology.validate`,
 | GET | `/v1/budget` · `/v1/audit` | Budget state, audit log |
 | POST | `/mcp` | MCP streamable-HTTP endpoint |
 
-State is a local SQLite database plus a content-addressed artefact directory. Authentication: loopback-only by default; bearer token and TLS required for any non-loopback bind.
+State is a local SQLite database plus a content-addressed artefact directory. Authentication: a bearer token for every request, also on the loopback device, which other users of a login node share; TLS required for any non-loopback bind, and until it exists such a bind is refused (ADR 0011). Files enter through `POST /v1/artefacts` and are named by hash.
 
 ### 9.2 `gmx-studio` (web and desktop)
 

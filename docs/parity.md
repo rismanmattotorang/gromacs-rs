@@ -85,4 +85,5 @@ files is `PORTING.toml`; this page is the human summary. Last updated 2026-12-22
 | everything else | — | not started | | see SPECS §15 |
 
 New in gromacs-rs (no upstream counterpart): `gmx-core::sum` (reproducible fixed-shape
-`f64` reduction, rule R6), `gmx-core::error`, `gmx-core::precision`.
+`f64` reduction, rule R6), `gmx-core::error`, `gmx-core::precision`, the control plane
+`gmx-control` with the terminal console `gmx-tui` (ADR 0011).

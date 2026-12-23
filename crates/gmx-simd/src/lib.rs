@@ -87,6 +87,17 @@ impl Level {
         Self(Kind::Native(pulp::Arch::new()))
     }
 
+    /// A short name for people.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match (self.0, self.width()) {
+            (Kind::Scalar, _) => "scalar",
+            (_, 16) => "vectors of 512 bits",
+            (_, 8) => "vectors of 256 bits",
+            _ => "vectors of 128 bits",
+        }
+    }
+
     /// The instructions for vectors of 512 bits, at a level that has them.
     #[cfg(target_arch = "x86_64")]
     #[must_use]
