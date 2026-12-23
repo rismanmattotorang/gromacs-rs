@@ -49,7 +49,12 @@ fn forces_energy_and_virial_are_those_of_the_processor() {
     on_all(|device| {
         let mut g = Gen::new(0x5501);
         for (round, n) in GRIDS.into_iter().chain(GRIDS).enumerate() {
-            let size = n.map(|n| 0.11 * n as f32);
+            // The second time the grid is so coarse that its shortest waves count.
+            let spacing = if round < 10 { 0.11 } else { 0.35 };
+            let size = n.map(|n| spacing * n as f32);
+            // There the place of an atom on the grid counts more. The card rounds it in another
+            // way when it computes it in a tilted box, by up to 3e-5 of a grid spacing.
+            let limit = if round < 10 { 5e-6 } else { 6e-5 };
             let mut b = boxes::rectangular(size[0], size[1], size[2]);
             if round % 3 == 2 {
                 b[1][0] = 0.3 * size[0];
@@ -91,7 +96,7 @@ fn forces_energy_and_virial_are_those_of_the_processor() {
                 let out = out.finish(&mut f).unwrap();
                 f.iter_mut().flatten().for_each(|v| *v -= 1.0);
                 let off = difference(&f, &want);
-                assert!(off < 5e-6, "{n:?}: forces differ by {off}");
+                assert!(off < limit, "{n:?}: forces differ by {off}");
                 let Some(out) = out else {
                     assert!(!energy);
                     continue;
@@ -108,7 +113,7 @@ fn forces_energy_and_virial_are_those_of_the_processor() {
             let f = stream.read(card.forces().unwrap()).unwrap();
             let f = f.wait(&stream.submit().unwrap()).unwrap();
             let off = difference(&f, &want);
-            assert!(off < 5e-6, "{n:?}: forces that stay differ by {off}");
+            assert!(off < limit, "{n:?}: forces that stay differ by {off}");
         }
     });
 }
