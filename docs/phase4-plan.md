@@ -83,6 +83,26 @@ Splines, the solver and SETTLE work on several atoms, grid points or molecules a
 the same operations for each as before: splines and SETTLE stay T0. The team of threads stays
 awake during a step, and atoms are sorted by slabs of the grid (ADR 0010).
 
+With `cargo xtask bench`, which runs both programs in turn and takes the fastest of three runs.
+GROMACS runs with one rank and with one rank per core, and the faster one counts. The systems are
+the water above (21,087 atoms) and a small protein in water (4,684 atoms, bonds to hydrogen
+constrained). 2026-12-23, Intel Xeon 2.1 GHz with AVX-512, four cores:
+
+| System | Threads | Port, ms per step | Production C++ | Speed | p |
+|---|---:|---:|---:|---:|---:|
+| water | 1 | 15.6 | 11.7 | 0.75× | 0.93 |
+| water | 2 | 9.1 | 6.2 | 0.69× | 0.92 |
+| water | 4 | 5.2 | 3.1 | 0.60× | 0.91 |
+| protein | 1 | 3.68 | 3.00 | 0.81× | 0.92 |
+| protein | 4 | 1.93 | 0.97 | 0.50× | 0.91 |
+
+p is the share of the time of GROMACS in arithmetic that the port can at best equal (forces, mesh,
+virtual sites, update, constraints, kinetic energy). With p between 0.91 and 0.93, a program that
+needed no time for all the rest would be at most 1.10 times as fast, so on one machine without a
+graphics card a claim beyond that is ruled out (R10). P1 to P3 themselves have not been run: their
+input files are published by the Max Planck Institute for Multidisciplinary Sciences and are
+expected in `target/bench/systems`.
+
 ## Units
 
 | # | Unit | Upstream | Crate | Verification |
@@ -94,8 +114,8 @@ awake during a step, and atoms are sorted by slabs of the grid (ADR 0010).
 | 4-4 | Vector code for spreading, solving and gathering (**done** for spreading and gathering, with code that the compiler turns into vectors, and for the solver) | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
 | 4-5 | Vector code for bonds, angles, dihedrals; LINCS, SETTLE (**done** for SETTLE) | `listed_forces/bonded.cpp`, `mdlib/lincs.cpp`, `settle.cpp` | `gmx-simd`, `gmx-bonded`, `gmx-constraints` | T1 against Phase 3; residuals of constraints |
 | 4-6 | Threads: tasks of a step, balanced pair lists, force buffers, reductions; `-ntomp`; always reproducible, ADR 0010 (**done** for pair lists, short-range forces, PME and SETTLE; open: bonded forces, LINCS, update) | `nbnxm/pairlist.cpp` (balancing), `mdlib/threaded_force_reduction`, `mdlib/lincs.cpp` | `gmx-parallel` | C6: the same bits for 1 to N threads |
-| 4-7 | Benchmarks P0, P1–P3 as `cargo xtask bench`; value of p | — | `xtask` | an idle machine; the build is named |
-| 4-8 | Control plane v1 and terminal interface | — | `gmx-control`, `gmx-tui` | SPECS §10 |
+| 4-7 | Benchmarks P0, P1–P3 as `cargo xtask bench`; value of p (command **done**; the input files of P1 to P3 are missing) | — | `xtask` | an idle machine; the build is named |
+| 4-8 | Control plane v1 and terminal interface, ADR 0011 (**done**) | — | `gmx-control`, `gmx-tui` | SPECS §9; runs that are stopped, branched and followed give the same bits |
 
 Order: 4-1 and 4-2 together (nine tenths of the time), then 4-3 and 4-4, then 4-6, then
 4-5. 4-7 runs after every unit; 4-8 does not depend on the others.

@@ -74,6 +74,7 @@ cargo xtask vendors fetch [--all | NAME…]    # pinned sources into vendors/ (d
 cargo xtask oracle build                     # strict C++ GROMACS (-ffp-contract=off), ~25 min once
 cargo xtask oracle build <none|double|production>  # further builds: calibration of tolerances, benchmarks
 cargo xtask oracle status
+cargo xtask bench <P1|P2|P3|FILE.tpr>        # whole runs against the production build (docs/phase4-plan.md)
 cargo xtask calibrate                        # C++ against C++ and the port, ~11 min (docs/tolerance-calibration.md)
 cargo xtask check all                        # layering, unsafe policy, PORTING.toml
 cargo xtask validate F0 [--no-oracle]        # the foundation gate: fmt, checks, clippy, tests, docs

@@ -56,6 +56,11 @@ fn source_commit(ctx: &Ctx) -> Option<String> {
     capture(&ctx.oracle_src(), "git", &["rev-parse", "HEAD"]).ok().map(|s| s.trim().to_owned())
 }
 
+/// The commit that the oracle is built from.
+pub(crate) fn pinned_commit(ctx: &Ctx) -> Res<String> {
+    vendors::gromacs_commit(ctx)
+}
+
 /// Configure and build `libgromacs` and the `gmx` binary from the pinned source.
 pub(crate) fn build(ctx: &Ctx) -> Res {
     build_in(ctx, &ctx.oracle_build(), &[])?;
