@@ -27,7 +27,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-parallel L0    teams of threads (`rayon`); their number never changes a result; ranks that pass messages (`ranks`)
                gmx-fft      L1    Fourier transforms of real grids: `rustfft`, and a reference
                gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3), also on graphics cards (`mdrun -pme gpu`)
-               gmx-domdec   L1    domain decomposition: the unit cell and the grid of cells for a number of ranks (Phase 6 in progress; update groups are in gmx-constraints)
+               gmx-domdec   L1    domain decomposition: the unit cell, the reach of interactions and the smallest cell, the grid of cells for a number of ranks (Phase 6 in progress; update groups are in gmx-constraints, the whole set-up in gmx-integrate::domain_setup)
                gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE, LINCS, all together, virtual sites; the first and third on graphics cards
                gmx-integrate L2   leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output; steps on graphics cards (`mdrun -update gpu`); energy minimization by steepest descent
                gmx-prep     L3   preparation of runs: topologies, parameters, `grompp`

@@ -655,6 +655,7 @@ dependencies = [
  "gmx-bonded",
  "gmx-constraints",
  "gmx-core",
+ "gmx-domdec",
  "gmx-io",
  "gmx-nbnxm",
  "gmx-parallel",

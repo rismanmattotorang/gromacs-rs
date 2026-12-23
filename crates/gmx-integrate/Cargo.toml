@@ -15,6 +15,7 @@ layer = 2
 gmx-accel.workspace = true
 gmx-bonded.workspace = true
 gmx-constraints.workspace = true
+gmx-domdec.workspace = true
 gmx-core.workspace = true
 gmx-parallel.workspace = true
 gmx-io.workspace = true

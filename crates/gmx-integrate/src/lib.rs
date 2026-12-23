@@ -22,6 +22,7 @@ mod card;
 pub mod com;
 pub mod coupling;
 pub mod deform;
+pub mod domain_setup;
 pub mod dynamics;
 pub mod energy;
 pub mod expanded;

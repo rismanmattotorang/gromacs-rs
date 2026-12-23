@@ -1595,8 +1595,8 @@ upstream = ["src/gromacs/domdec/domdec_setup.cpp", "src/gromacs/mdlib/perf_est.c
 symbols = ["factorize", "comm_box_frac", "inhomogeneous_z", "comm_pme_cost_vol", "comm_cost_est", "assign_factors", "optimizeDDCells", "getDDGridSetupCellSizeLimit", "set_dd_dim", "count_bonded_distances", "gmx_pme_check_restrictions", "minimalPmeGridSize"]
 tolerance = "T0"
 status = "verified"
-tests = ["crates/gmx-domdec/tests/grid.rs"]
-note = "the grid for a given smallest cell and cut-off; these two are read from upstream's log in the test until DDSystemInfo is ported; guess_npme is not ported"
+tests = ["crates/gmx-domdec/tests/grid.rs", "crates/gmx-integrate/tests/domain_setup.rs"]
+note = "the grid for a given smallest cell and cut-off, which gmx-domdec::system gives; guess_npme is not ported"
 
 [[item]]
 rust = "crates/gmx-constraints/src/update_groups.rs"
@@ -1615,6 +1615,15 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_cell_size.rs"]
 note = "virtual sites are placed by a function of the caller, because gmx-constraints is on the same layer"
+
+[[item]]
+rust = "crates/gmx-domdec/src/system.rs"
+upstream = ["src/gromacs/domdec/domdec.cpp", "src/gromacs/domdec/utility.h"]
+symbols = ["getSystemInfo", "setupUpdateGroups", "moleculesAreAlwaysWhole", "multi_body_bondeds_count", "atomToAtomIntoDomainToDomainCutoff"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-domdec/tests/system.rs", "crates/gmx-integrate/tests/domain_setup.rs"]
+note = "without the rate of box deformation; gmx-integrate::domain_setup puts it together with the update groups, the displacement of atoms, the bonded distances and the range of constraints"
 
 [[item]]
 rust = "crates/gmx-domdec/src/unit_cell.rs"
