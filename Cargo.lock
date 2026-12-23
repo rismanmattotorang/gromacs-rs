@@ -694,6 +694,7 @@ dependencies = [
  "gmx-cli",
  "gmx-constraints",
  "gmx-core",
+ "gmx-domdec",
  "gmx-fft",
  "gmx-integrate",
  "gmx-io",

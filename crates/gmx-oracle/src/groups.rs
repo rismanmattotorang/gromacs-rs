@@ -25,6 +25,14 @@ unsafe extern "C" {
         reason: *mut c_char,
     ) -> c_int;
     fn gmxo_constraint_range(tpr: *const c_char, range: *mut f32) -> c_int;
+    fn gmxo_bonded_distances(
+        tpr: *const c_char,
+        check_all: c_int,
+        two_body: *mut f32,
+        multi_body: *mut f32,
+        text_size: c_int,
+        text: *mut c_char,
+    ) -> c_int;
     fn gmxo_min_cell_displacement(
         tpr: *const c_char,
         use_groups: c_int,
@@ -151,4 +159,32 @@ pub fn constraint_range(tpr: &Path) -> GmxResult<f32> {
     } else {
         Err(api("GROMACS failed to find the range of constraints"))
     }
+}
+
+/// The longest distances in bonded interactions of two and of more atoms for the positions
+/// of a run input file, and what the log says about them (`dd_bonded_cg_distance`); `None`
+/// where upstream ends with an error.
+///
+/// # Errors
+/// The path is not one for C.
+pub fn bonded_distances(tpr: &Path, check_all: bool) -> GmxResult<Option<(f32, f32, String)>> {
+    let tpr = c_path(tpr)?;
+    let _guard = serial();
+    let (mut two, mut multi) = (0.0_f32, 0.0_f32);
+    let mut text = vec![0_u8; 1024];
+    // SAFETY: the path is NUL-terminated, the results are one number each, and the text has
+    // the length that is passed.
+    let status = unsafe {
+        gmxo_bonded_distances(
+            tpr.as_ptr(),
+            c_int::from(check_all),
+            &raw mut two,
+            &raw mut multi,
+            text.len() as c_int,
+            text.as_mut_ptr().cast(),
+        )
+    };
+    let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+    let text = String::from_utf8_lossy(&text[..end]).into_owned();
+    Ok((status == 0).then_some((two, multi, text)))
 }

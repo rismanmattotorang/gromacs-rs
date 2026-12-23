@@ -23,6 +23,7 @@ gmx-topology.workspace = true
 gmx-bonded.workspace = true
 gmx-cli.workspace = true
 gmx-constraints.workspace = true
+gmx-domdec.workspace = true
 gmx-integrate.workspace = true
 gmx-nbnxm.workspace = true
 gmx-fft.workspace = true

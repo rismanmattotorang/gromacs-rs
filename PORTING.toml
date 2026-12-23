@@ -1608,6 +1608,15 @@ tests = ["crates/gmx-oracle/tests/differential_update_groups.rs"]
 note = "the groups, the reason why there are none, and the largest radius; nothing uses them yet but the tests (the domain decomposition will)"
 
 [[item]]
+rust = "crates/gmx-domdec/src/bonded_distance.rs"
+upstream = ["src/gromacs/domdec/computemultibodycutoffs.cpp"]
+symbols = ["update_max_bonded_distance", "distanceSquared", "bonded_cg_distance_mol", "bonded_distance_intermol", "moltypeHasVsite", "getWholeMoleculeCoordinates", "dd_bonded_cg_distance", "dd_check_ftype", "inputrecExclForces"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_cell_size.rs"]
+note = "virtual sites are placed by a function of the caller, because gmx-constraints is on the same layer"
+
+[[item]]
 rust = "crates/gmx-domdec/src/unit_cell.rs"
 upstream = ["src/gromacs/domdec/box.cpp"]
 symbols = ["set_tric_dir", "low_set_ddbox", "calc_pos_av_stddev", "set_ddbox_MpiComm", "get_ddbox"]

@@ -6,10 +6,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use gmx_constraints::update_groups::groupings;
-use gmx_constraints::{RangeSettings, constraint_range};
+use gmx_constraints::{RangeSettings, VirtualSites, constraint_range};
+use gmx_domdec::bonded_distance::bonded_distances;
 use gmx_integrate::verlet_buffer::min_cell_size_for_atom_displacement;
 use gmx_io::tpr;
-use gmx_oracle::groups::{constraint_range as their_constraint_range, min_cell_for_displacement};
+use gmx_oracle::groups::{
+    bonded_distances as their_bonded_distances, constraint_range as their_constraint_range,
+    min_cell_for_displacement,
+};
 use gmx_testkit::{Gen, refdata};
 use gmx_topology::{IParams, InteractionFunction as F};
 
@@ -238,4 +242,93 @@ fn ranges_of_constraints_are_those_of_upstream() {
     );
     assert!(positive > 100 && perturbed > 30 && cut_short > 20 && most > 1.0, "{positive} {most}");
     assert!(densely > 10, "{densely}");
+}
+
+/// The longest distances in bonded interactions for all run inputs of the reference data, as
+/// they are and with atoms moved by box vectors, without periodicity, with periodic
+/// molecules, and with electrostatics for which exclusions bring no forces.
+#[test]
+fn bonded_distances_are_those_of_upstream() {
+    let dir = std::env::temp_dir().join(format!("gmx-bonded-distance-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let changed = dir.join("changed.tpr");
+    let mut g = Gen::new(0x6205);
+    let (mut cases, mut refused, mut multi, mut exclusion, mut texts) = (0, 0, 0, 0, 0);
+    for folder in ["tpr", "ranks", "runs"] {
+        let mut paths: Vec<_> = std::fs::read_dir(refdata::path(folder))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "tpr"))
+            .collect();
+        paths.sort();
+        for original in paths {
+            let Ok(base) = tpr::read_file(&original) else { continue };
+            if base.mtop.is_none() || base.state.x.is_none() || base.ir.is_none() {
+                continue;
+            }
+            for round in 0..6 {
+                let mut input = base.clone();
+                let path = if round == 0 {
+                    &original
+                } else {
+                    let ir = input.ir.as_mut().unwrap();
+                    match round {
+                        2 => ir.periodic_mols = true,
+                        3 if ir.pbc_type == 0 => ir.pbc_type = 1,
+                        4 => ir.coulombtype = g.pick(&[0, 1, 3, 7]),
+                        _ => {}
+                    }
+                    // Atoms in other periodic images, most of them near their molecule.
+                    if ir.pbc_type != 1 {
+                        let b = input.state.box_;
+                        for x in input.state.x.as_mut().unwrap() {
+                            if g.chance(0.3) {
+                                for v in b {
+                                    let k = g.pick(&[-1.0_f32, 0.0, 0.0, 1.0]);
+                                    for d in 0..3 {
+                                        x[d] += k * v[d];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tpr::write_file(&changed, &input, "test").unwrap();
+                    &changed
+                };
+                let (ir, mtop) = (input.ir.as_ref().unwrap(), input.mtop.as_ref().unwrap());
+                let x = input.state.x.as_ref().unwrap();
+                for check_all in [true, false] {
+                    let what = format!("{}, round {round}, all {check_all}", original.display());
+                    let mut sites = |kind: usize, x: &mut [gmx_core::RVec]| {
+                        let molt = &mtop.moltype[kind];
+                        VirtualSites::new(&molt.ilist, &mtop.ffparams.iparams, x.len())?
+                            .construct_positions(x, None)
+                    };
+                    let ours =
+                        bonded_distances(mtop, ir, x, &input.state.box_, check_all, &mut sites);
+                    let theirs = their_bonded_distances(path, check_all).expect(&what);
+                    match (ours, theirs) {
+                        (Ok(ours), Some((two, many, text))) => {
+                            assert_eq!(ours.log(), text, "{what}");
+                            let (r2, rm) = ours.radii();
+                            assert_eq!(r2.to_bits(), two.to_bits(), "{what}: {r2} {two}");
+                            assert_eq!(rm.to_bits(), many.to_bits(), "{what}: {rm} {many}");
+                            cases += 1;
+                            multi += usize::from(rm > 0.0);
+                            exclusion += usize::from(
+                                ours.two_body.is_some_and(|d| d.function.is_none() && d.r > 0.0),
+                            );
+                            texts += usize::from(ours.log().lines().count() == 3);
+                        }
+                        (Err(_), None) => refused += 1,
+                        (ours, theirs) => panic!("{what}: {ours:?} {theirs:?}"),
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&changed);
+    std::fs::remove_dir(&dir).unwrap();
+    eprintln!("{cases} cases, {refused} refused, {multi} multi, {exclusion} by exclusions");
+    assert!(cases > 1000 && multi > 500 && exclusion > 50 && texts > 500, "{cases} {multi}");
 }

@@ -80,9 +80,9 @@ The update groups (`mdlib/updategroups.cpp`) are in `gmx-constraints::update_gro
 agree bit for bit with GROMACS, radius included.
 The limit of the cell from the displacement of atoms (`minCellSizeForAtomDisplacement`) is in
 `gmx-integrate::verlet_buffer` and the range of P-LINCS (`constr_r_max`) in
-`gmx-constraints::constraint_range`, both also bit for bit.
-Open: the rest of the smallest cell and the cut-off (`DDSystemInfo`: the largest distances in
-bonded interactions, and putting the limits together), the
+`gmx-constraints::constraint_range`, and the longest distances in bonded interactions
+(`dd_bonded_cg_distance`) in `gmx-domdec::bonded_distance`, all also bit for bit.
+Open: putting these limits together to the smallest cell and the cut-off (`DDSystemInfo`), the
 number of ranks for PME when it is not given (`guess_npme`), and the sizes of the cells with
 the number of pulses (`cellsizes.cpp`).
 

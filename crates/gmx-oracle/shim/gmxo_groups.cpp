@@ -12,6 +12,8 @@
 #include <variant>
 #include <vector>
 
+#include "gromacs/domdec/computemultibodycutoffs.h"
+#include "gromacs/domdec/options.h"
 #include "gromacs/fileio/tpxio.h"
 #include "gromacs/mdlib/calc_verletbuf.h"
 #include "gromacs/mdlib/constraintrange.h"
@@ -22,6 +24,8 @@
 #include "gromacs/topology/topology.h"
 #include "gromacs/utility/fatalerror.h"
 #include "gromacs/utility/logger.h"
+#include "gromacs/utility/loggerbuilder.h"
+#include "gromacs/utility/stringstream.h"
 
 namespace
 {
@@ -157,6 +161,52 @@ extern "C"
             gmx_mtop_t mtop;
             read_tpx_state(tpr, &ir, &state, &mtop);
             *range = gmx::constr_r_max(gmx::MDLogger(), &mtop, &ir);
+            return 0;
+        }
+        catch (const FatalError&)
+        {
+            return -1;
+        }
+        catch (const std::exception&)
+        {
+            return -1;
+        }
+    }
+
+    //! The longest distances in bonded interactions of two and of more atoms at the start
+    //! (`dd_bonded_cg_distance`), and what the log says. Returns 0, or -1 for an exception.
+    int gmxo_bonded_distances(const char* tpr,
+                              int         checkAll,
+                              float*      twoBody,
+                              float*      multiBody,
+                              int         textSize,
+                              char*       text)
+    {
+        gmx_set_error_handler(throwFatal);
+        try
+        {
+            t_inputrec ir;
+            t_state    state;
+            gmx_mtop_t mtop;
+            read_tpx_state(tpr, &ir, &state, &mtop);
+            real r2b = 0;
+            real rmb = 0;
+            gmx::StringOutputStream log;
+            gmx::LoggerBuilder      builder;
+            builder.addTargetStream(gmx::MDLogger::LogLevel::Info, &log);
+            const gmx::LoggerOwner owner = builder.build();
+            dd_bonded_cg_distance(owner.logger(),
+                                  mtop,
+                                  ir,
+                                  state.x,
+                                  state.box,
+                                  checkAll != 0 ? gmx::DDBondedChecking::All
+                                                : gmx::DDBondedChecking::ExcludeZeroLimit,
+                                  &r2b,
+                                  &rmb);
+            *twoBody   = r2b;
+            *multiBody = rmb;
+            std::snprintf(text, textSize, "%s", log.toString().c_str());
             return 0;
         }
         catch (const FatalError&)
