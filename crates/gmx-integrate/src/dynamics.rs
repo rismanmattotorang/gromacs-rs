@@ -162,7 +162,7 @@ pub enum Notice {
 
 /// Receives the output of a run. All methods do nothing unless they are implemented.
 #[allow(unused_variables)]
-pub trait DynamicsOutput {
+pub trait DynamicsOutput: Send {
     /// Positions, velocities and forces at an output step.
     ///
     /// # Errors
@@ -616,6 +616,7 @@ impl Default for DynamicsOptions {
 #[derive(Debug)]
 pub struct Dynamics<'a> {
     cycles: Arc<WallCycles>,
+    team: Arc<Team>,
     pair_lists: String,
     ir: &'a InputRec,
     mtop: &'a Mtop,
@@ -918,6 +919,7 @@ impl<'a> Dynamics<'a> {
             ));
         }
         Ok(Self {
+            team,
             ir,
             mtop,
             options,
@@ -1328,6 +1330,11 @@ impl<'a> Dynamics<'a> {
     /// When the energy is not finite, constraints fail too often or a box is not usable,
     /// and those of `out`. The run cannot go on after that.
     pub fn step(&mut self, stop: bool, out: &mut dyn DynamicsOutput) -> GmxResult<bool> {
+        let team = Arc::clone(&self.team);
+        team.enter(|| self.step_with_team(stop, out))
+    }
+
+    fn step_with_team(&mut self, stop: bool, out: &mut dyn DynamicsOutput) -> GmxResult<bool> {
         let ir = self.ir;
         if ir.nsteps >= 0 && self.steps_done > ir.nsteps {
             return Ok(false);

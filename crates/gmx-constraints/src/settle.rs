@@ -48,6 +48,8 @@ use std::sync::Arc;
 use gmx_core::pbc::Pbc;
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_parallel::Team;
+use gmx_simd::real::{MAX_WIDTH, Real, Vector};
+use gmx_simd::{Level, Simd, WithSimd};
 use gmx_topology::{IParams, InteractionFunction, Mtop};
 
 /// Parameters of one water model for SETTLE (`SettleParameters`).
@@ -74,11 +76,6 @@ pub struct SettleParameters {
 #[inline]
 fn d(v: f32) -> f64 {
     f64::from(v)
-}
-
-#[inline]
-fn invsqrt(x: f32) -> f32 {
-    1.0 / x.sqrt()
 }
 
 /// `invertMatrix`: inverse of a 3×3 matrix by cofactors.
@@ -366,23 +363,35 @@ struct Moved {
     failed: bool,
 }
 
-/// Constrains one molecule with the reference positions `x` and the updated ones `xprime`.
+/// What [`settle`] computes for one molecule, or for one in each element of vectors.
+struct Solution<T> {
+    /// Displacements of O, H and H.
+    dx: [[T; 3]; 3],
+    /// `1 - sin²` of the angle out of the plane: a molecule is too distorted when it is not
+    /// above [`ALMOST_ZERO`].
+    flatness: T,
+}
+
+const ALMOST_ZERO: f32 = 1e-12;
+
+/// Constrains a molecule: vectors from O to H and H for the reference positions, and for the
+/// updated ones.
 #[inline(always)]
 #[allow(clippy::inline_always)]
-fn settle(p: &SettleParameters, pbc: Option<&Pbc>, x: [RVec; 3], xprime: [RVec; 3]) -> Moved {
-    let (wh, rc, ra, rb, irc2) = (p.wh, p.rc, p.ra, p.rb, p.irc2);
-    let almost_zero = 1e-12_f32;
-    let x_ow1 = x[0];
-    let dist21 = dx(pbc, x[1], x_ow1);
-    let dist31 = dx(pbc, x[2], x_ow1);
-    let doh2 = dx(pbc, xprime[1], xprime[0]);
-    let doh3 = dx(pbc, xprime[2], xprime[0]);
+fn settle<T: Real>(
+    p: &SettleParameters,
+    [dist21, dist31]: [[T; 3]; 2],
+    [doh2, doh3]: [[T; 3]; 2],
+) -> Solution<T> {
+    let c = |v: f32| dist21[0].splat(v);
+    let invsqrt = |v: T| c(1.0) / v.sqrt();
+    let (wh, rc, ra, rb, irc2) = (c(p.wh), c(p.rc), c(p.ra), c(p.rb), c(p.irc2));
 
     // Only distances are used, never the centre of mass: this keeps systematic
     // rounding out of the oxygen velocity.
-    let mut a1 = [0.0_f32; 3];
-    let mut b1 = [0.0_f32; 3];
-    let mut c1 = [0.0_f32; 3];
+    let mut a1 = [c(0.0); 3];
+    let mut b1 = [c(0.0); 3];
+    let mut c1 = [c(0.0); 3];
     for k in 0..3 {
         a1[k] = -(doh2[k] + doh3[k]) * wh;
     }
@@ -411,31 +420,30 @@ fn settle(p: &SettleParameters, pbc: Option<&Pbc>, x: [RVec; 3], xprime: [RVec; 
     let trns2 = [yaksxd * axlng, yaksyd * aylng, yakszd * azlng];
     let trns3 = [zaksxd * axlng, zaksyd * aylng, zakszd * azlng];
 
-    let mut b0d = [0.0_f32; 2];
-    let mut c0d = [0.0_f32; 2];
+    let mut b0d = [c(0.0); 2];
+    let mut c0d = [c(0.0); 2];
     for k in 0..2 {
         b0d[k] = trns1[k] * dist21[0] + trns2[k] * dist21[1] + trns3[k] * dist21[2];
         c0d[k] = trns1[k] * dist31[0] + trns2[k] * dist31[1] + trns3[k] * dist31[2];
     }
     let a1d_z = trns1[2] * a1[0] + trns2[2] * a1[1] + trns3[2] * a1[2];
-    let mut b1d = [0.0_f32; 3];
-    let mut c1d = [0.0_f32; 3];
+    let mut b1d = [c(0.0); 3];
+    let mut c1d = [c(0.0); 3];
     for k in 0..3 {
         b1d[k] = trns1[k] * b1[0] + trns2[k] * b1[1] + trns3[k] * b1[2];
         c1d[k] = trns1[k] * c1[0] + trns2[k] * c1[1] + trns3[k] * c1[2];
     }
 
     let sinphi = a1d_z * invsqrt(ra * ra);
-    let mut tmp2 = 1.0_f32 - sinphi * sinphi;
+    let mut tmp2 = c(1.0) - sinphi * sinphi;
     // Close to or beyond zero: a severely distorted molecule. The maximum lets the
     // loop continue; the caller is told through the return value.
-    let failed = tmp2 <= almost_zero;
-    // std::max: keeps tmp2 when it is NaN.
-    tmp2 = if tmp2 < almost_zero { almost_zero } else { tmp2 };
+    let flatness = tmp2;
+    tmp2 = tmp2.at_least(c(ALMOST_ZERO));
     let tmp = invsqrt(tmp2);
     let cosphi = tmp2 * tmp;
     let sinpsi = (b1d[2] - c1d[2]) * irc2 * tmp;
-    tmp2 = 1.0_f32 - sinpsi * sinpsi;
+    tmp2 = c(1.0) - sinpsi * sinpsi;
     let cospsi = tmp2 * invsqrt(tmp2);
 
     let a2d_y = ra * cosphi;
@@ -452,23 +460,104 @@ fn settle(p: &SettleParameters, pbc: Option<&Pbc>, x: [RVec; 3], xprime: [RVec; 
     tmp2 = al2be2 - gamma * gamma;
     let sinthe = (alpha * gamma - beta * tmp2 * invsqrt(tmp2)) * invsqrt(al2be2 * al2be2);
 
-    tmp2 = 1.0_f32 - sinthe * sinthe;
+    tmp2 = c(1.0) - sinthe * sinthe;
     let costhe = tmp2 * invsqrt(tmp2);
 
     let a3d = [-a2d_y * sinthe, a2d_y * costhe, a1d_z];
     let b3d = [b2d_x * costhe - b2d_y * sinthe, b2d_x * sinthe + b2d_y * costhe, b1d[2]];
     let c3d = [-b2d_x * costhe - c2d_y * sinthe, -b2d_x * sinthe + c2d_y * costhe, c1d[2]];
 
-    let back = |t: &RVec, q: &RVec| t[0] * q[0] + t[1] * q[1] + t[2] * q[2];
+    let back = |t: &[T; 3], q: &[T; 3]| t[0] * q[0] + t[1] * q[1] + t[2] * q[2];
     let a3 = [back(&trns1, &a3d), back(&trns2, &a3d), back(&trns3, &a3d)];
     let b3 = [back(&trns1, &b3d), back(&trns2, &b3d), back(&trns3, &b3d)];
     let c3 = [back(&trns1, &c3d), back(&trns2, &c3d), back(&trns3, &c3d)];
 
-    let difference = |a: RVec, b: RVec| std::array::from_fn(|k| a[k] - b[k]);
-    Moved {
-        dx: [difference(a3, a1), difference(b3, b1), difference(c3, c1)],
-        dist: [dist21, dist31],
-        failed,
+    let difference = |a: [T; 3], b: [T; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    Solution { dx: [difference(a3, a1), difference(b3, b1), difference(c3, c1)], flatness }
+}
+
+/// Constrains some of the molecules, as many at a time as there are elements in a vector.
+struct Molecules<'a> {
+    p: &'a SettleParameters,
+    pbc: Option<&'a Pbc>,
+    /// The atoms O, H and H.
+    atoms: [&'a [usize]; 3],
+    x: &'a [RVec],
+    xprime: &'a [RVec],
+    moved: &'a mut [Moved],
+}
+
+/// Vectors from the atoms `from` to the atoms `to`.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn bonds<S: Simd>(
+    simd: S,
+    pbc: Option<&Pbc>,
+    short: Vector<S>,
+    x: &[RVec],
+    from: &[usize; MAX_WIDTH],
+    to: &[usize; MAX_WIDTH],
+) -> [Vector<S>; 3] {
+    let mut d = [[0.0_f32; MAX_WIDTH]; 3];
+    for (l, (&a, &b)) in to.iter().zip(from).enumerate() {
+        let (a, b) = (x[a], x[b]);
+        (0..3).for_each(|k| d[k][l] = a[k] - b[k]);
+    }
+    let v = d.map(
+        #[inline(always)]
+        |d| Vector::load(simd, &d),
+    );
+    if (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).all_less_than(short) {
+        return v;
+    }
+    for (l, (&a, &b)) in to.iter().zip(from).enumerate() {
+        let shortest = dx(pbc, x[a], x[b]);
+        (0..3).for_each(|k| d[k][l] = shortest[k]);
+    }
+    d.map(
+        #[inline(always)]
+        |d| Vector::load(simd, &d),
+    )
+}
+
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn arrays<S: Simd>(v: [Vector<S>; 3]) -> [[f32; MAX_WIDTH]; 3] {
+    [v[0].to_array(), v[1].to_array(), v[2].to_array()]
+}
+
+#[allow(clippy::inline_always)]
+impl WithSimd for Molecules<'_> {
+    type Output = ();
+
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, simd: S) {
+        let Self { p, pbc, atoms, x, xprime, moved } = self;
+        let width = Vector::<S>::WIDTH.min(MAX_WIDTH);
+        let short = Vector::new(simd, pbc.map_or(f32::INFINITY, Pbc::unshifted_length2));
+        for (group, moved) in moved.chunks_mut(width).enumerate() {
+            // The last molecule fills what is left of the vectors.
+            let last = group * width + moved.len() - 1;
+            let [o, h2, h3]: [[usize; MAX_WIDTH]; 3] =
+                atoms.map(|a| std::array::from_fn(|l| a[(group * width + l).min(last)]));
+            let dist = [bonds(simd, pbc, short, x, &o, &h2), bonds(simd, pbc, short, x, &o, &h3)];
+            let updated = [
+                bonds(simd, pbc, short, xprime, &o, &h2),
+                bonds(simd, pbc, short, xprime, &o, &h3),
+            ];
+            let solution = settle(p, dist, updated);
+            let dist = dist.map(arrays);
+            let dx = solution.dx.map(arrays);
+            let flatness = solution.flatness.to_array();
+            for (l, moved) in moved.iter_mut().enumerate() {
+                let l = l % MAX_WIDTH;
+                *moved = Moved {
+                    dx: dx.map(|v| [v[0][l], v[1][l], v[2][l]]),
+                    dist: dist.map(|v| [v[0][l], v[1][l], v[2][l]]),
+                    failed: flatness[l] <= ALMOST_ZERO,
+                };
+            }
+        }
     }
 }
 
@@ -541,11 +630,18 @@ pub fn csettle(
         }
     };
     let team = &settled.team;
-    let place = |i: usize, x: &[RVec]| [x[settled.ow1[i]], x[settled.hw2[i]], x[settled.hw3[i]]];
+    let some = |first: usize, xprime: &[RVec], moved: &mut [Moved]| {
+        let atoms =
+            [&settled.ow1, &settled.hw2, &settled.hw3].map(|a| &a[first..first + moved.len()]);
+        Level::widest().run(Molecules { p, pbc, atoms, x, xprime, moved });
+    };
     if team.threads() == 1 {
-        for i in 0..settled.num_settles() {
-            let moved = settle(p, pbc, place(i, x), place(i, xprime));
-            apply(i, &moved, xprime);
+        // In pieces that stay in the cache.
+        let mut moved = [Moved::default(); 64];
+        for first in (0..settled.num_settles()).step_by(moved.len()) {
+            let count = moved.len().min(settled.num_settles() - first);
+            some(first, xprime, &mut moved[..count]);
+            (first..).zip(&moved[..count]).for_each(|(i, moved)| apply(i, moved, xprime));
         }
     } else {
         // The threads compute, and the results are applied in the order of the molecules.
@@ -553,9 +649,7 @@ pub fn csettle(
         let shared = &*xprime;
         let pieces = all.chunks_mut(MOLECULES_AT_A_TIME).enumerate().collect();
         team.for_each(pieces, |(piece, moved): (usize, &mut [Moved])| {
-            for (i, moved) in (piece * MOLECULES_AT_A_TIME..).zip(moved) {
-                *moved = settle(p, pbc, place(i, x), place(i, shared));
-            }
+            some(piece * MOLECULES_AT_A_TIME, shared, moved);
         });
         all.iter().enumerate().for_each(|(i, moved)| apply(i, moved, xprime));
         team.recycle(all);

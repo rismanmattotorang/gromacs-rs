@@ -14,6 +14,7 @@ layer = 1
 [dependencies]
 gmx-core.workspace = true
 gmx-parallel.workspace = true
+gmx-simd.workspace = true
 gmx-fft.workspace = true
 
 [dev-dependencies]

@@ -117,13 +117,24 @@ impl Fft3d for FastFft {
     }
 
     fn backward(&self, complex: &[Complex], real: &mut [f32]) -> GmxResult<()> {
+        let mut copy = self.team.scratch(complex.len());
+        copy.copy_from_slice(complex);
+        self.backward_in_place(&mut copy, real)?;
+        self.team.recycle(copy);
+        Ok(())
+    }
+}
+
+impl FastFft {
+    /// [`Fft3d::backward`] without a copy: `complex` has intermediate values afterwards.
+    ///
+    /// # Errors
+    /// As [`Fft3d::backward`].
+    pub fn backward_in_place(&self, complex: &mut [Complex], real: &mut [f32]) -> GmxResult<()> {
         check_grids(self, real.len(), complex.len())?;
         let [nx, ny, nz] = self.n;
         let nzc = nz / 2 + 1;
         let [along_x, along_y] = &self.backward;
-        let mut copy = self.team.scratch(complex.len());
-        copy.copy_from_slice(complex);
-        let mut complex = copy;
         let memory = || scratch([along_x.get_inplace_scratch_len(), 0, 0]);
         let items = complex.chunks_mut(BLOCK * nzc * nx).collect();
         self.team.for_each_with(items, memory, |work, rows: &mut [Complex]| {
@@ -172,7 +183,6 @@ impl Fft3d for FastFft {
                 }
             }
         });
-        self.team.recycle(complex);
         result(failure)
     }
 }

@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 use std::any::Any;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use gmx_core::{GmxError, GmxResult};
@@ -21,6 +22,23 @@ pub struct Team {
     pool: Option<rayon::ThreadPool>,
     /// Vectors of [`Team::recycle`].
     memory: Mutex<Vec<Box<dyn Any + Send>>>,
+}
+
+/// Does work that others give out until `done`.
+fn wait_for_work(done: &AtomicBool) {
+    let mut idle = 0_u32;
+    while !done.load(Ordering::Acquire) {
+        if rayon::yield_now() == Some(rayon::Yield::Executed) {
+            idle = 0;
+            continue;
+        }
+        idle += 1;
+        if idle.is_multiple_of(64) {
+            std::thread::yield_now();
+        } else {
+            std::hint::spin_loop();
+        }
+    }
 }
 
 /// So many vectors are kept for the next use at most.
@@ -52,6 +70,63 @@ impl Team {
     #[must_use]
     pub fn threads(&self) -> usize {
         self.pool.as_ref().map_or(1, rayon::ThreadPool::current_num_threads)
+    }
+
+    /// Runs `work` on a thread of the team, and keeps the others awake until it is done.
+    ///
+    /// A thread without work falls asleep after some microseconds, and waking it up takes some
+    /// tens of them. A step of a simulation gives out work about twenty times with short serial
+    /// parts between, so this counts. As with OpenMP, the threads are busy while they wait; when
+    /// others need the processor, they let them go first.
+    pub fn enter<R: Send>(&self, work: impl FnOnce() -> R + Send) -> R {
+        /// Tells the others to stop, also when `work` panics.
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let Some(pool) = &self.pool else { return work() };
+        if pool.current_thread_index().is_some() {
+            return work();
+        }
+        let (done, waiting) = (AtomicBool::new(false), AtomicUsize::new(0));
+        pool.in_place_scope(|scope| {
+            scope.spawn_broadcast(|_, _| {
+                waiting.fetch_add(1, Ordering::AcqRel);
+                wait_for_work(&done);
+            });
+            let _done = Done(&done);
+            // All must wait before there is work. A thread that had a piece of it already could
+            // start to wait while that piece itself waits for another one, and never finish it.
+            while waiting.load(Ordering::Acquire) < self.threads() {
+                std::thread::yield_now();
+            }
+            // One of them finds it.
+            pool.install(work)
+        })
+    }
+
+    /// Does `work` for each item, in any order; each thread takes a row of neighbours, the same
+    /// one for the same number of items. That keeps data in the caches of a processor core from
+    /// one call to the next. [`Team::for_each`] is better for items of unequal work.
+    pub fn for_each_in_place<T: Send>(&self, items: Vec<T>, work: impl Fn(T) + Sync + Send) {
+        match &self.pool {
+            Some(pool) if items.len() > 1 => {
+                let (threads, len) = (pool.current_num_threads(), items.len());
+                let mut items = items.into_iter();
+                let rows: Vec<Mutex<Vec<T>>> = (0..threads)
+                    .map(|t| ((t + 1) * len / threads) - t * len / threads)
+                    .map(|n| Mutex::new(items.by_ref().take(n).collect()))
+                    .collect();
+                pool.broadcast(|thread| {
+                    let row =
+                        &mut *rows[thread.index()].lock().unwrap_or_else(PoisonError::into_inner);
+                    std::mem::take(row).into_iter().for_each(&work);
+                });
+            }
+            _ => items.into_iter().for_each(work),
+        }
     }
 
     /// Does `work` for each item, in any order.

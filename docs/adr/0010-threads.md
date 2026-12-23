@@ -28,6 +28,12 @@ It brings `rayon-core`, `crossbeam-deque`, `crossbeam-epoch`, `crossbeam-utils` 
 - One thread takes the same way as many, so there is no separate mode for reproducible runs
   (`--reproducible` in the plan) and none for fast ones.
 
+- A step runs inside `Team::enter`, which keeps idle threads awake as OpenMP does. Waking one up
+  took 25 µs for each piece of work and takes 1 µs so. All threads wait before there is work:
+  one that begins to wait on top of an unfinished piece would never finish it.
+- Work on atoms and planes of the PME grid is given out by place (`Team::for_each_in_place`),
+  so that one processor core computes the splines of a slab, spreads and gathers.
+
 ## Consequences
 - Forces of large systems differ in the last bits from those of the single list of before.
   Both are T1.

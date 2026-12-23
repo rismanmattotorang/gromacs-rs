@@ -2,7 +2,8 @@
 //! Every piece is done once, results keep their order, and errors do not depend on threads.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use gmx_core::GmxError;
 use gmx_parallel::Team;
@@ -72,4 +73,48 @@ fn memory_is_used_again() {
     // It does not grow without end.
     (0..1000).for_each(|_| team.recycle(vec![1_u8; 10]));
     assert_eq!(team.scratch::<u8>(0), vec![0; 0]);
+}
+
+/// Work inside of [`Team::enter`], with serial parts, nested calls and a return right after the
+/// last piece. Threads that begin to wait on top of unfinished work would stop this for ever.
+#[test]
+fn entering_a_team_many_times() {
+    for threads in [1, 2, 4, 7] {
+        let team = Team::new(threads).unwrap();
+        let mut sum = 0;
+        for round in 0..3000_u64 {
+            sum += team.enter(|| {
+                let some = team.map((0..round % 23).collect(), |i| i);
+                let more = AtomicU64::new(0);
+                team.for_each_in_place((0..round % 7).collect(), |i| {
+                    more.fetch_add(i, Ordering::Relaxed);
+                });
+                team.enter(|| some.iter().sum::<u64>() + more.load(Ordering::Relaxed))
+            });
+        }
+        let want = |n: u64| n * n.saturating_sub(1) / 2;
+        assert_eq!(sum, (0..3000).map(|r| want(r % 23) + want(r % 7)).sum::<u64>());
+    }
+}
+
+/// Items stay with their thread, and a panic in the work of a team ends the call.
+#[test]
+fn items_in_place_and_panics() {
+    let team = Team::new(3).unwrap();
+    let place = || {
+        let of = Mutex::new(vec![None; 10]);
+        team.for_each_in_place((0..10).collect(), |i: usize| {
+            of.lock().unwrap()[i] = std::thread::current().name().map(str::to_owned);
+        });
+        of.into_inner().unwrap()
+    };
+    let first = place();
+    assert!(first.iter().all(Option::is_some));
+    assert_eq!(first, place());
+    assert_eq!(first, team.enter(place));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        team.enter(|| std::panic::resume_unwind(Box::new("stop")));
+    }));
+    assert!(result.is_err());
+    assert_eq!(team.enter(|| 5), 5);
 }

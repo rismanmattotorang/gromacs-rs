@@ -840,6 +840,16 @@ impl Pbc {
         dx
     }
 
+    /// A squared length: [`Pbc::dx_aiuc`] returns differences that are shorter unchanged, with
+    /// the central shift. Zero when no length is safe.
+    #[must_use]
+    pub fn unshifted_length2(&self) -> f32 {
+        let half = self.hbox_diag.iter().copied().fold(f32::INFINITY, f32::min);
+        // The margin covers the rounding of a squared length.
+        let safe = 0.99 * (half * half).min(self.max_cutoff2);
+        if half > 0.0 && safe > 0.0 { safe } else { 0.0 }
+    }
+
     /// Minimum-image vector `x1 - x2` and its shift index, for points that are at most
     /// one box image apart, two along x (`pbc_dx_aiuc`).
     ///

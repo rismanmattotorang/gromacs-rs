@@ -1482,6 +1482,15 @@ tests = ["crates/gmx-oracle/tests/differential_clusters.rs", "crates/gmx-nbnxm/t
 note = "for the CPU, whole (T0) or cut into parts for threads whose sequence is the whole list; without perturbed atoms"
 
 [[item]]
+rust = "crates/gmx-simd/src/real.rs"
+upstream = ["src/gromacs/simd/include/gromacs/simd/simd_math.h"]
+symbols = ["exp"]
+tolerance = "T1"
+status = "verified"
+tests = ["crates/gmx-simd/tests/real.rs"]
+note = "numbers and vectors with the same operators, bit for bit alike (T0); the exponential function is within one unit in the last place, with a longer series than upstream because nothing is fused"
+
+[[item]]
 rust = "crates/gmx-nbnxm/src/kernel_simd.rs"
 upstream = ["src/gromacs/nbnxm/simd_kernel.h", "src/gromacs/nbnxm/simd_kernel_inner.h", "src/gromacs/nbnxm/simd_prune_kernel.cpp", "src/gromacs/nbnxm/simd_coulomb_functions.h", "src/gromacs/nbnxm/simd_lennardjones_functions.h", "src/gromacs/nbnxm/atomdata.cpp", "src/gromacs/simd/include/gromacs/simd/simd_math.h"]
 symbols = ["nbnxmKernelSimd", "nbnxmSimdPruneKernel", "CoulombCalculator", "LennardJonesCalculator", "addLennardJonesEwaldCorrections", "nbnxm_atomdata_params_init", "pmeForceCorrection", "pmePotentialCorrection"]

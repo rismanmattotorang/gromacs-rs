@@ -140,6 +140,7 @@ version = "0.1.0"
 dependencies = [
  "gmx-core",
  "gmx-parallel",
+ "gmx-simd",
  "gmx-testkit",
  "gmx-topology",
 ]
@@ -243,6 +244,7 @@ dependencies = [
  "gmx-core",
  "gmx-fft",
  "gmx-parallel",
+ "gmx-simd",
  "gmx-testkit",
 ]
 

@@ -45,6 +45,8 @@ use gmx_core::{GmxError, GmxResult};
 use crate::grid::UnitCell;
 use gmx_fft::Complex;
 use gmx_parallel::Team;
+use gmx_simd::real::{MAX_WIDTH, Vector};
+use gmx_simd::{Level, Simd, WithSimd};
 
 const PI: f64 = std::f64::consts::PI;
 
@@ -99,6 +101,13 @@ struct Row {
     corner: f32,
 }
 
+/// The number of a wave: those of the upper half are negative.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn signed(k: usize, n: usize) -> f32 {
+    if k < n.div_ceil(2) { k as f32 } else { k as f32 - n as f32 }
+}
+
 /// Points of the reciprocal lattice for a grid.
 struct Lattice<'a> {
     n: [usize; 3],
@@ -121,9 +130,6 @@ impl Lattice<'_> {
 
     /// The reciprocal vector of a point and its squared length.
     fn vector(&self, kx: usize, row: &Row) -> ([f32; 3], f32) {
-        let signed = |k: usize, n: usize| {
-            if k < n.div_ceil(2) { k as f32 } else { k as f32 - n as f32 }
-        };
         let r = &self.cell.recip;
         let (mx, my) = (signed(kx, self.n[0]), signed(row.ky, self.n[1]));
         let mz = row.kz as f32;
@@ -177,30 +183,7 @@ pub fn solve_coulomb(
     let lattice = Lattice { n, cell };
     // All lines of one place in y, with sums of their own.
     let of_plane = |(ky, grid): (usize, &mut [Complex])| {
-        let mut sums = Sums::default();
-        for (row, points) in lattice.rows_at(ky).zip(grid.chunks_exact_mut(n[0])) {
-            let by = (PI * f64::from(cell.volume) * f64::from(moduli[1][ky])) as f32;
-            let bz = moduli[2][row.kz];
-            for (kx, p) in points.iter_mut().enumerate() {
-                // No potential from the mean charge.
-                if kx == 0 && ky == 0 && row.kz == 0 {
-                    continue;
-                }
-                let (m, m2) = lattice.vector(kx, &row);
-                let denominator = 1.0 / (m2 * bz * by * moduli[0][kx]);
-                let eterm = elfac * (-factor * m2).exp() * denominator;
-                let d = *p;
-                *p = Complex { re: d.re * eterm, im: d.im * eterm };
-                if energy {
-                    let struct2 = 2.0 * (d.re * d.re + d.im * d.im);
-                    let ets2 = row.corner * (eterm * struct2);
-                    let vfactor =
-                        ((f64::from(factor * m2) + 1.0) * 2.0 * f64::from(1.0 / m2)) as f32;
-                    sums.add(m, ets2, ets2 * vfactor);
-                }
-            }
-        }
-        sums
+        Level::widest().run(Plane { grid, ky, lattice: &lattice, moduli, factor, elfac, energy })
     };
     let planes = grid.chunks_exact_mut((n[2] / 2 + 1) * n[0]).enumerate().collect();
     let mut total = Sums::default();
@@ -209,6 +192,76 @@ pub fn solve_coulomb(
         total.virial.iter_mut().zip(sums.virial).for_each(|(a, b)| *a += b);
     }
     Ok(energy.then(|| total.output()))
+}
+
+/// The points of one plane of the grid, for [`solve_coulomb`].
+struct Plane<'a> {
+    grid: &'a mut [Complex],
+    ky: usize,
+    lattice: &'a Lattice<'a>,
+    moduli: &'a [Vec<f32>; 3],
+    factor: f32,
+    elfac: f32,
+    energy: bool,
+}
+
+#[allow(clippy::inline_always)]
+impl WithSimd for Plane<'_> {
+    type Output = Sums;
+
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, simd: S) -> Sums {
+        let Self { grid, ky, lattice, moduli, factor, elfac, energy } = self;
+        let c = |v: f32| Vector::new(simd, v);
+        let r = &lattice.cell.recip;
+        let nx = lattice.n[0];
+        let width = Vector::<S>::WIDTH.min(MAX_WIDTH);
+        let by = (PI * f64::from(lattice.cell.volume) * f64::from(moduli[1][ky])) as f32;
+        let my = signed(ky, lattice.n[1]);
+        let mut sums = Sums::default();
+        for (row, points) in lattice.rows_at(ky).zip(grid.chunks_exact_mut(nx)) {
+            let bz = moduli[2][row.kz];
+            let mz = row.kz as f32;
+            // No potential from the mean charge.
+            let mean = (ky == 0 && row.kz == 0).then(|| points[0]);
+            for (group, points) in points.chunks_mut(width).enumerate() {
+                let first = group * width;
+                let mx = Vector::from_fn(simd, |l| signed(first + l, nx));
+                let bx = Vector::from_fn(simd, |l| moduli[0].get(first + l).map_or(1.0, |v| *v));
+                let m = [
+                    mx * c(r[0][0]),
+                    mx * c(r[1][0]) + c(my * r[1][1]),
+                    mx * c(r[2][0]) + c(my * r[2][1]) + c(mz * r[2][2]),
+                ];
+                let m2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+                let denominator = c(1.0) / (m2 * c(bz) * c(by) * bx);
+                let eterm = c(elfac) * (c(-factor) * m2).exp() * denominator;
+                let eterm = eterm.to_array();
+                if energy {
+                    let (m, m2) = (m.map(Vector::to_array), m2.to_array());
+                    for (l, d) in points.iter().enumerate() {
+                        if first + l == 0 && mean.is_some() {
+                            continue;
+                        }
+                        let struct2 = 2.0 * (d.re * d.re + d.im * d.im);
+                        let ets2 = row.corner * (eterm[l] * struct2);
+                        let vfactor = ((f64::from(factor * m2[l]) + 1.0)
+                            * 2.0
+                            * f64::from(1.0 / m2[l])) as f32;
+                        sums.add([m[0][l], m[1][l], m[2][l]], ets2, ets2 * vfactor);
+                    }
+                }
+                for (p, e) in points.iter_mut().zip(eterm) {
+                    p.re *= e;
+                    p.im *= e;
+                }
+            }
+            if let Some(mean) = mean {
+                points[0] = mean;
+            }
+        }
+        sums
+    }
 }
 
 /// Solves for the dispersion potential (`solveLJYZX`): of one grid with the geometric

@@ -39,7 +39,7 @@ commands:
 ///
 /// # Errors
 /// `InvalidInput` for an unknown command, and those of the command.
-pub fn run(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
+pub fn run(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<()> {
     match args.first().map(String::as_str) {
         Some("editconf") => editconf::command(&args[1..], &mut std::io::stdin().lock(), messages),
         Some("genion") => genion::command(&args[1..], &mut std::io::stdin().lock(), messages),

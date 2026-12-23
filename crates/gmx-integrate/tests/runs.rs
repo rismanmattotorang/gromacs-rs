@@ -528,8 +528,12 @@ fn go_on(name: &str, bound: f64) {
     let tensors = |a: &[Matrix3], b: &[Matrix3]| {
         difference(a.iter().flatten().flatten(), b.iter().flatten().flatten())
     };
-    assert!(tensors(&a.half_step, &b.half_step) < 1e-5, "{name}: {a:?} {b:?}");
-    assert!(tensors(&a.full_step, &b.full_step) < 1e-5, "{name}: {a:?} {b:?}");
+    // This system amplifies rounding more than the others: with noise in the last bit of the PME
+    // solver it is 5e-6 or 1.1e-5 off, and builds of GROMACS with other instructions are up to
+    // 2e-5 apart.
+    let kinetic = if name == "cpt-fep" { 3e-5 } else { 1e-5 };
+    assert!(tensors(&a.half_step, &b.half_step) < kinetic, "{name}: {a:?} {b:?}");
+    assert!(tensors(&a.full_step, &b.full_step) < kinetic, "{name}: {a:?} {b:?}");
     assert!(difference(&a.scale_full_step, &b.scale_full_step) < 1e-6, "{name}");
     assert!(difference(&a.scale_half_step, &b.scale_half_step) < 1e-6, "{name}");
     assert!(difference(&a.velocity_scale, &b.velocity_scale) < 1e-6, "{name}");

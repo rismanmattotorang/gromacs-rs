@@ -41,8 +41,12 @@
 //! of its own for these orders too: spreading gives the same bits as the code for any order, and
 //! gathering is **T1**, since the sums are taken in the order of vectors.
 
+use std::sync::{Mutex, PoisonError};
+
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_parallel::Team;
+use gmx_simd::real::{MAX_WIDTH, Real, Vector};
+use gmx_simd::{Level, Simd, WithSimd};
 
 /// Highest interpolation order.
 pub const MAX_ORDER: usize = 12;
@@ -238,28 +242,84 @@ impl Splines {
         order: usize,
         team: &Team,
     ) -> GmxResult<Self> {
+        let sizes = (0..x.len()).step_by(ATOMS_AT_A_TIME);
+        let sizes = sizes.map(|i| ATOMS_AT_A_TIME.min(x.len() - i)).collect::<Vec<_>>();
+        let mut out = Self::room(x.len(), n, order, team)?;
+        let mut rest = x;
+        let pieces = out.pieces(&sizes).map(|room| {
+            let (x, others) = rest.split_at(room.index.len());
+            rest = others;
+            (x, room)
+        });
+        let pieces = pieces.collect();
+        team.try_for_each(pieces, |(x, room)| room.fill(x, cell, n, order))?;
+        Ok(out)
+    }
+
+    /// Splines of all atoms in the order of `slabs`.
+    ///
+    /// # Errors
+    /// As [`Splines::new`].
+    pub fn of_slabs(
+        slabs: &Slabs,
+        x: &[RVec],
+        cell: &UnitCell,
+        n: [usize; 3],
+        order: usize,
+        team: &Team,
+    ) -> GmxResult<Self> {
+        let mut out = Self::room(x.len(), n, order, team)?;
+        let mut sorted: Vec<RVec> = team.scratch(x.len());
+        let sizes: Vec<usize> = slabs.starts.windows(2).map(|w| w[1] - w[0]).collect();
+        let mut rest = sorted.as_mut_slice();
+        let pieces = out.pieces(&sizes).map(|room| {
+            let (own, others) = std::mem::take(&mut rest).split_at_mut(room.index.len());
+            rest = others;
+            (own, room)
+        });
+        let failure = Mutex::new(None);
+        team.for_each_in_place(pieces.collect(), |(sorted, room): (&mut [RVec], Room)| {
+            for (to, &a) in sorted.iter_mut().zip(&slabs.atoms[room.first..]) {
+                *to = x[a as usize];
+            }
+            if let Err(e) = room.fill(sorted, cell, n, order) {
+                *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
+            }
+        });
+        team.recycle(sorted);
+        failure.into_inner().unwrap_or_else(PoisonError::into_inner).map_or(Ok(out), Err)
+    }
+
+    fn room(atoms: usize, n: [usize; 3], order: usize, team: &Team) -> GmxResult<Self> {
         if !(3..=MAX_ORDER).contains(&order) || n.iter().any(|&n| n == 0 || n > 1 << 24) {
             return Err(invalid(format!("no PME splines of order {order} on {n:?} points")));
         }
-        let weights = || std::array::from_fn(|_| team.scratch(order * x.len()));
-        let index = team.scratch(x.len());
-        let mut out = Self { order, index, theta: weights(), dtheta: weights() };
-        let size = order * ATOMS_AT_A_TIME;
-        let mut theta = out.theta.each_mut().map(|t| t.chunks_mut(size));
-        let mut dtheta = out.dtheta.each_mut().map(|t| t.chunks_mut(size));
-        let pieces = x.chunks(ATOMS_AT_A_TIME).zip(out.index.chunks_mut(ATOMS_AT_A_TIME));
-        let pieces = pieces.enumerate().map(|(i, (x, index))| {
-            let theta = theta.each_mut().map(|t| t.next().unwrap_or_default());
-            let dtheta = dtheta.each_mut().map(|t| t.next().unwrap_or_default());
-            Piece { first: i * ATOMS_AT_A_TIME, x, index, theta, dtheta }
-        });
-        let pieces = pieces.collect();
-        team.try_for_each(pieces, |piece| match order {
-            4 => piece.fill::<4>(cell, n, order),
-            5 => piece.fill::<5>(cell, n, order),
-            _ => piece.fill::<0>(cell, n, order),
-        })?;
-        Ok(out)
+        let weights = || std::array::from_fn(|_| team.scratch(order * atoms));
+        Ok(Self { order, index: team.scratch(atoms), theta: weights(), dtheta: weights() })
+    }
+
+    /// Cuts the arrays into pieces for so many atoms each.
+    fn pieces<'a>(&'a mut self, sizes: &'a [usize]) -> impl Iterator<Item = Room<'a>> {
+        fn take<'a, T>(rest: &mut &'a mut [T], n: usize) -> &'a mut [T] {
+            let (own, others) = std::mem::take(rest).split_at_mut(n);
+            *rest = others;
+            own
+        }
+        let order = self.order;
+        let mut index = self.index.as_mut_slice();
+        let mut theta = self.theta.each_mut().map(Vec::as_mut_slice);
+        let mut dtheta = self.dtheta.each_mut().map(Vec::as_mut_slice);
+        let mut next = 0;
+        sizes.iter().map(move |&size| {
+            let first = next;
+            next += size;
+            Room {
+                first,
+                index: take(&mut index, size),
+                theta: theta.each_mut().map(|t| take(t, order * size)),
+                dtheta: dtheta.each_mut().map(|t| take(t, order * size)),
+            }
+        })
     }
 
     /// Gives the memory back that [`Splines::new`] took from the team.
@@ -272,72 +332,211 @@ impl Splines {
 /// Atoms that one thread takes at a time.
 const ATOMS_AT_A_TIME: usize = 1024;
 
-/// Splines of some of the atoms.
-struct Piece<'a> {
+/// Room for the splines of some of the atoms.
+struct Room<'a> {
+    /// Number of the first of them.
     first: usize,
-    x: &'a [RVec],
     index: &'a mut [[usize; 3]],
     theta: [&'a mut [f32]; 3],
     dtheta: [&'a mut [f32]; 3],
 }
 
-impl Piece<'_> {
-    /// `O` is the order if the compiler shall know it, or 0.
-    fn fill<const O: usize>(self, cell: &UnitCell, n: [usize; 3], order: usize) -> GmxResult<()> {
-        let order = if O > 0 { O } else { order };
-        let r = &cell.recip;
-        let shift = MAX_CELL_SHIFT as f32;
-        let Self { first, x, index, theta, dtheta } = self;
-        for (i, (p, index)) in x.iter().zip(index).enumerate() {
-            let t = [
-                n[0] as f32 * (p[0] * r[0][0] + p[1] * r[1][0] + p[2] * r[2][0] + shift),
-                n[1] as f32 * (p[1] * r[1][1] + p[2] * r[2][1] + shift),
-                n[2] as f32 * (p[2] * r[2][2] + shift),
-            ];
-            for d in 0..3 {
-                if !(t[d] >= 0.0 && t[d] < (NUM_CELLS * n[d]) as f32) {
-                    return Err(GmxError::Range(format!(
-                        "atom {} is more than {MAX_CELL_SHIFT} unit cells away from the box",
-                        first + i
-                    )));
+impl Room<'_> {
+    fn fill(self, x: &[RVec], cell: &UnitCell, n: [usize; 3], order: usize) -> GmxResult<()> {
+        let level = Level::widest();
+        match order {
+            4 => level.run(Fill::<4> { x, room: self, cell, n, order }),
+            5 => level.run(Fill::<5> { x, room: self, cell, n, order }),
+            _ => level.run(Fill::<0> { x, room: self, cell, n, order }),
+        }
+    }
+}
+
+/// The error for an atom.
+fn too_far(atom: usize) -> GmxError {
+    GmxError::Range(format!(
+        "atom {atom} is more than {MAX_CELL_SHIFT} unit cells away from the box"
+    ))
+}
+
+/// Coordinates of an atom in grid points, moved so that none is negative.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn grid_coordinates(p: &RVec, cell: &UnitCell, n: [usize; 3]) -> [f32; 3] {
+    let (r, shift) = (&cell.recip, MAX_CELL_SHIFT as f32);
+    [
+        n[0] as f32 * (p[0] * r[0][0] + p[1] * r[1][0] + p[2] * r[2][0] + shift),
+        n[1] as f32 * (p[1] * r[1][1] + p[2] * r[2][1] + shift),
+        n[2] as f32 * (p[2] * r[2][2] + shift),
+    ]
+}
+
+/// Atoms sorted by slabs of the grid in x, in their own order within a slab.
+///
+/// A slab is as wide as splines reach into the next one, so that threads can work on every
+/// other slab at the same time. One thread computes the splines of a slab, spreads its atoms
+/// and gathers their forces, which keeps the data in the cache of one processor core.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Slabs {
+    /// Numbers of the atoms.
+    pub atoms: Vec<u32>,
+    /// First atom of each slab, and the number of all atoms.
+    pub starts: Vec<usize>,
+}
+
+impl Slabs {
+    /// Sorts atoms.
+    ///
+    /// # Errors
+    /// As [`Splines::new`].
+    pub fn new(
+        x: &[RVec],
+        cell: &UnitCell,
+        n: [usize; 3],
+        order: usize,
+        team: &Team,
+    ) -> GmxResult<Self> {
+        if !(3..=MAX_ORDER).contains(&order) || n.iter().any(|&n| n == 0 || n > 1 << 24) {
+            return Err(invalid(format!("no PME splines of order {order} on {n:?} points")));
+        }
+        let (width, num_slabs) = slab_size(n[0], order);
+        let ends = n.map(|n| (NUM_CELLS * n) as f32);
+        let mut slabs: Vec<u32> = team.scratch(x.len());
+        let pieces = x.chunks(ATOMS_AT_A_TIME).zip(slabs.chunks_mut(ATOMS_AT_A_TIME));
+        let pieces = pieces.enumerate().collect();
+        let counts = team.map(pieces, |(piece, (x, slabs)): (usize, (&[RVec], &mut [u32]))| {
+            let mut counts = vec![0_usize; num_slabs];
+            for (i, (p, slab)) in x.iter().zip(slabs).enumerate() {
+                let t = grid_coordinates(p, cell, n);
+                if !(0..3).all(|d| t[d] >= 0.0 && t[d] < ends[d]) {
+                    return Err(too_far(piece * ATOMS_AT_A_TIME + i));
                 }
-                let whole = t[d] as usize;
-                // Shorter than a division of 64 bits.
-                index[d] = (whole as u32 % n[d] as u32) as usize;
-                let (of_atom, derivatives) = bspline::<O>(t[d] - whole as f32, order);
-                theta[d][i * order..][..order].copy_from_slice(&of_atom[..order]);
-                dtheta[d][i * order..][..order].copy_from_slice(&derivatives[..order]);
+                let point = (t[0] as u32 % n[0] as u32) as usize;
+                let k = (point / width).min(num_slabs - 1);
+                *slab = k as u32;
+                counts[k] += 1;
+            }
+            Ok(counts)
+        });
+        let mut starts = vec![0_usize; num_slabs + 1];
+        for counts in counts {
+            starts[1..].iter_mut().zip(counts?).for_each(|(s, c)| *s += c);
+        }
+        (0..num_slabs).for_each(|k| starts[k + 1] += starts[k]);
+        let (mut next, mut atoms) = (starts.clone(), team.scratch::<u32>(x.len()));
+        for (a, &k) in slabs.iter().enumerate() {
+            let place = &mut next[k as usize];
+            atoms[*place] = a as u32;
+            *place += 1;
+        }
+        team.recycle(slabs);
+        Ok(Self { atoms, starts })
+    }
+
+    /// Gives the memory back to the team.
+    pub fn recycle(self, team: &Team) {
+        team.recycle(self.atoms);
+    }
+}
+
+/// Width of a slab in grid points, and the number of slabs.
+fn slab_size(nx: usize, order: usize) -> (usize, usize) {
+    let width = order - 1;
+    (width, (nx / width).max(1))
+}
+
+/// Fills the room. `O` is the order if the compiler shall know it, or 0.
+struct Fill<'a, const O: usize> {
+    x: &'a [RVec],
+    room: Room<'a>,
+    cell: &'a UnitCell,
+    n: [usize; 3],
+    order: usize,
+}
+
+#[allow(clippy::inline_always)]
+impl<const O: usize> WithSimd for Fill<'_, O> {
+    type Output = GmxResult<()>;
+
+    /// Several atoms at a time, with the same operations for each as upstream (T0).
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, simd: S) -> GmxResult<()> {
+        let Self { x, room, cell, n, order } = self;
+        let order = if O > 0 { O } else { order };
+        let Room { first, index, theta, dtheta } = room;
+        let width = Vector::<S>::WIDTH.min(MAX_WIDTH);
+        for (group, (x, index)) in x.chunks(width).zip(index.chunks_mut(width)).enumerate() {
+            let start = group * width;
+            let mut t = [[0.0_f32; MAX_WIDTH]; 3];
+            for (l, p) in x.iter().enumerate() {
+                let of_atom = grid_coordinates(p, cell, n);
+                (0..3).for_each(|d| t[d][l] = of_atom[d]);
+            }
+            for d in 0..3 {
+                let end = (NUM_CELLS * n[d]) as f32;
+                if let Some(l) = t[d][..x.len()].iter().position(|t| !(*t >= 0.0 && *t < end)) {
+                    return Err(too_far(first + start + l));
+                }
+                let mut dr = [0.0_f32; MAX_WIDTH];
+                for (l, index) in index.iter_mut().enumerate() {
+                    let whole = t[d][l] as u32;
+                    dr[l] = t[d][l] - whole as f32;
+                    // The division of the processor for 32 bits; that for 64 is slower.
+                    index[d] = (whole % n[d] as u32) as usize;
+                }
+                let (of_atoms, derivatives) = bspline::<O, _>(Vector::load(simd, &dr), order);
+                let theta = &mut theta[d][start * order..][..x.len() * order];
+                let dtheta = &mut dtheta[d][start * order..][..x.len() * order];
+                for k in 0..order {
+                    let (of_atoms, derivatives) =
+                        (of_atoms[k].to_array(), derivatives[k].to_array());
+                    for (l, (t, d)) in theta
+                        .chunks_exact_mut(order)
+                        .zip(dtheta.chunks_exact_mut(order))
+                        .enumerate()
+                    {
+                        t[k] = of_atoms[l % MAX_WIDTH];
+                        d[k] = derivatives[l % MAX_WIDTH];
+                    }
+                }
             }
         }
         Ok(())
     }
 }
 
+/// Weights of order `k` from those of the order below.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn raise_order<T: Real>(data: &mut [T; MAX_ORDER], dr: T, k: usize) {
+    let c = |v: f32| dr.splat(v);
+    let div = c((1.0 / (k as f64 - 1.0)) as f32);
+    data[k - 1] = div * dr * data[k - 2];
+    for l in 1..k - 1 {
+        data[k - l - 1] = div
+            * ((dr + c(l as f32)) * data[k - l - 2] + (c((k - l) as f32) - dr) * data[k - l - 1]);
+    }
+    data[0] = data[0] * (div * (c(1.0) - dr));
+}
+
 /// Weights and derivatives at the distance `dr` above a grid point (`CALC_SPLINE`).
-#[inline]
-fn bspline<const O: usize>(dr: f32, order: usize) -> ([f32; MAX_ORDER], [f32; MAX_ORDER]) {
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn bspline<const O: usize, T: Real>(dr: T, order: usize) -> ([T; MAX_ORDER], [T; MAX_ORDER]) {
     let order = if O > 0 { O } else { order };
-    let mut data = [0.0_f32; MAX_ORDER];
-    let mut dtheta = [0.0_f32; MAX_ORDER];
-    let raise = |data: &mut [f32; MAX_ORDER], k: usize| {
-        let div = (1.0 / (k as f64 - 1.0)) as f32;
-        data[k - 1] = div * dr * data[k - 2];
-        for l in 1..k - 1 {
-            data[k - l - 1] =
-                div * ((dr + l as f32) * data[k - l - 2] + ((k - l) as f32 - dr) * data[k - l - 1]);
-        }
-        data[0] *= div * (1.0 - dr);
-    };
+    let c = |v: f32| dr.splat(v);
+    let mut data = [c(0.0); MAX_ORDER];
+    let mut dtheta = [c(0.0); MAX_ORDER];
     data[1] = dr;
-    data[0] = 1.0 - dr;
+    data[0] = c(1.0) - dr;
     for k in 3..order {
-        raise(&mut data, k);
+        raise_order(&mut data, dr, k);
     }
     dtheta[0] = -data[0];
     for k in 1..order {
         dtheta[k] = data[k - 1] - data[k];
     }
-    raise(&mut data, order);
+    raise_order(&mut data, dr, order);
     (data, dtheta)
 }
 
@@ -361,16 +560,17 @@ pub fn spread(s: &Splines, coefficient: &[f32], n: [usize; 3]) -> GmxResult<Vec<
     Ok(wrap(g, n, s.order, &Team::default()))
 }
 
-/// The same for a team of threads.
+/// The same for a team of threads, with atoms in the order of slabs: `s` and `coefficient` are
+/// in that order.
 ///
-/// The grid is cut into slabs in x that are as wide as splines reach into the next slab. First
-/// the atoms of all even slabs are spread, then those of the odd ones, so that no two threads
-/// write to the same points. The order of the sums is that of slabs and not of atoms: the last
-/// bits differ from [`spread`], but not between numbers of threads.
+/// First the atoms of all even slabs are spread, then those of the odd ones, so that no two
+/// threads write to the same points. The order of the sums is that of slabs and not of atoms:
+/// the last bits differ from [`spread`], but not between numbers of threads.
 ///
 /// # Errors
-/// As [`spread`].
+/// As [`spread`]; `InconsistentInput` when the slabs are not those of the splines.
 pub fn spread_in_slabs(
+    slabs: &Slabs,
     s: &Splines,
     coefficient: &[f32],
     n: [usize; 3],
@@ -378,20 +578,12 @@ pub fn spread_in_slabs(
 ) -> GmxResult<Vec<f32>> {
     check(s, coefficient, n)?;
     let [mx, my, mz] = extended(n, s.order);
-    let width = s.order - 1;
-    let num_slabs = (n[0] / width).max(1);
-    let slab = |i0: usize| (i0 / width).min(num_slabs - 1);
-    // Atoms sorted by slab, in their order within a slab.
-    let mut starts = vec![0_usize; num_slabs + 1];
-    s.index.iter().for_each(|i| starts[slab(i[0]) + 1] += 1);
-    (0..num_slabs).for_each(|k| starts[k + 1] += starts[k]);
-    let (mut next, mut atoms) = (starts.clone(), team.scratch::<u32>(s.index.len()));
-    for (a, i) in s.index.iter().enumerate() {
-        let place = &mut next[slab(i[0])];
-        atoms[*place] = a as u32;
-        *place += 1;
+    let (width, num_slabs) = slab_size(n[0], s.order);
+    if slabs.starts.len() != num_slabs + 1 || slabs.starts[num_slabs] != s.index.len() {
+        return Err(GmxError::InconsistentInput("PME slabs of other atoms".to_owned()));
     }
-    let mut g = team.zeroed(mx * my * mz);
+    let mut g: Vec<f32> = team.scratch(mx * my * mz);
+    team.for_each_in_place(g.chunks_exact_mut(my * mz).collect(), |plane| plane.fill(0.0));
     for parity in 0..2 {
         let mut rest = g.get_mut(parity * width * my * mz..).unwrap_or_default();
         let mut pieces = Vec::with_capacity(num_slabs / 2 + 1);
@@ -402,12 +594,11 @@ pub fn spread_in_slabs(
             rest = others;
             pieces.push((k, own));
         }
-        team.for_each(pieces, |(k, g)| {
-            let atoms = atoms[starts[k]..starts[k + 1]].iter().copied();
+        team.for_each_in_place(pieces, |(k, g)| {
+            let atoms = slabs.starts[k] as u32..slabs.starts[k + 1] as u32;
             add_charges_of(s, coefficient, [my, mz], atoms, k * width, g);
         });
     }
-    team.recycle(atoms);
     Ok(wrap(g, n, s.order, team))
 }
 
@@ -416,7 +607,7 @@ fn wrap(mut g: Vec<f32>, n: [usize; 3], order: usize, team: &Team) -> Vec<f32> {
     let [_, my, mz] = extended(n, order);
     let overlap = order - 1;
     let add = |to: &mut [f32], from: &[f32]| to.iter_mut().zip(from).for_each(|(a, b)| *a += b);
-    team.for_each(g.chunks_exact_mut(my * mz).collect(), |plane: &mut [f32]| {
+    team.for_each_in_place(g.chunks_exact_mut(my * mz).collect(), |plane: &mut [f32]| {
         for row in plane.chunks_exact_mut(mz) {
             let (row, beyond) = row.split_at_mut(n[2]);
             add(&mut row[..overlap], beyond);
@@ -434,7 +625,7 @@ fn wrap(mut g: Vec<f32>, n: [usize; 3], order: usize, team: &Team) -> Vec<f32> {
     }
     let mut out = team.scratch(n.iter().product());
     let pieces = out.chunks_exact_mut(n[1] * n[2]).zip(planes.chunks_exact(my * mz)).collect();
-    team.for_each(pieces, |(to, from): (&mut [f32], &[f32])| {
+    team.for_each_in_place(pieces, |(to, from): (&mut [f32], &[f32])| {
         for (to, from) in to.chunks_exact_mut(n[2]).zip(from.chunks_exact(mz)) {
             to.copy_from_slice(&from[..n[2]]);
         }
@@ -554,15 +745,76 @@ pub fn gather(
     f: &mut [RVec],
     team: &Team,
 ) -> GmxResult<()> {
+    if f.len() != s.index.len() {
+        return Err(GmxError::InconsistentInput("PME forces of another size".to_owned()));
+    }
+    let mut own: Vec<RVec> = team.scratch(f.len());
+    let mut starts: Vec<usize> = (0..f.len()).step_by(ATOMS_AT_A_TIME).collect();
+    starts.push(f.len());
+    forces(&starts, s, coefficient, grid, n, cell, scale, &mut own, team)?;
+    f.iter_mut().zip(&own).for_each(|(f, own)| (0..3).for_each(|d| f[d] += own[d]));
+    team.recycle(own);
+    Ok(())
+}
+
+/// The same with splines and coefficients in the order of slabs, and forces in the order of the
+/// atoms.
+///
+/// # Errors
+/// As [`gather`].
+#[allow(clippy::too_many_arguments)]
+pub fn gather_in_slabs(
+    slabs: &Slabs,
+    s: &Splines,
+    coefficient: &[f32],
+    grid: &[f32],
+    n: [usize; 3],
+    cell: &UnitCell,
+    scale: f32,
+    f: &mut [RVec],
+    team: &Team,
+) -> GmxResult<()> {
+    if f.len() != s.index.len() || slabs.atoms.len() != f.len() {
+        return Err(GmxError::InconsistentInput("PME forces of another size".to_owned()));
+    }
+    let mut own: Vec<RVec> = team.scratch(f.len());
+    forces(&slabs.starts, s, coefficient, grid, n, cell, scale, &mut own, team)?;
+    for (own, &a) in own.iter().zip(&slabs.atoms) {
+        (0..3).for_each(|d| f[a as usize][d] += own[d]);
+    }
+    team.recycle(own);
+    Ok(())
+}
+
+/// Forces of all atoms, in pieces that begin at `starts`.
+#[allow(clippy::too_many_arguments)]
+fn forces(
+    starts: &[usize],
+    s: &Splines,
+    coefficient: &[f32],
+    grid: &[f32],
+    n: [usize; 3],
+    cell: &UnitCell,
+    scale: f32,
+    f: &mut [RVec],
+    team: &Team,
+) -> GmxResult<()> {
     check(s, coefficient, n)?;
-    if grid.len() != n.iter().product::<usize>() || f.len() != s.index.len() {
-        return Err(GmxError::InconsistentInput("PME grid or forces of another size".to_owned()));
+    if grid.len() != n.iter().product::<usize>() {
+        return Err(GmxError::InconsistentInput("PME grid of another size".to_owned()));
+    }
+    let mut rest = f;
+    let mut pieces = Vec::with_capacity(starts.len());
+    for w in starts.windows(2) {
+        let (own, others) = std::mem::take(&mut rest).split_at_mut(w[1] - w[0]);
+        rest = others;
+        pieces.push((w[0], own));
     }
     let order = s.order;
     let [mx, my, mz] = extended(n, order);
     let mut g = team.scratch(mx * my * mz);
     let planes = g.chunks_exact_mut(my * mz).enumerate().collect();
-    team.for_each(planes, |(ix, plane): (usize, &mut [f32])| {
+    team.for_each_in_place(planes, |(ix, plane): (usize, &mut [f32])| {
         for (iy, to) in plane.chunks_exact_mut(mz).enumerate() {
             let row = &grid[((ix % n[0]) * n[1] + iy % n[1]) * n[2]..][..n[2]];
             let (to, beyond) = to.split_at_mut(n[2]);
@@ -571,11 +823,11 @@ pub fn gather(
         }
     });
     match order {
-        4 => add_forces(s, coefficient, n, cell, scale, f, team, sums::<4>(s, &g, [my, mz])),
-        5 => add_forces(s, coefficient, n, cell, scale, f, team, sums::<5>(s, &g, [my, mz])),
+        4 => add_forces(s, coefficient, n, cell, scale, pieces, team, sums::<4>(s, &g, [my, mz])),
+        5 => add_forces(s, coefficient, n, cell, scale, pieces, team, sums::<5>(s, &g, [my, mz])),
         _ => {
             let sums = sums_of_any_order(s, &g, [my, mz]);
-            add_forces(s, coefficient, n, cell, scale, f, team, sums);
+            add_forces(s, coefficient, n, cell, scale, pieces, team, sums);
         }
     }
     team.recycle(g);
@@ -590,23 +842,23 @@ fn add_forces(
     n: [usize; 3],
     cell: &UnitCell,
     scale: f32,
-    f: &mut [RVec],
+    pieces: Vec<(usize, &mut [RVec])>,
     team: &Team,
     sums: impl Fn(usize, [usize; 3]) -> [f32; 3] + Sync + Send,
 ) {
     let r = &cell.recip;
     let [nx, ny, nz] = n.map(|n| n as f32);
-    let pieces = f.chunks_mut(ATOMS_AT_A_TIME).enumerate().collect();
-    team.for_each(pieces, |(k, f): (usize, &mut [RVec])| {
-        for (a, f) in (k * ATOMS_AT_A_TIME..).zip(f) {
+    team.for_each_in_place(pieces, |(first, f): (usize, &mut [RVec])| {
+        for (a, f) in (first..).zip(f) {
+            *f = [0.0; 3];
             let q = scale * coefficient[a];
             if q == 0.0 {
                 continue;
             }
             let v = sums(a, s.index[a]);
-            f[0] += -q * (v[0] * nx * r[0][0]);
-            f[1] += -q * (v[0] * nx * r[1][0] + v[1] * ny * r[1][1]);
-            f[2] += -q * (v[0] * nx * r[2][0] + v[1] * ny * r[2][1] + v[2] * nz * r[2][2]);
+            f[0] = -q * (v[0] * nx * r[0][0]);
+            f[1] = -q * (v[0] * nx * r[1][0] + v[1] * ny * r[1][1]);
+            f[2] = -q * (v[0] * nx * r[2][0] + v[1] * ny * r[2][1] + v[2] * nz * r[2][2]);
         }
     });
 }
@@ -691,8 +943,8 @@ mod tests {
             any.theta.iter_mut().chain(&mut any.dtheta).flatten().for_each(|v| *v = 0.0);
             let [theta, dtheta] =
                 [&mut any.theta, &mut any.dtheta].map(|t| t.each_mut().map(Vec::as_mut_slice));
-            let piece = Piece { first: 0, x: &x, index: &mut any.index, theta, dtheta };
-            piece.fill::<0>(&cell, n, order).unwrap();
+            let room = Room { first: 0, index: &mut any.index, theta, dtheta };
+            Level::FOUR.run(Fill::<0> { x: &x, room, cell: &cell, n, order }).unwrap();
             assert_eq!(s, any);
             let [mx, my, mz] = extended(n, order);
             let (mut a, mut b) = (vec![0.0; mx * my * mz], vec![0.0; mx * my * mz]);
@@ -733,7 +985,27 @@ mod tests {
             let q: Vec<f32> = (0..num).map(|_| g.f32(-1.0, 1.0)).collect();
             let s = Splines::new(&x, &cell, n, order, &teams[0]).unwrap();
             let want = spread(&s, &q, n).unwrap();
-            let slabs = teams.each_ref().map(|t| spread_in_slabs(&s, &q, n, t).unwrap());
+            let mut gathered = Vec::new();
+            let slabs = teams.each_ref().map(|t| {
+                let slabs = Slabs::new(&x, &cell, n, order, t).unwrap();
+                let sorted: Vec<f32> = slabs.atoms.iter().map(|&a| q[a as usize]).collect();
+                let splines = Splines::of_slabs(&slabs, &x, &cell, n, order, t).unwrap();
+                for (i, &a) in slabs.atoms.iter().enumerate() {
+                    let a = a as usize;
+                    assert_eq!(splines.index[i], s.index[a]);
+                    for d in 0..3 {
+                        let of = |v: &[f32], i: usize| v[i * order..][..order].to_vec();
+                        assert_eq!(of(&splines.theta[d], i), of(&s.theta[d], a));
+                        assert_eq!(of(&splines.dtheta[d], i), of(&s.dtheta[d], a));
+                    }
+                }
+                let grid = spread_in_slabs(&slabs, &splines, &sorted, n, t).unwrap();
+                let mut f = vec![[0.0; 3]; num];
+                gather_in_slabs(&slabs, &splines, &sorted, &want, n, &cell, 0.7, &mut f, t)
+                    .unwrap();
+                gathered.push(f);
+                grid
+            });
             assert!(slabs[0] == slabs[1] && slabs[0] == slabs[2], "round {round}");
             let largest = want.iter().fold(1.0_f32, |m, v| m.max(v.abs()));
             for (a, b) in slabs[0].iter().zip(&want) {
@@ -745,7 +1017,7 @@ mod tests {
                 gather(&s, &q, &want, n, &cell, 0.7, &mut f, t).unwrap();
                 f
             });
-            assert!(forces[0] == forces[1] && forces[0] == forces[2], "round {round}");
+            assert!(forces.iter().chain(&gathered).all(|f| *f == forces[0]), "round {round}");
         }
     }
 }

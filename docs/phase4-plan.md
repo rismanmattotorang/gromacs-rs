@@ -67,6 +67,22 @@ With the kernel for vectors of 512 bits (2×MM), measured alternately with the o
 take as long as two of 8, so the gain is less than two. An estimate with one step of Newton
 and Raphson, as upstream, gained no more than 3% and was left out.
 
+On 2026-12-23, ms per step, idle machine, measured alternately:
+
+| | 1 thread | before | C++ | 4 threads | before | C++ |
+|---|---:|---:|---:|---:|---:|---:|
+| Short-range forces | 8.9 | 9.0 | 7.3 | 2.8 | 2.9 | 1.9 |
+| Splines and spreading | 1.2 | 1.3 | 0.75 | 0.5 | 0.9 | 0.23 |
+| Fourier transforms | 1.7 | 1.7 | 1.1 | 0.64 | 0.83 | 0.36 |
+| Solving | 0.23 | 0.68 | 0.13 | 0.07 | 0.27 | 0.04 |
+| Gathering | 1.4 | 1.4 | 0.57 | 0.50 | 0.55 | 0.18 |
+| Constraints | 0.44 | 0.94 | 0.12 | 0.25 | 0.46 | 0.03 |
+| **Whole step** | **15.0** | **16.2** | **11.3** | **5.3** | **6.5** | **3.3** |
+
+Splines, the solver and SETTLE work on several atoms, grid points or molecules at a time, with
+the same operations for each as before: splines and SETTLE stay T0. The team of threads stays
+awake during a step, and atoms are sorted by slabs of the grid (ADR 0010).
+
 ## Units
 
 | # | Unit | Upstream | Crate | Verification |
@@ -75,8 +91,8 @@ and Raphson, as upstream, gained no more than 3% and was left out.
 | 4-1 | Grid of clusters and cluster pair list, 4×4 first, then 4×8 and 2×(4+4); exclusions; pruning (**done**) | `nbnxm/grid.cpp`, `gridset.cpp`, `pairlist.cpp`, `atomdata.cpp`, `boundingbox*.h` | `gmx-nbnxm` | order of atoms and lists T0 against upstream; the pairs inside the cut-off equal those of the search by atoms |
 | 4-2 | Vector kernels 4×M and 2×MM for every electrostatics and Lennard-Jones form; energy groups; pruning kernel (**done**) | `nbnxm/simd_*.h`, `kernels_simd_*` | `gmx-simd`, `gmx-nbnxm` | T1 against the reference kernel, which is T0; whole runs against `gmx mdrun`; mutation check |
 | 4-3 | Fourier transforms: `rustfft` behind `gmx-fft`, ADR 0009 (**done**) | `fft/fft5d.cpp` (serial) | `gmx-fft`, `gmx-pme` | T1 against the transforms of Phase 3, which stay as reference |
-| 4-4 | Vector code for spreading, solving and gathering (**done** for spreading and gathering, with code that the compiler turns into vectors; the solver is open) | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
-| 4-5 | Vector code for bonds, angles, dihedrals; LINCS, SETTLE | `listed_forces/bonded.cpp`, `mdlib/lincs.cpp`, `settle.cpp` | `gmx-simd`, `gmx-bonded`, `gmx-constraints` | T1 against Phase 3; residuals of constraints |
+| 4-4 | Vector code for spreading, solving and gathering (**done** for spreading and gathering, with code that the compiler turns into vectors, and for the solver) | `ewald/pme_spread.cpp`, `pme_solve.cpp`, `pme_gather.cpp`, `pme_simd4.h` | `gmx-simd`, `gmx-pme` | T1 against Phase 3 |
+| 4-5 | Vector code for bonds, angles, dihedrals; LINCS, SETTLE (**done** for SETTLE) | `listed_forces/bonded.cpp`, `mdlib/lincs.cpp`, `settle.cpp` | `gmx-simd`, `gmx-bonded`, `gmx-constraints` | T1 against Phase 3; residuals of constraints |
 | 4-6 | Threads: tasks of a step, balanced pair lists, force buffers, reductions; `-ntomp`; always reproducible, ADR 0010 (**done** for pair lists, short-range forces, PME and SETTLE; open: bonded forces, LINCS, update) | `nbnxm/pairlist.cpp` (balancing), `mdlib/threaded_force_reduction`, `mdlib/lincs.cpp` | `gmx-parallel` | C6: the same bits for 1 to N threads |
 | 4-7 | Benchmarks P0, P1–P3 as `cargo xtask bench`; value of p | — | `xtask` | an idle machine; the build is named |
 | 4-8 | Control plane v1 and terminal interface | — | `gmx-control`, `gmx-tui` | SPECS §10 |

@@ -442,7 +442,7 @@ impl Limits {
 
 /// All that a run writes.
 struct Files<'a> {
-    messages: &'a mut dyn Write,
+    messages: &'a mut (dyn Write + Send),
     names: Names,
     log: Output,
     trajectory: Option<Output>,
@@ -779,7 +779,7 @@ fn table_warnings(t: &TableReport) -> impl Iterator<Item = String> {
 /// # Errors
 /// For options that make no sense or ask for what is not there, for files that cannot be
 /// read or written, and when the simulation fails.
-pub fn command(args: &[String], messages: &mut dyn Write) -> GmxResult<()> {
+pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<()> {
     let options = Options::parse(&OPTIONS, args)?;
     if options.switch("h") {
         let text = help("gmx mdrun: runs a simulation of molecular dynamics.", &OPTIONS);

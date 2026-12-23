@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod kernels;
+pub mod real;
 
 pub use pulp::{Simd, WithSimd};
 

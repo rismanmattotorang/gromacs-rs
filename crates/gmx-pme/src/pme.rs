@@ -49,7 +49,7 @@ use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_fft::{Complex, FastFft, Fft3d};
 use gmx_parallel::Team;
 
-use crate::grid::{self, Splines, UnitCell};
+use crate::grid::{self, Slabs, Splines, UnitCell};
 pub use crate::solve::MeshOutput;
 use crate::solve::{NUM_LB_GRIDS, solve_coulomb, solve_lennard_jones};
 
@@ -72,6 +72,8 @@ pub struct Pme {
 #[derive(Debug, Clone)]
 pub struct PlacedAtoms {
     cell: UnitCell,
+    slabs: Slabs,
+    /// In the order of the slabs.
     splines: Splines,
 }
 
@@ -128,18 +130,39 @@ impl Pme {
     pub fn place(&self, x: &[RVec], b: &Matrix3) -> GmxResult<PlacedAtoms> {
         let _time = self.cycles.go_on(Counter::PmeSpread);
         let cell = UnitCell::new(b)?;
-        Ok(PlacedAtoms { splines: Splines::new(x, &cell, self.n, self.order, &self.team)?, cell })
+        let slabs = Slabs::new(x, &cell, self.n, self.order, &self.team)?;
+        let splines = Splines::of_slabs(&slabs, x, &cell, self.n, self.order, &self.team)?;
+        Ok(PlacedAtoms { cell, slabs, splines })
     }
 
     /// Takes the atoms back when nothing more is to be done with them, to save memory for the
     /// next step.
     pub fn remove(&self, atoms: PlacedAtoms) {
         atoms.splines.recycle(&self.team);
+        atoms.slabs.recycle(&self.team);
+    }
+
+    /// Coefficients in the order of the slabs.
+    fn sorted(&self, atoms: &PlacedAtoms, coefficient: &[f32]) -> GmxResult<Vec<f32>> {
+        let order = &atoms.slabs.atoms;
+        if coefficient.len() != order.len() {
+            return Err(GmxError::InconsistentInput(format!(
+                "{} coefficients for {} atoms",
+                coefficient.len(),
+                order.len()
+            )));
+        }
+        let mut out = self.team.scratch(order.len());
+        out.iter_mut().zip(order).for_each(|(c, &a)| *c = coefficient[a as usize]);
+        Ok(out)
     }
 
     fn to_reciprocal(&self, atoms: &PlacedAtoms, coefficient: &[f32]) -> GmxResult<Vec<Complex>> {
         let time = self.cycles.start(Counter::PmeSpread);
-        let real = grid::spread_in_slabs(&atoms.splines, coefficient, self.n, &self.team)?;
+        let (slabs, splines) = (&atoms.slabs, &atoms.splines);
+        let coefficient = self.sorted(atoms, coefficient)?;
+        let real = grid::spread_in_slabs(slabs, splines, &coefficient, self.n, &self.team)?;
+        self.team.recycle(coefficient);
         drop(time);
         let _time = self.cycles.start(Counter::PmeFft);
         let mut out = self.team.scratch(self.fft.complex_len());
@@ -152,18 +175,21 @@ impl Pme {
         &self,
         atoms: &PlacedAtoms,
         coefficient: &[f32],
-        potential: Vec<Complex>,
+        mut potential: Vec<Complex>,
         scale: f32,
         f: &mut [RVec],
     ) -> GmxResult<()> {
         let time = self.cycles.start(Counter::PmeFft);
         let mut real = self.team.scratch(self.fft.real_len());
-        self.fft.backward(&potential, &mut real)?;
+        self.fft.backward_in_place(&mut potential, &mut real)?;
         self.team.recycle(potential);
         drop(time);
         let _time = self.cycles.start(Counter::PmeGather);
-        let (splines, cell) = (&atoms.splines, &atoms.cell);
-        grid::gather(splines, coefficient, &real, self.n, cell, scale, f, &self.team)?;
+        let PlacedAtoms { cell, slabs, splines } = atoms;
+        let (n, team) = (self.n, &self.team);
+        let coefficient = self.sorted(atoms, coefficient)?;
+        grid::gather_in_slabs(slabs, splines, &coefficient, &real, n, cell, scale, f, team)?;
+        self.team.recycle(coefficient);
         self.team.recycle(real);
         Ok(())
     }
