@@ -41,6 +41,8 @@
 #include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/logger.h"
 
+#include "gmxo_constants.h"
+
 #define INCLUDE_KERNELFUNCTION_TABLES
 #include "gromacs/nbnxm/kernels_reference/kernel_ref_1x1.h"
 #include "gromacs/nbnxm/kernels_reference/kernel_ref_4x4.h"
@@ -79,8 +81,10 @@ int copyTable(const EwaldCorrectionTables& t, float* scale, float* out, int cap)
     return n;
 }
 
+} // namespace
+
 //! init_interaction_const and init_interaction_const_tables, see gmxo_interaction_constants.
-interaction_const_t makeInteractionConstants(const int* types4, const float* in9, int fep, LongRangeVdW pmeRule)
+interaction_const_t gmxoInteractionConstants(const int* types4, const float* in9, int fep, LongRangeVdW pmeRule)
 {
     t_inputrec ir;
     ir.coulombtype            = static_cast<CoulombInteractionType>(types4[0]);
@@ -107,8 +111,6 @@ interaction_const_t makeInteractionConstants(const int* types4, const float* in9
     init_interaction_const_tables(nullptr, &ic, in9[7], in9[8]);
     return ic;
 }
-
-} // namespace
 
 extern "C"
 {
@@ -147,7 +149,7 @@ extern "C"
                 [&]()
                 {
                     interaction_const_t ic =
-                            makeInteractionConstants(types4, in9, fep, LongRangeVdW::Geom);
+                            gmxoInteractionConstants(types4, in9, fep, LongRangeVdW::Geom);
                     const float values[18] = { ic.vdw.cutoff,
                                                ic.vdw.dispersionShift.c2,
                                                ic.vdw.dispersionShift.c3,
@@ -243,7 +245,7 @@ extern "C"
                     const int  numTypes    = sizes7[2];
                     const int  numGroups   = sizes7[5];
                     const auto pmeRule     = sizes7[6] ? LongRangeVdW::LB : LongRangeVdW::Geom;
-                    const interaction_const_t ic = makeInteractionConstants(types4, in9, 0, pmeRule);
+                    const interaction_const_t ic = gmxoInteractionConstants(types4, in9, 0, pmeRule);
                     const auto kernelType = clusterSize == 1 ? NbnxmKernelType::Cpu1x1_PlainC
                                                              : NbnxmKernelType::Cpu4x4_PlainC;
                     const auto gridRule = ic.vdw.type != VanDerWaalsType::Pme ? LJCombinationRule::None
@@ -360,7 +362,7 @@ extern "C"
                     const int n        = sizes6[0];
                     const int numTypes = sizes6[1];
                     const int numPairs = sizes6[3];
-                    interaction_const_t ic = makeInteractionConstants(types4, in9, 1, LongRangeVdW::Geom);
+                    interaction_const_t ic = gmxoInteractionConstants(types4, in9, 1, LongRangeVdW::Geom);
                     auto& sc                  = *ic.softCoreParameters;
                     sc.alphaVdw               = sc9[0];
                     sc.alphaCoulomb           = sc9[1];

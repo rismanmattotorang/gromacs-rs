@@ -126,6 +126,7 @@ pub mod pull;
 #[cfg(gmx_oracle)]
 pub mod random;
 #[cfg(gmx_oracle)]
+pub mod super_clusters;
 pub mod table;
 pub mod text;
 #[cfg(gmx_oracle)]

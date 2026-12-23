@@ -44,7 +44,7 @@
 //! # Differences from upstream
 //!
 //! * One domain, so one grid; no filler atoms and no update groups, which come with domain
-//!   decomposition. Clusters of clusters for GPUs are open.
+//!   decomposition. Clusters of clusters are in [`crate::super_grid`].
 //! * Atoms outside of a box that is not periodic in z are in its end columns' first or last
 //!   cell when the density is estimated. Upstream counts them in memory that is not theirs;
 //!   `grompp` lets no such run through.
@@ -60,7 +60,7 @@ pub const I_CLUSTER: usize = 4;
 pub const FILLER: u32 = u32::MAX;
 
 /// Where places without an atom are (nm): far from all others.
-const FAR_AWAY: f32 = -1_000_000.0;
+pub(crate) const FAR_AWAY: f32 = -1_000_000.0;
 
 /// The corners of the box around the atoms of a cluster (`BoundingBox`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -142,8 +142,14 @@ impl GridDimensions {
         self.lower[dim] + cell as f32 * self.cell_size[dim]
     }
 
-    /// `Grid::setDimensions`: the columns, and the number of cells along z for the density.
-    fn new(num_atoms: usize, j_cluster: usize, upper: RVec, density: &mut f32) -> (Self, usize) {
+    /// `Grid::setDimensions`: the columns, and the number of cells along z for the density. A
+    /// column is as wide as `per_side` cubes that hold `cluster` atoms each.
+    fn new(
+        num_atoms: usize,
+        (cluster, per_side): (usize, usize),
+        upper: RVec,
+        density: &mut f32,
+    ) -> (Self, usize) {
         const SMALLEST: f32 = 1e-10;
         let mut out = Self { upper, ..Self::default() };
         for d in 0..3 {
@@ -159,7 +165,7 @@ impl GridDimensions {
         }
         let mut num = [1; 3];
         if num_atoms > 0 {
-            let target = (I_CLUSTER.max(j_cluster) as f32 / *density).cbrt();
+            let target = (cluster as f32 / *density).cbrt() * per_side as f32;
             num = size.map(|s| ((s / target) as usize).max(1));
         }
         out.num_cells = [num[0], num[1]];
@@ -168,6 +174,26 @@ impl GridDimensions {
             out.inv_cell_size[d] = 1.0 / out.cell_size[d];
         }
         (out, num[2])
+    }
+
+    /// The columns for these atoms, the density that they are made for, the number of atoms per
+    /// column and the column of each atom. Columns are smaller where atoms fill only a part of
+    /// the box.
+    pub(crate) fn for_atoms(
+        x: &[RVec],
+        cube: (usize, usize),
+        upper: RVec,
+    ) -> (Self, f32, Vec<u32>, Vec<u32>) {
+        let mut density = 0.0;
+        let (mut dimensions, num_z) = Self::new(x.len(), cube, upper, &mut density);
+        let mut cells = Vec::with_capacity(x.len());
+        let (mut in_cell, effective) = dimensions.count(x, num_z, density, &mut cells);
+        if !x.is_empty() && effective > density * 1.5 {
+            density = effective;
+            (dimensions, _) = Self::new(x.len(), cube, upper, &mut density);
+            (in_cell, _) = dimensions.count(x, 1, density, &mut cells);
+        }
+        (dimensions, density, in_cell, cells)
     }
 
     /// The column of each atom, the number of atoms per column and the density that atoms
@@ -244,28 +270,9 @@ impl ClusterGrid {
         if has_lj.len() != x.len() || has_charge.len() != x.len() {
             return bad("the numbers of positions and atoms differ");
         }
-        if x.len() >= (u32::MAX / 16) as usize {
-            return bad("too many atoms");
-        }
-        if x.iter().flatten().any(|v| !v.is_finite()) {
-            return bad("an atom has no finite position");
-        }
-        let upper: RVec = std::array::from_fn(|d| b[d][d]);
-        if upper.iter().any(|v| !v.is_finite() || *v < 0.0) {
-            return bad("the box is not finite or has no volume");
-        }
-
-        let mut density = 0.0;
-        let (mut dimensions, num_z) = GridDimensions::new(x.len(), j_cluster, upper, &mut density);
-        let mut cells = Vec::with_capacity(x.len());
-        let (mut in_cell, effective) = dimensions.count(x, num_z, density, &mut cells);
-        // Smaller columns where atoms fill only a part of the box.
-        if !x.is_empty() && effective > density * 1.5 {
-            density = effective;
-            (dimensions, _) = GridDimensions::new(x.len(), j_cluster, upper, &mut density);
-            (in_cell, _) = dimensions.count(x, 1, density, &mut cells);
-        }
-
+        let upper = upper_corner(x, b)?;
+        let cube = (I_CLUSTER.max(j_cluster), 1);
+        let (dimensions, _, in_cell, cells) = GridDimensions::for_atoms(x, cube, upper);
         let mut first_cluster = Vec::with_capacity(in_cell.len() + 1);
         first_cluster.push(0);
         let mut num_clusters = 0;
@@ -330,12 +337,7 @@ impl ClusterGrid {
         let mut last = [0.0; 2];
         for (c, atoms) in clusters.clone().zip(atoms.chunks_mut(I_CLUSTER)) {
             self.flags[c] = sort_on_flags(atoms, has_lj, has_charge);
-            let point = |a: u32| {
-                let x = x[a as usize];
-                BoundingBox { lower: x, upper: x }
-            };
-            let first = point(atoms[0]);
-            let b = atoms[1..].iter().fold(first, |b, &a| b.union(&point(a)));
+            let b = box_around(atoms, x);
             self.i_boxes[c] = b;
             last = [b.lower[2], b.upper[2]];
             self.z_bounds[c] = last;
@@ -425,6 +427,28 @@ impl ClusterGrid {
     pub fn sorted<T: Copy>(&self, of_atoms: &[T], filler: T) -> Vec<T> {
         self.atom.iter().map(|&a| of_atoms.get(a as usize).copied().unwrap_or(filler)).collect()
     }
+}
+
+/// The upper corner of the grid for atoms in a box, both of which must be finite.
+pub(crate) fn upper_corner(x: &[RVec], b: &Matrix3) -> GmxResult<RVec> {
+    let bad = |what: &str| Err(GmxError::InvalidInput(format!("clusters of atoms: {what}")));
+    if x.len() >= (u32::MAX / 128) as usize {
+        return bad("too many atoms");
+    }
+    if x.iter().flatten().any(|v| !v.is_finite()) {
+        return bad("an atom has no finite position");
+    }
+    let upper: RVec = std::array::from_fn(|d| b[d][d]);
+    if upper.iter().any(|v| !v.is_finite() || *v < 0.0) {
+        return bad("the box is not finite or has no volume");
+    }
+    Ok(upper)
+}
+
+/// The box around some atoms, of which there must be one.
+pub(crate) fn box_around(atoms: &[u32], x: &[RVec]) -> BoundingBox {
+    let point = |a: u32| BoundingBox { lower: x[a as usize], upper: x[a as usize] };
+    atoms[1..].iter().fold(point(atoms[0]), |b, &a| b.union(&point(a)))
 }
 
 /// Puts atoms with Lennard-Jones interactions first if they fill no more than half of the

@@ -51,17 +51,19 @@
 //!   last bit can be in one list and not in the other.
 //! * Upstream makes as many lists as there are threads. [`cluster_pair_lists`] cuts the list
 //!   into parts whose number depends on the number of clusters only.
-//! * Open: pairs of perturbed atoms (`make_fep_list`), and lists for GPUs.
+//! * Open: pairs of perturbed atoms (`make_fep_list`). Lists for graphics cards are
+//!   in [`crate::super_list`].
 
 use std::ops::Range;
 
-use gmx_core::pbc::{CENTRAL_SHIFT_INDEX, PbcType, max_cutoff2, xyz_to_shift_index};
+use gmx_core::pbc::{CENTRAL_SHIFT_INDEX, PbcType};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_parallel::Team;
 use gmx_topology::ListOfLists;
 
-use crate::grid::{BoundingBox, ClusterGrid, FILLER, GridDimensions, I_CLUSTER};
+use crate::grid::{BoundingBox, ClusterGrid, FILLER, I_CLUSTER};
 use crate::kernel_ref::{IEntry, INTERACTION_MASK_ALL, JEntry};
+use crate::search::{BinSearch, Bins, Walk, square};
 
 /// A list of pairs of clusters (`NbnxmPairlistCpu`): i-clusters of 4 atoms with j-clusters
 /// of 4 or 8.
@@ -181,35 +183,8 @@ pub(crate) fn diagonal_mask(ci: usize, cj: usize, j_size: usize) -> u32 {
     mask
 }
 
-fn square(v: f32) -> f32 {
-    v * v
-}
-
-/// The columns along one dimension that may have atoms in range of a box from `b0` to `b1`
-/// whose squared distance along the others is `d2` (`get_cell_range`).
-fn cell_range(
-    grid: &GridDimensions,
-    dim: usize,
-    [b0, b1]: [f32; 2],
-    d2: f32,
-    radius2: f32,
-) -> (i32, i32) {
-    let last = grid.num_cells[dim] as i32 - 1;
-    let cell = |b: f32| ((b - grid.lower[dim]) * grid.inv_cell_size[dim]) as i32;
-    // The box can be below the grid, and so can the cell.
-    let lower = |cell: i32| grid.lower[dim] + cell as f32 * grid.cell_size[dim];
-    let mut from = cell(b0).max(0);
-    while from > 0 && d2 + square(b0 - lower(from)) < radius2 {
-        from -= 1;
-    }
-    let mut to = cell(b1).min(last);
-    while to < last && d2 + square(lower(to + 1) - b1) < radius2 {
-        to += 1;
-    }
-    (from, to)
-}
-
 /// An i-cluster at the place of a periodic image.
+#[derive(Default)]
 struct Image {
     cluster: usize,
     b: BoundingBox,
@@ -223,10 +198,18 @@ struct Search<'a> {
     radius2: f32,
     /// Boxes closer than this are taken without a look at the atoms.
     box_only2: f32,
+    exclusions: &'a ListOfLists,
+    /// The i-cluster at hand.
+    image: Image,
+    central: bool,
+    shift: usize,
+    j_start: usize,
+    work: Vec<JEntry>,
 }
 
 impl Search<'_> {
-    fn is_close(&self, image: &Image, cj: usize) -> bool {
+    fn is_close(&self, cj: usize) -> bool {
+        let image = &self.image;
         let d2 = image.b.distance2(&self.grid.j_boxes()[cj]);
         if d2 < self.box_only2 {
             return true;
@@ -245,23 +228,63 @@ impl Search<'_> {
             })
         }
     }
+}
+
+impl BinSearch for Search<'_> {
+    fn extent(&self, bin: usize, _column: [usize; 2]) -> Option<[[f32; 2]; 2]> {
+        let own = &self.grid.i_boxes[bin];
+        let extent = [0, 1].map(|d| [own.lower[d], own.upper[d]]);
+        self.grid.flags[bin].any().then_some(extent)
+    }
+
+    fn begin(&mut self, bin: usize, shift: usize, vector: RVec) {
+        self.image = image(self.grid, bin, vector);
+        self.shift = shift;
+        self.central = shift == CENTRAL_SHIFT_INDEX;
+        self.j_start = self.list.j.len();
+    }
 
     /// Adds the j-clusters in range among those of the clusters `first` to `last`
     /// (`makeClusterListSimple`). The range is shortened at both ends only.
-    fn add(&mut self, image: &Image, first: usize, last: usize, central: bool) {
+    fn add(&mut self, first: usize, last: usize) {
         let ratio = self.grid.j_cluster / I_CLUSTER;
         let (first, last) = (first / ratio, last / ratio);
-        let Some(first) = (first..=last).find(|&cj| self.is_close(image, cj)) else { return };
-        let last = (first + 1..=last).rev().find(|&cj| self.is_close(image, cj)).unwrap_or(first);
+        let Some(first) = (first..=last).find(|&cj| self.is_close(cj)) else { return };
+        let last = (first + 1..=last).rev().find(|&cj| self.is_close(cj)).unwrap_or(first);
         let size = self.grid.j_cluster;
         self.list.j.extend((first..=last).map(|cj| JEntry {
             cluster: cj as u32,
-            interacts: if central {
-                diagonal_mask(image.cluster, cj, size)
+            interacts: if self.central {
+                diagonal_mask(self.image.cluster, cj, size)
             } else {
                 INTERACTION_MASK_ALL
             },
         }));
+    }
+
+    fn end(&mut self) -> GmxResult<()> {
+        let entries = &mut self.list.j[self.j_start..];
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let cluster = self.image.cluster;
+        set_exclusions(entries, cluster, self.central, self.grid, self.exclusions);
+        sort_on_exclusions(entries, &mut self.work);
+        let index = |v: usize| {
+            u32::try_from(v).map_err(|_| GmxError::Range("too many pairs of clusters".into()))
+        };
+        let flags = self.grid.flags[cluster];
+        let entry = IEntry {
+            cluster: cluster as u32,
+            shift: self.shift as u32,
+            do_lj: flags.do_lj,
+            half_lj: flags.half_lj,
+            do_coulomb: flags.do_coulomb,
+            j_start: index(self.j_start)?,
+            j_end: index(self.list.j.len())?,
+        };
+        self.list.i.push(entry);
+        Ok(())
     }
 }
 
@@ -374,172 +397,29 @@ fn list_of_part(
     part: Range<usize>,
     list: &mut ClusterPairList,
 ) -> GmxResult<()> {
-    let bad = |what: &str| Err(GmxError::InvalidInput(format!("search for clusters: {what}")));
-    let num_atoms = grid.num_atoms();
     list.of = (grid.j_cluster, grid.atom.len());
     list.i.clear();
     list.j.clear();
     list.touched.clear();
-    if radius.is_nan() || radius <= 0.0 {
-        return bad("the radius must be positive");
-    }
-    let num_pbc = match pbc_type {
-        PbcType::No => 0,
-        PbcType::XY => 2,
-        PbcType::Xyz => 3,
-        _ => return Err(GmxError::NotImplemented(format!("pair search with {pbc_type:?}"))),
-    };
-    let radius2 = radius * radius;
-    let longest2 = if num_pbc > 0 { max_cutoff2(pbc_type, b) } else { f32::INFINITY };
-    if longest2.is_nan() || radius2 >= longest2 {
-        return bad("the radius is longer than half the shortest box vector");
-    }
-    if exclusions.len() != num_atoms {
-        return bad("the numbers of atoms and lists of exclusions differ");
-    }
-    if exclusions.elements.iter().any(|&j| usize::try_from(j).map_or(true, |j| j >= num_atoms)) {
-        return bad("an exclusion is out of range");
-    }
-    if num_atoms == 0 {
+    let walk = Walk::new(pbc_type, b, radius, grid.num_atoms(), exclusions)?;
+    if grid.num_atoms() == 0 {
         return Ok(());
     }
-
     let columns = grid.dimensions;
-    let [dx, dy] = columns.cell_size;
-    let box_only = f64::from(radius) - 0.5 * f64::from((dx * dx + dy * dy).sqrt());
-    let box_only = box_only.max(0.0) as f32;
-    let mut search = Search { grid, list, radius2, box_only2: box_only * box_only };
-    let range: [i32; 3] = std::array::from_fn(|d| match d {
-        _ if d >= num_pbc => 0,
-        0 if b[0][0] - b[1][0].abs() - b[2][0].abs() < radius => 2,
-        _ => 1,
-    });
-    let mut work = Vec::new();
-
-    let clusters_of = |c: usize| grid.first_cluster[c]..grid.first_cluster[c + 1];
-    for column in 0..grid.first_cluster.len() - 1 {
-        if clusters_of(column).end <= part.start || clusters_of(column).start >= part.end {
-            continue;
-        }
-        let (ci_x, ci_y) = (column / columns.num_cells[1], column % columns.num_cells[1]);
-        let in_column = clusters_of(column).len() as f32;
-        for ci in clusters_of(column).filter(|ci| part.contains(ci) && grid.flags[*ci].any()) {
-            let own_box = grid.i_boxes[ci];
-            for tz in -range[2]..=range[2] {
-                let shift_z = tz as f32 * b[2][2];
-                let [z0, z1] = grid.z_bounds[ci].map(|z| z + shift_z);
-                let d2z = match tz {
-                    ..0 => square(z1),
-                    0 => 0.0,
-                    _ => square(z0 - b[2][2]),
-                };
-                if d2z >= radius2 {
-                    continue;
-                }
-                let z1_part = (z1 / in_column).max(0.0);
-                for ty in -range[1]..=range[1] {
-                    let shift_y = ty as f32 * b[1][1] + tz as f32 * b[2][1];
-                    let [y0, y1] = [own_box.lower[1] + shift_y, own_box.upper[1] + shift_y];
-                    let (cy0, cy1) = cell_range(&columns, 1, [y0, y1], d2z, radius2);
-                    if cy0 > cy1 {
-                        continue;
-                    }
-                    let mut d2zy = d2z;
-                    if y1 < columns.lower[1] {
-                        d2zy += square(columns.lower[1] - y1);
-                    } else if y0 > columns.upper[1] {
-                        d2zy += square(y0 - columns.upper[1]);
-                    }
-                    for tx in -range[0]..=range[0] {
-                        let shift = xyz_to_shift_index(tx, ty, tz) as usize;
-                        // Each pair is found from one of its atoms only.
-                        if shift > CENTRAL_SHIFT_INDEX {
-                            continue;
-                        }
-                        let central = shift == CENTRAL_SHIFT_INDEX;
-                        let shift_x =
-                            tx as f32 * b[0][0] + ty as f32 * b[1][0] + tz as f32 * b[2][0];
-                        let [x0, x1] = [own_box.lower[0] + shift_x, own_box.upper[0] + shift_x];
-                        let (mut cx0, cx1) = cell_range(&columns, 0, [x0, x1], d2zy, radius2);
-                        if cx0 > cx1 {
-                            continue;
-                        }
-                        if central {
-                            cx0 = cx0.max(ci_x as i32);
-                        }
-                        let vector: RVec = [shift_x, shift_y, shift_z];
-                        let image = image(grid, ci, vector);
-                        let j_start = search.list.j.len();
-                        for cx in cx0..=cx1 {
-                            let cx = cx as usize;
-                            let (lower, upper) =
-                                (columns.cell_lower(0, cx), columns.cell_lower(0, cx + 1));
-                            let mut d2zx = d2z;
-                            if lower > x1 {
-                                d2zx += square(lower - x1);
-                            } else if upper < x0 {
-                                d2zx += square(upper - x0);
-                            }
-                            let skip_half = central && cx == 0 && cy0 < ci_y as i32;
-                            let cy0 = if skip_half { ci_y } else { cy0 as usize };
-                            for cy in cy0..=cy1 as usize {
-                                let (lower, upper) =
-                                    (columns.cell_lower(1, cy), columns.cell_lower(1, cy + 1));
-                                let mut d2 = d2zx;
-                                if lower > y1 {
-                                    d2 += square(lower - y1);
-                                } else if upper < y0 {
-                                    d2 += square(upper - y0);
-                                }
-                                let clusters = clusters_of(cx * columns.num_cells[1] + cy);
-                                if clusters.is_empty() || d2 >= radius2 {
-                                    continue;
-                                }
-                                let d2xy = d2 - d2z;
-                                let z = [z0, z1];
-                                let start = z1_part * clusters.len() as f32;
-                                let bounds = &grid.z_bounds[clusters.clone()];
-                                let Some((first, last)) =
-                                    z_range(bounds, z, start as usize, d2xy, radius2)
-                                else {
-                                    continue;
-                                };
-                                let mut first = first + clusters.start;
-                                let last = last + clusters.start;
-                                if central {
-                                    first = first.max(ci);
-                                }
-                                if first <= last {
-                                    search.add(&image, first, last, central);
-                                }
-                            }
-                        }
-                        let entries = &mut search.list.j[j_start..];
-                        if entries.is_empty() {
-                            continue;
-                        }
-                        set_exclusions(entries, ci, central, grid, exclusions);
-                        sort_on_exclusions(entries, &mut work);
-                        let index = |v: usize| {
-                            u32::try_from(v)
-                                .map_err(|_| GmxError::Range("too many pairs of clusters".into()))
-                        };
-                        let flags = grid.flags[ci];
-                        let entry = IEntry {
-                            cluster: ci as u32,
-                            shift: shift as u32,
-                            do_lj: flags.do_lj,
-                            half_lj: flags.half_lj,
-                            do_coulomb: flags.do_coulomb,
-                            j_start: index(j_start)?,
-                            j_end: index(search.list.j.len())?,
-                        };
-                        search.list.i.push(entry);
-                    }
-                }
-            }
-        }
-    }
+    let bins = Bins { columns, first: &grid.first_cluster, z_bounds: &grid.z_bounds };
+    let mut search = Search {
+        grid,
+        list,
+        radius2: walk.radius2,
+        box_only2: walk.box_only2(columns.cell_size),
+        exclusions,
+        image: Image::default(),
+        central: false,
+        shift: 0,
+        j_start: 0,
+        work: Vec::new(),
+    };
+    walk.run(&bins, part, &mut search)?;
     list.note_blocks();
     Ok(())
 }
@@ -551,24 +431,4 @@ fn image(grid: &ClusterGrid, ci: usize, shift: RVec) -> Image {
     let x = grid.x();
     let x = std::array::from_fn(|d| std::array::from_fn(|i| x[start + d * n + i] + shift[d]));
     Image { cluster: ci, b: grid.i_boxes[ci].shifted(shift), x }
-}
-
-/// The first and last cluster of a column that can be in range of `z0` to `z1`, going down and
-/// up from `start`.
-fn z_range(
-    bounds: &[[f32; 2]],
-    [z0, z1]: [f32; 2],
-    start: usize,
-    d2xy: f32,
-    radius2: f32,
-) -> Option<(usize, usize)> {
-    let middle = start.min(bounds.len() - 1);
-    let below =
-        bounds[..=middle].iter().rposition(|b| !(b[1] >= z0 || d2xy + square(b[1] - z0) < radius2));
-    let above = bounds[middle + 1..]
-        .iter()
-        .position(|b| !(b[0] <= z1 || d2xy + square(b[0] - z1) < radius2));
-    let first = below.map_or(0, |c| c + 1);
-    let end = above.map_or(bounds.len(), |c| middle + 1 + c);
-    (first < end).then(|| (first, end - 1))
 }

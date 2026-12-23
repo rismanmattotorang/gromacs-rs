@@ -1470,7 +1470,7 @@ symbols = ["Grid::setDimensions", "Grid::generateAndFill2D", "Grid::setBinIndice
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_clusters.rs"]
-note = "one domain; j-clusters of 4 and 8 atoms; no clusters of clusters for GPUs"
+note = "one domain; j-clusters of 4 and 8 atoms; clusters of clusters for GPUs are in super_grid.rs"
 
 [[item]]
 rust = "crates/gmx-nbnxm/src/cluster_list.rs"
@@ -1480,6 +1480,42 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_clusters.rs", "crates/gmx-nbnxm/tests/kernel_simd.rs"]
 note = "for the CPU, whole (T0) or cut into parts for threads whose sequence is the whole list; without perturbed atoms"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/search.rs"
+upstream = ["src/gromacs/nbnxm/pairlist.cpp"]
+symbols = ["nbnxm_make_pairlist_part", "get_cell_range", "boundingbox_only_distance2"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_clusters.rs", "crates/gmx-oracle/tests/differential_super_clusters.rs"]
+note = "the loops that the lists for CPUs and GPUs share; one domain"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/super_grid.rs"
+upstream = ["src/gromacs/nbnxm/grid.cpp", "src/gromacs/nbnxm/atomdata.cpp"]
+symbols = ["Grid::sortCellsGpuGeometry", "sort_atoms", "getTargetCellLength"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_super_clusters.rs", "crates/gmx-nbnxm/tests/super_clusters.rs"]
+note = "clusters of 8 atoms in bins of 8; one domain"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/super_list.rs"
+upstream = ["src/gromacs/nbnxm/pairlist.cpp", "src/gromacs/nbnxm/pairlist.h", "src/gromacs/nbnxm/nbnxm_geometry.cpp"]
+symbols = ["make_cluster_list_supersub", "setSelfAndNewtonExclusionsGpu", "setExclusionsForIEntry", "split_sci_entry", "closeIEntry", "get_nsubpair_target", "combine_nblists", "sort_sci", "ThreadedBinIndexer"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_super_clusters.rs", "crates/gmx-nbnxm/tests/super_clusters.rs"]
+note = "one domain, without perturbed atoms; the number of parts takes the place of the number of threads"
+
+[[item]]
+rust = "crates/gmx-nbnxm/src/kernel_gpu_ref.rs"
+upstream = ["src/gromacs/nbnxm/kernels_reference/kernel_gpu_ref.cpp"]
+symbols = ["nbnxm_kernel_gpu_ref"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-oracle/tests/differential_super_clusters.rs", "crates/gmx-nbnxm/tests/super_clusters.rs"]
+note = "Ewald energies T1, because of the error function; not used in runs, it is what kernels on a card are checked with"
 
 [[item]]
 rust = "crates/gmx-simd/src/real.rs"

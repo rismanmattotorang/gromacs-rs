@@ -142,7 +142,7 @@ pub struct Constants {
     pub vdw: Table,
 }
 
-fn check_parameters(types: [i32; 4], reals: [f32; 9]) -> GmxResult<()> {
+pub(crate) fn check_parameters(types: [i32; 4], reals: [f32; 9]) -> GmxResult<()> {
     let [rc, _, _, rtol, rvdw, _, rtol_lj, ..] = reals;
     let sane = |r: f32| (1e-3..1e3).contains(&r);
     let modifier_ok = |m: i32| (1..=5).contains(&m);

@@ -25,6 +25,8 @@ fn main() -> ExitCode {
     println!("cargo::rerun-if-changed=shim/gmxo_random.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_nonbonded.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_clusters.cpp");
+    println!("cargo::rerun-if-changed=shim/gmxo_constants.h");
+    println!("cargo::rerun-if-changed=shim/gmxo_super.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_text.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_edr.cpp");
     println!("cargo::rerun-if-changed=shim/gmxo_cpt.cpp");
@@ -87,6 +89,7 @@ fn main() -> ExitCode {
         .file("shim/gmxo_random.cpp")
         .file("shim/gmxo_nonbonded.cpp")
         .file("shim/gmxo_clusters.cpp")
+        .file("shim/gmxo_super.cpp")
         .file("shim/gmxo_text.cpp")
         .file("shim/gmxo_edr.cpp")
         .file("shim/gmxo_cpt.cpp")
