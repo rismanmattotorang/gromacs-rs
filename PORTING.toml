@@ -1151,11 +1151,11 @@ note = "for lists on the CPU; without multiple time steps and the environment va
 [[item]]
 rust = "crates/gmx-integrate/src/verlet_buffer.rs"
 upstream = ["src/gromacs/mdlib/calc_verletbuf.cpp"]
-symbols = ["calcVerletBufferSize", "computeEffectiveAtomDensity", "constrained_atom_sigma2", "get_vsite_masses"]
+symbols = ["calcVerletBufferSize", "computeEffectiveAtomDensity", "constrained_atom_sigma2", "get_vsite_masses", "minCellSizeForAtomDisplacement", "chanceOfAtomCrossingCell", "chanceOfUpdateGroupCrossingCell", "getAtomConstraintProps", "maxSigma"]
 tolerance = "T0"
 status = "verified"
-tests = ["crates/gmx-integrate/tests/verlet_buffer.rs", "crates/gmx-integrate/src/verlet_buffer.rs", "crates/gmx-oracle/tests/differential_grompp.rs"]
-note = "in single precision, after rounding to the resolution of the buffer; without minCellSizeForAtomDisplacement"
+tests = ["crates/gmx-integrate/tests/verlet_buffer.rs", "crates/gmx-integrate/src/verlet_buffer.rs", "crates/gmx-oracle/tests/differential_grompp.rs", "crates/gmx-oracle/tests/differential_cell_size.rs"]
+note = "in single precision, after rounding to the resolution of the buffer"
 
 [[item]]
 rust = "crates/gmx-cli/src/grompp.rs"

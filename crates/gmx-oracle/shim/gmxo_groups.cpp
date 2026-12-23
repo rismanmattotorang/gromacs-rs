@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "gromacs/fileio/tpxio.h"
+#include "gromacs/mdlib/calc_verletbuf.h"
 #include "gromacs/mdlib/updategroups.h"
 #include "gromacs/mdtypes/inputrec.h"
 #include "gromacs/mdtypes/state.h"
@@ -95,6 +96,42 @@ extern "C"
                 radii[i] = gmx::computeMaxUpdateGroupRadius(mtop, groupings, temperatures[i]);
             }
             return static_cast<int>(groupings.size());
+        }
+        catch (const FatalError&)
+        {
+            return -1;
+        }
+        catch (const std::exception&)
+        {
+            return -1;
+        }
+    }
+
+    //! The smallest cell for the displacement of atoms, or of update groups with
+    //! `useGroups` (`minCellSizeForAtomDisplacement`). Returns 0, 1 if the system cannot
+    //! have update groups although they are asked for, or -1 for an exception.
+    int gmxo_min_cell_displacement(const char* tpr, int useGroups, float chance, int perAtom, float* cell)
+    {
+        gmx_set_error_handler(throwFatal);
+        try
+        {
+            t_inputrec ir;
+            t_state    state;
+            gmx_mtop_t mtop;
+            read_tpx_state(tpr, &ir, &state, &mtop);
+            std::vector<gmx::RangePartitioning> groupings;
+            if (useGroups != 0)
+            {
+                auto result = gmx::makeUpdateGroupingsPerMoleculeType(mtop);
+                if (std::holds_alternative<std::string>(result))
+                {
+                    return 1;
+                }
+                groupings = std::get<std::vector<gmx::RangePartitioning>>(result);
+            }
+            *cell = minCellSizeForAtomDisplacement(
+                    mtop, ir, groupings, chance, perAtom != 0 ? ChanceTarget::Atom : ChanceTarget::System);
+            return 0;
         }
         catch (const FatalError&)
         {

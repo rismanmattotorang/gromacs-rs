@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+
+//! Differential test: the smallest cell of a domain decomposition for the displacement of
+//! atoms or update groups is that of GROMACS (`minCellSizeForAtomDisplacement`).
+#![cfg(gmx_oracle)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use gmx_constraints::update_groups::groupings;
+use gmx_integrate::verlet_buffer::min_cell_size_for_atom_displacement;
+use gmx_io::tpr;
+use gmx_oracle::groups::min_cell_for_displacement;
+use gmx_testkit::{Gen, refdata};
+use gmx_topology::{IParams, InteractionFunction as F};
+
+/// The run inputs of the reference data with other integrators, thermostats, temperatures,
+/// intervals between searches and time steps, and with bonds as constraints so that there
+/// are update groups of several kinds.
+#[test]
+fn cells_for_displacement_are_those_of_upstream() {
+    let dir = std::env::temp_dir().join(format!("gmx-cell-size-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("changed.tpr");
+    let mut g = Gen::new(0x6203);
+    let (mut cases, mut with_groups, mut buffer, mut zero) = (0, 0, 0, 0);
+    let mut cells = Vec::new();
+    for name in [
+        "tpr/alanine-posres",
+        "tpr/alanine-vsite",
+        "tpr/glycine-nocons",
+        "tpr/villin-pme",
+        "tpr/spc-methanol",
+        "tpr/tip5p",
+        "tpr/spc216-rf-nh",
+        "tpr/spc216-pme-npt",
+        "tpr/argon12-md",
+        "tpr/nonanol-fep",
+        "ranks/lysozyme",
+        "runs/em-steep-solute",
+    ] {
+        let base = tpr::read_file(refdata::path(&format!("{name}.tpr"))).unwrap();
+        for round in 0..30 {
+            let mut input = base.clone();
+            let ir = input.ir.as_mut().unwrap();
+            // md, sd, bd, md-vv, steep.
+            ir.e_i = g.pick(&[0, 0, 3, 3, 9, 9, 10, 1]);
+            ir.etc = g.pick(&[0, 1, 2, 5]);
+            ir.nstlist = g.pick(&[1, 5, 10, 20, 40, 100]);
+            ir.delta_t = g.pick(&[0.0005, 0.001, 0.002, 0.004]);
+            ir.bd_fric = g.pick(&[0.0, 0.0, 500.0]);
+            ir.efep = if g.chance(0.2) { 1 } else { ir.efep };
+            // Without an estimate the cell is the buffer beyond the longer cut-off.
+            if g.chance(0.5) {
+                if g.chance(0.5) { ir.rvdw *= 0.8 } else { ir.rcoulomb *= 0.8 }
+            }
+            for (t, tau) in ir.opts.ref_t.iter_mut().zip(&mut ir.opts.tau_t) {
+                *t = g.pick(&[0.0, 1.0, 100.0, 300.0, 300.0, 450.0, 2000.0]);
+                *tau = g.pick(&[-1.0, 0.1, 1.0, 2.0]);
+            }
+            let mtop = input.mtop.as_mut().unwrap();
+            let params = &mut mtop.ffparams;
+            let mut kinds = Vec::new();
+            for _ in 0..2 {
+                let d = g.f32(0.09, 0.16);
+                params.functype.push(F::Constraints);
+                params.iparams.push(IParams::Constraint { d_a: d, d_b: d });
+                kinds.push(params.iparams.len() as i32 - 1);
+            }
+            let share = g.pick(&[0.0, 0.5, 1.0]);
+            let hydrogens_only = g.chance(0.6);
+            for molecule in &mut mtop.moltype {
+                let light: Vec<bool> = molecule.atoms.atom.iter().map(|a| a.m < 1.5).collect();
+                let all = std::mem::take(&mut molecule.ilist[F::Bonds].iatoms);
+                for bond in all.chunks(3) {
+                    let with_h = light[bond[1] as usize] || light[bond[2] as usize];
+                    if (with_h || !hydrogens_only) && g.chance(share) {
+                        let kind = if with_h { kinds[0] } else { g.pick(&kinds) };
+                        molecule.ilist[F::Constraints].iatoms.extend([kind, bond[1], bond[2]]);
+                    } else {
+                        molecule.ilist[F::Bonds].iatoms.extend(bond);
+                    }
+                }
+            }
+            tpr::write_file(&path, &input, "test").unwrap();
+            let (ir, mtop) = (input.ir.as_ref().unwrap(), input.mtop.as_ref().unwrap());
+            let groups = groupings(mtop).ok();
+            for (use_groups, chance, per_atom) in
+                [(false, 1e-12_f32, false), (false, 1e-8, true), (true, 1e-12, false)]
+            {
+                let what = format!("{name}, round {round}, groups {use_groups}, {chance}");
+                let theirs = min_cell_for_displacement(&path, use_groups, chance, per_atom);
+                let theirs = theirs.expect(&what);
+                let no_groups = Vec::new();
+                let ours = match (use_groups, &groups) {
+                    (true, None) => {
+                        assert_eq!(theirs, None, "{what}");
+                        continue;
+                    }
+                    (true, Some(groups)) => groups,
+                    (false, _) => &no_groups,
+                };
+                let ours = min_cell_size_for_atom_displacement(mtop, ir, ours, chance, per_atom);
+                let (ours, theirs) = (ours.expect(&what), theirs.expect(&what));
+                assert_eq!(ours.to_bits(), theirs.to_bits(), "{what}: {ours} {theirs}");
+                cases += 1;
+                with_groups += usize::from(use_groups);
+                let (dynamics, md) = (matches!(ir.e_i, 0 | 3 | 9 | 10), matches!(ir.e_i, 0 | 10));
+                let no_estimate = !dynamics || (md && ir.etc == 0);
+                buffer += usize::from(no_estimate);
+                zero += usize::from(!no_estimate && ours == 0.0);
+                if !no_estimate && ours > 0.0 {
+                    cells.push(ours);
+                }
+            }
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    cells.sort_by(f32::total_cmp);
+    let (least, most) = (cells[0], cells[cells.len() - 1]);
+    eprintln!("{cases} cases, {with_groups} with groups, {buffer} from the buffer, {zero} zero");
+    eprintln!("{} estimates from {least} to {most}", cells.len());
+    assert!(cases > 700 && with_groups > 100 && cells.len() > 300, "{cases} {with_groups}");
+    assert!(least < 0.05 && most > 0.5, "{least} {most}");
+}

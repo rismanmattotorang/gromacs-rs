@@ -24,6 +24,13 @@ unsafe extern "C" {
         reason_size: c_int,
         reason: *mut c_char,
     ) -> c_int;
+    fn gmxo_min_cell_displacement(
+        tpr: *const c_char,
+        use_groups: c_int,
+        chance: f32,
+        per_atom: c_int,
+        cell: *mut f32,
+    ) -> c_int;
 }
 
 /// What upstream makes of the system of a run input file.
@@ -93,4 +100,37 @@ pub fn update_groups(tpr: &Path, temperatures: &[f32]) -> GmxResult<UpdateGroups
         constraints_or_vsites: any != 0,
         max_reference_temperature: reference,
     })
+}
+
+/// The smallest cell of a domain decomposition for the displacement of the atoms of a run
+/// input file, or of its update groups with `use_groups`
+/// (`minCellSizeForAtomDisplacement`). `None` if groups are asked for and the system cannot
+/// have them.
+///
+/// # Errors
+/// The file cannot be read, or upstream fails.
+pub fn min_cell_for_displacement(
+    tpr: &Path,
+    use_groups: bool,
+    chance: f32,
+    per_atom: bool,
+) -> GmxResult<Option<f32>> {
+    let tpr = c_path(tpr)?;
+    let _guard = serial();
+    let mut cell = 0.0_f32;
+    // SAFETY: the path is NUL-terminated and `cell` is one number.
+    let status = unsafe {
+        gmxo_min_cell_displacement(
+            tpr.as_ptr(),
+            c_int::from(use_groups),
+            chance,
+            c_int::from(per_atom),
+            &raw mut cell,
+        )
+    };
+    match status {
+        0 => Ok(Some(cell)),
+        1 => Ok(None),
+        _ => Err(api("GROMACS failed to find the smallest cell")),
+    }
 }

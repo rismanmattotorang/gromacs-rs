@@ -44,7 +44,6 @@
 //!   in which the types are met. The sum can differ in its last bits. The cut-off is a multiple
 //!   of the resolution, so this has next to no effect on it.
 //! * The environment variable for the resolution is not used.
-//! * The estimates for domain decomposition (`minCellSizeForAtomDisplacement`) are not ported.
 
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_2_SQRT_PI, PI};
@@ -615,6 +614,180 @@ fn displacement_variance(ir: &InputRec, temperature: f32, time: f32) -> f32 {
     } else {
         (BOLTZ * d(temperature) * d(time * time)) as f32
     }
+}
+
+/// The chance that one of the atoms crosses a cell of a size in the time of the variance
+/// (`chanceOfAtomCrossingCell`).
+fn chance_of_atom_crossing(kinds: &[Kind], kt: f32, cell: f32) -> f32 {
+    // Atoms are spread evenly over the cell, so the chance grows linearly beyond it.
+    let boundary = Derivatives { pot: 0.0, md1: 1.0 / cell, d2: 0.0, md3: 0.0 };
+    let mut chance = 0.0f32;
+    for kind in kinds {
+        let (rotation, other) = kind.variances(kt);
+        let constrained = kind.constraint.map(|_| rotation);
+        let mut one = pair_drift([constrained, None], rotation + other, cell, &boundary);
+        if let Some((other_inv_mass, length)) = kind.constraint {
+            // A constrained atom gets no further from the centre of mass of the two than
+            // twice its distance from it.
+            let fraction = 1.0 / (other_inv_mass * (1.0 / kind.inv_mass + 1.0 / other_inv_mass));
+            let arm = length * fraction;
+            let limited = pair_drift([None, None], other, cell - 2.0 * arm, &boundary);
+            one = one.min(limited);
+        }
+        one /= cell;
+        chance += kind.n as f32 * one;
+    }
+    chance
+}
+
+/// The same for the update groups of one molecule (`chanceOfUpdateGroupCrossingCell`).
+fn chance_of_group_crossing(
+    kind: &MolType,
+    params: &FfParams,
+    groups: &[usize],
+    kt: f32,
+    cell: f32,
+) -> GmxResult<f32> {
+    let n = kind.atoms.len();
+    if groups.iter().sum::<usize>() != n {
+        return Err(invalid("The update groups do not match the molecule type"));
+    }
+    let boundary = Derivatives { pot: 0.0, md1: 1.0 / cell, d2: 0.0, md3: 0.0 };
+    // `getAtomConstraintProps`: the number of constraints of each atom and their summed length.
+    let mut constraints = vec![(0i32, 0.0f32); n];
+    for function in ALL_INTERACTION_FUNCTIONS {
+        if !function.is(category::CONSTRAINT) || function == InteractionFunction::Settle {
+            continue;
+        }
+        for (p, atoms) in kind.ilist[function].entries(2) {
+            let IParams::Constraint { d_a, .. } = params.iparams[index(p, params.num_types())?]
+            else {
+                return Err(invalid("A constraint without a length"));
+            };
+            for a in atoms {
+                let of = &mut constraints[index(*a, n)?];
+                *of = (of.0 + 1, of.1 + d_a);
+            }
+        }
+    }
+    let mass = |a: usize| kind.atoms.atom[a].m;
+    let mut chance = 0.0f32;
+    let mut first = 0;
+    for &size in groups {
+        let block = first..first + size;
+        first += size;
+        let constrained = block.clone().filter(|&a| constraints[a].0 > 0).count() as i32;
+        let mut mass_sum = 0.0f32;
+        for a in block.clone() {
+            mass_sum += mass(a);
+        }
+        // The largest distance between the centres of mass and of geometry of the group.
+        let mut distance = 0.0f32;
+        if constrained == 2 {
+            if let Some(a) = block.clone().find(|&a| constraints[a].0 > 0) {
+                distance = ((d(mass(a) / mass_sum) - 0.5).abs() * d(constraints[a].1)) as f32;
+            }
+        } else if constrained > 2 {
+            for a in block.clone().filter(|&a| constraints[a].0 == constrained - 1) {
+                distance = distance.max(constraints[a].1 / constrained as f32);
+            }
+        } else if size > 1 {
+            // All atoms that are no virtual sites are those of a SETTLE.
+            let settles = &kind.ilist[InteractionFunction::Settle];
+            if settles.iatoms.is_empty() {
+                return Err(invalid("An update group without constraints or SETTLE"));
+            }
+            for a in block.clone() {
+                for (p, atoms) in settles.entries(3) {
+                    if index(atoms[0], n)? != a {
+                        continue;
+                    }
+                    let IParams::Settle { doh, dhh } =
+                        params.iparams[index(p, params.num_types())?]
+                    else {
+                        return Err(invalid("A SETTLE without distances"));
+                    };
+                    let height = (doh * doh - 0.25 * dhh * dhh).sqrt();
+                    let third = 1.0f32 / 3.0f32;
+                    distance = (mass(a) / mass_sum - third).abs() * height;
+                }
+            }
+        }
+        chance += pair_drift([None, None], kt / mass_sum, cell - 2.0 * distance, &boundary);
+    }
+    Ok(chance)
+}
+
+/// The smallest cell of a domain decomposition for which the chance that an atom, or an
+/// update group, moves further than a cell between two pair searches is `chance`
+/// (`minCellSizeForAtomDisplacement`). `update_groups` has the sizes of the groups of each
+/// molecule type, or nothing without groups. The chance is that of the whole system, or of
+/// each atom with `per_atom`.
+///
+/// Without dynamics or without temperature coupling this is the buffer of the pair list.
+///
+/// # Errors
+/// [`GmxError::InvalidInput`] for a topology that does not fit its parameters or groups.
+pub fn min_cell_size_for_atom_displacement(
+    mtop: &Mtop,
+    ir: &InputRec,
+    update_groups: &[Vec<usize>],
+    chance: f32,
+    per_atom: bool,
+) -> GmxResult<f32> {
+    use crate::energy::integrator;
+    if !integrator::is_dynamics(ir.e_i) || (integrator::is_md(ir.e_i) && ir.etc == 0) {
+        // `minCellSizeFromPairlistBuffer`
+        return Ok(ir.rlist - ir.rvdw.max(ir.rcoulomb));
+    }
+    let wanted = if per_atom { chance * mtop.natoms as f32 } else { chance };
+    // The highest temperature of the groups (`maxReferenceTemperature`).
+    let coupled = ir.opts.ref_t.iter().zip(&ir.opts.tau_t).filter(|(_, tau)| **tau >= 0.0);
+    let temperature = coupled.fold(0.0, |max, (&t, _)| if max < t { t } else { max });
+    let settings =
+        Settings { equal_masses: ir.e_i == BROWNIAN && ir.bd_fric > 0.0, perturbed: ir.efep != 0 };
+    let kinds = kinds(mtop, settings)?;
+    let kt = displacement_variance(ir, temperature, (f64::from(ir.nstlist) * ir.delta_t) as f32);
+    if !update_groups.is_empty() && update_groups.len() != mtop.moltype.len() {
+        return Err(invalid("The update groups do not match the topology"));
+    }
+    let resolution = 0.001f32;
+    // `maxSigma`: the chance is negligible at ten times the largest deviation.
+    let Some(first) = kinds.first() else {
+        return Err(invalid("No atom has a mass"));
+    };
+    let lightest = kinds.iter().fold(first.inv_mass, |max, k| max.max(k.inv_mass));
+    let sigma = 2.0 * (kt * lightest).sqrt();
+    let (mut low, mut high) = (0i32, ((10.0 * sigma / resolution) as i32).wrapping_add(1));
+    let mut cell = 0.0f32;
+    while high.wrapping_sub(low) > 1 {
+        let middle = low.wrapping_add(high) / 2;
+        cell = middle as f32 * resolution;
+        let now = if update_groups.is_empty() {
+            chance_of_atom_crossing(&kinds, kt, cell)
+        } else {
+            let mut sum = 0.0f32;
+            for block in &mtop.molblock {
+                let t = index(block.type_, mtop.moltype.len())?;
+                let one = chance_of_group_crossing(
+                    &mtop.moltype[t],
+                    &mtop.ffparams,
+                    &update_groups[t],
+                    kt,
+                    cell,
+                )?;
+                sum += block.nmol as f32 * one;
+            }
+            sum
+        };
+        // The chance is that of all steps between two searches.
+        if now > wanted * ir.nstlist as f32 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(cell)
 }
 
 /// The density of the atoms (1/nm³), with the cells of the system weighted by how many are in
