@@ -492,8 +492,9 @@ em em-steep-solute    alanine_vsite_solvated "constraints=h-bonds;define=-DPOSRE
 em em-steep-frozen    spc-and-methanol "freezegrps=SOL;freezedim=N N Y;$PME;rlist=0.8;nstfout=0"
 em em-steep-done      spc216 "define=-DFLEXIBLE;emtol=1500;nsteps=-1;nstxout=0"
 em em-steep-small     spc-and-methanol "emtol=0.001;nsteps=-1;nstxout=0;nstfout=0;rlist=0.8" "nsteps=500;nstxout=4"
-# Converged at the last step: both texts. Moves that SETTLE cannot make.
-em em-steep-last      spc216 "define=-DFLEXIBLE;emtol=1e6;nsteps=0"
+# Converged at the last step: both texts, and a trajectory although none is asked for.
+# Moves that SETTLE cannot make.
+em em-steep-last      spc216 "define=-DFLEXIBLE;emtol=1e6;nsteps=0;nstxout=0;nstfout=0"
 em em-steep-wild      spc216 "emstep=1;nsteps=5"
 # Minimizers do not ask for dV/dl: only some of its parts are there.
 em em-steep-fep       nonanol_vacuo "$PME;nsteps=12;constraints=all-bonds;free-energy=yes;\
