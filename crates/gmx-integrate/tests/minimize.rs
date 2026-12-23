@@ -269,12 +269,11 @@ fn what_is_refused() {
         matches!(&error, GmxError::InvalidInput(m) if m.contains("Can not do energy minimization with SHAKE, use LINCS")),
         "{error:?}"
     );
-    for integrator in [2, 6] {
-        let mut other = ir.clone();
-        other.e_i = integrator;
-        assert!(Minimization::is_wanted(&other));
-        assert!(matches!(refused(&other, plain()), GmxError::NotImplemented(_)));
-    }
+    // L-BFGS.
+    let mut other = ir.clone();
+    other.e_i = 6;
+    assert!(Minimization::is_wanted(&other));
+    assert!(matches!(refused(&other, plain()), GmxError::NotImplemented(_)));
     let card = DynamicsOptions { gpu: Some(0), ..plain() };
     assert!(matches!(refused(&ir, card), GmxError::NotImplemented(_)));
 
@@ -282,4 +281,27 @@ fn what_is_refused() {
     assert!(!Minimization::is_wanted(&dynamics));
     let error = Minimization::new(&dynamics, &mtop, &state, plain(), false, &mut ()).err().unwrap();
     assert!(matches!(error, GmxError::NotImplemented(_)), "{error:?}");
+}
+
+/// Conjugate gradients end with upstream's error when a trial cannot be constrained: the
+/// first trial of rigid water with a step that upstream's `em-cg-settle` had to be made
+/// smaller for.
+#[test]
+fn conjugate_gradients_stop_at_a_trial_that_cannot_be_constrained() {
+    let (mut ir, mtop, state) = load("em-cg-settle");
+    ir.em_stepsize = 1.0;
+    let mut out = Record::default();
+    let mut run =
+        Minimization::new(&ir, &mtop, &state, DynamicsOptions::default(), true, &mut out).unwrap();
+    let error = run.run(&mut out).unwrap_err();
+    assert!(
+        matches!(&error, GmxError::SimulationInstability(m) if m.starts_with(
+            "The coordinates could not be constrained. Minimizer 'cg' can not handle \
+             constraint failures, use minimizer 'steep' before using 'cg'."
+        )),
+        "{error:?}"
+    );
+    // The head and the forces of the start were told before.
+    assert!(out.messages.contains("Polak-Ribiere Conjugate Gradients:\n"), "{}", out.messages);
+    assert!(out.messages.contains("   F-Norm            = "), "{}", out.messages);
 }
