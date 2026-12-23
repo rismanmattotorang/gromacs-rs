@@ -602,6 +602,8 @@ pub struct DynamicsOptions {
     pub gpu: Option<usize>,
     /// Whether that card computes PME, too ([`ForceCalculator::use_gpu_for_pme`]).
     pub pme_on_gpu: bool,
+    /// Whether that card computes bonded forces, too ([`ForceCalculator::use_gpu_for_bonded`]).
+    pub bonded_on_gpu: bool,
     /// Whether that card does the update and the constraints, too. Positions and velocities
     /// then stay there between pair searches. Only for the integrator `md`, and not with
     /// everything it can do; the error says what is in the way.
@@ -622,6 +624,7 @@ impl Default for DynamicsOptions {
             vector_kernel: false,
             gpu: None,
             pme_on_gpu: false,
+            bonded_on_gpu: false,
             update_on_gpu: false,
             dynamic_pruning: true,
             threads: 1,
@@ -833,6 +836,9 @@ impl<'a> Dynamics<'a> {
             forces.use_gpu(&device)?;
             if options.pme_on_gpu {
                 forces.use_gpu_for_pme(&device)?;
+            }
+            if options.bonded_on_gpu {
+                forces.use_gpu_for_bonded(&device)?;
             }
             card = options.update_on_gpu.then_some(device);
             Some(list_tuning::GPU_CLUSTERS)

@@ -310,6 +310,8 @@ pub struct ForceCalculator {
     vector: Option<VectorPath>,
     /// Used instead of both, if there.
     gpu: Option<GpuPath>,
+    /// Listed interactions that the card computes.
+    listed_on_card: Vec<F>,
     listed: ListedOutput,
     distance_restraints: Option<DistanceRestraints>,
     orientation_restraints: Option<OrientationRestraints>,
@@ -634,6 +636,7 @@ impl ForceCalculator {
             pairs: None,
             vector: None,
             gpu: None,
+            listed_on_card: Vec::new(),
             listed: ListedOutput::new(n, num_energy_groups),
             distance_restraints: distance_restraints(ir, mtop)?,
             orientation_restraints,
@@ -814,6 +817,7 @@ impl ForceCalculator {
         }
         let gpu = GpuPath::new(device, &self.constants, &self.lj)?;
         (self.pairs, self.vector, self.gpu) = (None, None, Some(gpu));
+        self.listed_on_card.clear();
         Ok(())
     }
 
@@ -837,6 +841,32 @@ impl ForceCalculator {
             return refused("Lennard-Jones interactions on a grid are not possible");
         }
         gpu.use_pme(device, pme)
+    }
+
+    /// Computes bonds, angles, dihedrals and 1-4 pairs on the graphics card, too, after
+    /// [`Self::use_gpu`]. The processor computes the rest of the listed interactions.
+    ///
+    /// # Errors
+    /// `InconsistentInput` without short-range forces on the card, and without such
+    /// interactions; those of [`GpuListed::new`](gmx_bonded::gpu::GpuListed::new).
+    pub fn use_gpu_for_bonded(&mut self, device: &Device) -> GmxResult<()> {
+        let refused = |why: &str| Err(GmxError::InconsistentInput(why.to_owned()));
+        let Some(gpu) = &mut self.gpu else {
+            return refused(
+                "bonded interactions on a card: short-range forces must be computed there, too",
+            );
+        };
+        let functions = gmx_bonded::gpu::functions(&self.top);
+        if functions.is_empty() {
+            return refused(
+                "bonded interactions can not be computed on a card: none of the bonded types \
+                 are implemented there",
+            );
+        }
+        let epsfac = self.constants.coulomb.epsfac;
+        gpu.use_listed(device, &self.ffparams, epsfac, functions.clone())?;
+        self.listed_on_card = functions;
+        Ok(())
     }
 
     /// Uses a shorter list for some steps at a time, which is taken out of that of the search
@@ -929,7 +959,9 @@ impl ForceCalculator {
     /// positions in every step.
     pub(crate) fn has_other_forces(&self) -> bool {
         const NOT_LISTED: u32 = category::CONSTRAINT | category::VIRTUAL_SITE;
-        let listed = self.top.il.iter().any(|(f, l)| !l.is_empty() && !f.is(NOT_LISTED));
+        let there = &self.listed_on_card;
+        let mut lists = self.top.il.iter().filter(|(f, l)| !l.is_empty() && !there.contains(f));
+        let listed = lists.any(|(f, _)| !f.is(NOT_LISTED));
         let mesh = self.long_range.is_some() && self.gpu.as_ref().is_none_or(|g| g.pme.is_none());
         self.gpu.is_none()
             || listed
@@ -988,7 +1020,7 @@ impl ForceCalculator {
         let result = if let (Some(gpu), true) = (&mut gpu, alone) {
             let _time = self.cycles.start(Counter::LaunchGpu);
             out.f.clear();
-            gpu.start(x, card, b, false, &self.charges(b)).map(drop)
+            gpu.start(x, card, (self.pbc_type, b), false, &self.charges(b)).map(drop)
         } else {
             self.calculate_after_search(step, t, b, x, gpu.as_mut(), card, energies, out)
         };
@@ -1016,7 +1048,8 @@ impl ForceCalculator {
             match gpu {
                 Some(gpu) => {
                     let mesh_there = gpu.pme.is_some();
-                    let (pairs, pme) = gpu.start(x, card, b, sums, &self.charges(b))?;
+                    let (pairs, pme) =
+                        gpu.start(x, card, (self.pbc_type, b), sums, &self.charges(b))?;
                     let pme = match pme {
                         Some(pme) => MeshForces::Coming(Box::new(pme)),
                         None if mesh_there => MeshForces::Stay,
@@ -1145,9 +1178,12 @@ impl ForceCalculator {
             let _time = self.cycles.start(Counter::WaitGpu);
             nonbonded.f = std::mem::take(&mut out.f);
             nonbonded.fshift = fshift;
-            on_card.finish(&mut nonbonded)?;
+            let mut listed = ListedOutput::new(0, self.num_energy_groups);
+            on_card.finish(&mut nonbonded, &mut listed)?;
             out.f = std::mem::take(&mut nonbonded.f);
             fshift = nonbonded.fshift;
+            add(&mut fshift, &listed.fshift);
+            add_listed_energies(energies, &listed);
             add_group_energies(energies, PairEnergy::CoulombShortRange, &nonbonded.coulomb);
             add_group_energies(energies, PairEnergy::LennardJonesShortRange, &nonbonded.vdw);
         }
@@ -1204,7 +1240,7 @@ impl ForceCalculator {
             let _time = self.cycles.start(Counter::SearchLocal);
             let of = (self.pbc_type, b, self.rlist);
             let atoms = (&self.charge[..], &self.atom_type[..]);
-            return gpu.search(&x, of, atoms, &self.top.excls, &self.team);
+            return gpu.search(&x, of, atoms, &self.top, &self.team);
         }
         if let Some(vector) = &mut self.vector {
             let size = vector.kernel.j_cluster_size();
@@ -1431,6 +1467,7 @@ impl ForceCalculator {
             perturbation: self.perturbation.as_ref().map(Perturbation::listed),
             distance_restraints: self.distance_restraints.as_ref(),
             orientation_restraints: self.orientation_restraints.as_ref(),
+            elsewhere: &self.listed_on_card,
         }
     }
 

@@ -459,9 +459,23 @@ impl GpuKernel {
     /// # Errors
     /// `InvalidInput` without a list; `Internal` when the card fails.
     pub fn start_there(&self, sums: bool) -> GmxResult<Running<'_>> {
+        self.start_with(sums, |_, _, _| Ok(()))
+    }
+
+    /// As [`Self::start_there`]. `more` can add to the forces, the last buffer that it gets,
+    /// with the positions and charges in the other. Both are in the order of the clusters.
+    ///
+    /// # Errors
+    /// See [`Self::start_there`], and those of `more`.
+    pub fn start_with(
+        &self,
+        sums: bool,
+        more: impl FnOnce(&mut Stream<'_>, &Buffer<[f32; 4]>, &Buffer<[f32; 3]>) -> GmxResult<()>,
+    ) -> GmxResult<Running<'_>> {
         let l = self.list()?;
         let mut stream = self.device.stream();
         self.add_to(&mut stream, l, sums)?;
+        more(&mut stream, &l.xq, &l.f)?;
         let f = stream.read(&l.f)?;
         let sums = if sums { Some(stream.read(&l.sums)?) } else { None };
         Ok(Running { list: l, f, sums, event: stream.submit()? })
@@ -473,9 +487,21 @@ impl GpuKernel {
     /// # Errors
     /// `InvalidInput` without a list; `Internal` when the card fails.
     pub fn launch(&self) -> GmxResult<()> {
+        self.launch_with(|_, _, _| Ok(()))
+    }
+
+    /// As [`Self::launch`], with `more` as for [`Self::start_with`].
+    ///
+    /// # Errors
+    /// See [`Self::launch`], and those of `more`.
+    pub fn launch_with(
+        &self,
+        more: impl FnOnce(&mut Stream<'_>, &Buffer<[f32; 4]>, &Buffer<[f32; 3]>) -> GmxResult<()>,
+    ) -> GmxResult<()> {
         let l = self.list()?;
         let mut stream = self.device.stream();
         self.add_to(&mut stream, l, false)?;
+        more(&mut stream, &l.xq, &l.f)?;
         stream.submit().map(drop)
     }
 
@@ -518,6 +544,12 @@ pub struct Running<'a> {
 }
 
 impl Running<'_> {
+    /// The end of the stream, for what else is read from it.
+    #[must_use]
+    pub fn event(&self) -> &Event {
+        &self.event
+    }
+
     /// Waits for the card and adds what it found.
     ///
     /// # Errors

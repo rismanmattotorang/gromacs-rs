@@ -10,7 +10,9 @@
 //! With dynamic pruning, the whole list is pruned at once after some steps. Upstream prunes a
 //! part of it every second step, so that this fits between the kernels of two steps.
 
-use gmx_accel::{Buffer, Device};
+use gmx_accel::{Buffer, Device, Stream};
+use gmx_bonded::gpu::{GpuListed, ListedSums};
+use gmx_bonded::listed::ListedOutput;
 use gmx_core::pbc::{PbcType, calc_shifts};
 use gmx_core::{GmxError, GmxResult, Matrix3, RVec};
 use gmx_nbnxm::constants::InteractionConstants;
@@ -21,7 +23,7 @@ use gmx_nbnxm::super_list::{SuperClusterPairList, super_cluster_pair_list};
 use gmx_parallel::Team;
 use gmx_pme::Pme;
 use gmx_pme::gpu::{GpuPme, Running as RunningPme};
-use gmx_topology::ListOfLists;
+use gmx_topology::{FfParams, InteractionFunction, LocalTopology};
 
 use crate::card::ForcesThere;
 use crate::list_tuning::Pruning;
@@ -45,6 +47,8 @@ pub(super) struct GpuPath {
     grid: Option<(SuperClusterGrid, i32)>,
     /// PME for the charges, if it runs on the card too.
     pub(super) pme: Option<GpuPme>,
+    /// Listed interactions, if some of them run on the card too.
+    listed: Option<(GpuListed, Vec<InteractionFunction>)>,
 }
 
 /// The parameters with one more type, which has no interactions.
@@ -72,11 +76,24 @@ impl GpuPath {
             list: SuperClusterPairList::default(),
             grid: None,
             pme: None,
+            listed: None,
         })
     }
 
     pub(super) fn use_pme(&mut self, device: &Device, pme: &Pme) -> GmxResult<()> {
         self.pme = Some(GpuPme::new(device, pme)?);
+        Ok(())
+    }
+
+    pub(super) fn use_listed(
+        &mut self,
+        device: &Device,
+        ffparams: &FfParams,
+        epsfac: f32,
+        functions: Vec<InteractionFunction>,
+    ) -> GmxResult<()> {
+        self.listed = Some((GpuListed::new(device, ffparams, epsfac)?, functions));
+        self.forget();
         Ok(())
     }
 
@@ -91,15 +108,18 @@ impl GpuPath {
         x: &[RVec],
         (pbc_type, b, radius): (PbcType, &Matrix3, f32),
         (charge, atom_type): (&[f32], &[u32]),
-        exclusions: &ListOfLists,
+        top: &LocalTopology,
         team: &Team,
     ) -> GmxResult<()> {
         self.grid = None;
         let grid = SuperClusterGrid::new(x, charge, b)?;
         let size = (PARTS, MIN_ENTRIES);
         let list = &mut self.list;
-        super_cluster_pair_list(&grid, pbc_type, b, radius, exclusions, size, team, list)?;
+        super_cluster_pair_list(&grid, pbc_type, b, radius, &top.excls, size, team, list)?;
         self.kernel.set_list(list, &grid, &grid.sorted(atom_type, self.filler))?;
+        if let Some((listed, functions)) = &mut self.listed {
+            listed.set_lists(top, functions, grid.places(), grid.xq().len())?;
+        }
         self.grid = Some((grid, 0));
         Ok(())
     }
@@ -110,7 +130,7 @@ impl GpuPath {
         &mut self,
         x: &[RVec],
         card: CardForces<'_>,
-        b: &Matrix3,
+        (pbc_type, b): (PbcType, &Matrix3),
         sums: bool,
         charges: &Charges<'_>,
     ) -> GmxResult<(Option<OnCard<'_>>, Option<RunningPme<'_>>)> {
@@ -133,11 +153,22 @@ impl GpuPath {
             self.kernel.prune_there(pruning.radius.min(self.list.radius()))?;
         }
         *age += 1;
+        let mut listed_sums = None;
+        let listed = &mut self.listed;
+        let on_way = &mut listed_sums;
+        let bonded = |stream: &mut Stream<'_>, xq: &Buffer<[f32; 4]>, f: &Buffer<RVec>| {
+            if let Some((listed, _)) = listed {
+                listed.run(stream, (pbc_type, b), xq, f, sums)?;
+                *on_way = if sums { Some(listed.read_sums(stream)?) } else { None };
+            }
+            Ok(())
+        };
         let running = if card.stay {
-            self.kernel.launch()?;
+            self.kernel.launch_with(bonded)?;
             None
         } else {
-            Some(OnCard { running: self.kernel.start_there(sums)?, grid })
+            let running = self.kernel.start_with(sums, bonded)?;
+            Some(OnCard { running, grid, listed: listed_sums })
         };
         let Charges { q, b, beta, epsilon_r } = *charges;
         let Some(pme) = &mut self.pme else { return Ok((running, None)) };
@@ -186,11 +217,16 @@ pub(super) struct Charges<'a> {
 pub(super) struct OnCard<'a> {
     running: Running<'a>,
     grid: &'a SuperClusterGrid,
+    listed: Option<ListedSums>,
 }
 
 impl OnCard<'_> {
-    /// Waits for them and adds them to `out`, in the order of the atoms.
-    pub(super) fn finish(self, out: &mut KernelOutput) -> GmxResult<()> {
+    /// Waits for them and adds them to `out`, in the order of the atoms. The energies of listed
+    /// interactions and their forces on images go to `listed`.
+    pub(super) fn finish(self, out: &mut KernelOutput, listed: &mut ListedOutput) -> GmxResult<()> {
+        if let Some(sums) = self.listed {
+            sums.wait(self.running.event(), listed)?;
+        }
         let mut sorted = KernelOutput::new(self.grid.xq().len(), 1);
         self.running.finish(&mut sorted)?;
         for (f, &place) in out.f.iter_mut().zip(self.grid.places()) {

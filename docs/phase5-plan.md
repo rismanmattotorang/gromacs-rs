@@ -22,12 +22,12 @@ interface, `gmx-accel::Device`, and one source per kernel (SPECS §7).
 | 5-3 | `Device`, `Stream`, `Event`, `Buffer`, capability classes (**done**, on `wgpu`; the device that is the processor is Mesa's) | `gpu_utils/`, `hardware/device_management*` | `gmx-accel` | order of work on streams, transfers, errors; on the processor | no |
 | 5-4 | Short-range kernel with pruning, all forms of Coulomb and Lennard-Jones interactions (**done** for the portable class; speed not measured) | `nbnxm/cuda/nbnxm_cuda_kernel.cuh` and the like | `gmx-nbnxm`, `gmx-accel` | T1 against 5-2 and `kernel_ref`; T2 between devices | to run |
 | 5-5 | PME: spreading, transforms, solving, gathering (**done** for charges, all in WGSL; speed not measured) | `ewald/pme_gpu_*`, `fft/gpu_3dfft*` | `gmx-pme` | T1 against the PME of the processor | to run |
-| 5-6 | LINCS, SETTLE, leap-frog; positions that stay on the card (**done**, speed not measured); bonded forces | `listed_forces/listed_forces_gpu*`, `mdlib/*_gpu*` | `gmx-bonded`, `gmx-constraints`, `gmx-integrate` | T1 for a step; whole runs as in Phase 3 | to run |
-| 5-7 | Division of the work between processor and card (`-nb`, `-pme`, `-bonded`, `-update`) and its errors (**done** for `-nb`, `-pme`, `-update` and `-gpu_id`; `-bonded` with 5-6) | `taskassignment/` | `gmx-integrate`, `gmx-cli` | the same decisions as upstream for the same input | no |
+| 5-6 | Bonded forces, LINCS, SETTLE, leap-frog; positions that stay on the card (**done**, speed not measured) | `listed_forces/listed_forces_gpu*`, `mdlib/*_gpu*` | `gmx-bonded`, `gmx-constraints`, `gmx-integrate` | T1 for a step; whole runs as in Phase 3 | to run |
+| 5-7 | Division of the work between processor and card (`-nb`, `-pme`, `-bonded`, `-update`) and its errors (**done**: `-nb`, `-pme`, `-bonded`, `-update` and `-gpu_id`) | `taskassignment/` | `gmx-integrate`, `gmx-cli` | the same decisions as upstream for the same input | no |
 | 5-8 | Studio v1 with Mol* | — | `gmx-control`, web | SPECS §9 | no |
 | 5-9 | Benchmarks P1 and P3-h | — | `xtask` | the gate | yes |
 
-Order: 5-6 next, then 5-8. `auto` stays with the processor until it is known on which cards
+Order: 5-8 next. `auto` stays with the processor until it is known on which cards
 `gpu` is faster; upstream takes a card whenever there is one. All run on the
 software device without a card (ADR 0012); speed needs one.
 

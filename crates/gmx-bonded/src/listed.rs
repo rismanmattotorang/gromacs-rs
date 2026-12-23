@@ -110,6 +110,8 @@ pub struct ListedSetup<'a> {
     pub distance_restraints: Option<&'a DistanceRestraints>,
     /// Orientation restraints, prepared for the positions; needed when there are any.
     pub orientation_restraints: Option<&'a OrientationRestraints>,
+    /// Functions that a graphics card computes ([`crate::gpu`]), which are left out.
+    pub elsewhere: &'a [InteractionFunction],
 }
 
 /// Results of one evaluation (the listed part of `gmx_enerdata_t` and `ForceOutputs`).
@@ -220,7 +222,7 @@ impl ListedSetup<'_> {
         self.restraints(x, frame, lambda[coupling::RESTRAINT], flavor, out)?;
         for ftype in ALL_INTERACTION_FUNCTIONS {
             let list = &self.top.il[ftype].iatoms;
-            if !list.is_empty() && is_bonded_potential(ftype) {
+            if !list.is_empty() && is_bonded_potential(ftype) && !self.elsewhere.contains(&ftype) {
                 let perturbed = self.top.has_perturbed(ftype);
                 self.one_function(ftype, list, perturbed, x, pbc, lambda, flavor, out)?;
             }

@@ -7,6 +7,7 @@
 //! * [`posres`] — position restraints and flat-bottomed position restraints.
 //! * [`distance_restraints`], [`orientation_restraints`] — restraints from NMR.
 //! * [`listed`] — the driver over all functions of a local topology.
+//! * [`gpu`] — bonds, angles, dihedrals and pairs on graphics cards, within rounding of the others.
 //!
 //! The kernels keep the operand order and the intermediate precision of the reference
 //! implementation, so that their results are equal bit for bit on the same machine.
@@ -15,6 +16,7 @@
 
 mod cmap;
 pub mod distance_restraints;
+pub mod gpu;
 pub mod kernels;
 pub mod listed;
 pub mod orientation_restraints;

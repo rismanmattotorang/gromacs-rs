@@ -471,6 +471,7 @@ fn a_card_gives_the_same_forces() {
         assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no card");
         return;
     };
+    let bonded = std::cell::Cell::new(0);
     for name in [
         "spc216-pme",
         "spc216-rf",
@@ -494,6 +495,10 @@ fn a_card_gives_the_same_forces() {
             }
             if let Some(card) = card.filter(|_| with_pme && pruning.is_some()) {
                 c.use_gpu_for_pme(card).unwrap();
+            }
+            // Not all of them have interactions that a card computes.
+            if let Some(card) = card.filter(|_| pruning.is_some()) {
+                bonded.set(bonded.get() + usize::from(c.use_gpu_for_bonded(card).is_ok()));
             }
             c.set_pruning(pruning).unwrap();
             let (mut e, mut out) =
@@ -533,6 +538,7 @@ fn a_card_gives_the_same_forces() {
             }
         }
     }
+    assert_eq!(bonded.get(), 4, "systems with bonded forces on the card");
     // What a card cannot do is refused, and so is a step before the first search.
     let refused = |name: &str| {
         let s = system(name);

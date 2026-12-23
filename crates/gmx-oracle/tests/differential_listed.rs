@@ -228,6 +228,7 @@ fn listed_forces_of_whole_systems_are_identical() {
             }),
             distance_restraints: None,
             orientation_restraints: None,
+            elsewhere: &[],
         };
         let mut out = ListedOutput::new(x0.len(), s.num_groups);
         let nmr = s.mtop.ftype_count(F::DistanceRestraints)

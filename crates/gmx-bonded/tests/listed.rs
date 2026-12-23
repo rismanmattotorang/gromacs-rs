@@ -175,6 +175,7 @@ impl Molecule {
             }),
             distance_restraints: None,
             orientation_restraints: None,
+            elsewhere: &[],
         };
         let mut out = ListedOutput::new(N, 1);
         setup.calculate(x, pbc, None, &[lambda; coupling::COUNT], FULL, &mut out).unwrap();
@@ -303,6 +304,7 @@ fn only_perturbed_interactions_enter_the_foreign_energies() {
         }),
         distance_restraints: None,
         orientation_restraints: None,
+        elsewhere: &[],
     };
     let mut out = ListedOutput::new(N, 1);
     setup.calculate_perturbed(&x, None, &[0.4; coupling::COUNT], &mut out).unwrap();
@@ -349,6 +351,7 @@ fn a_scaled_reference_moves_with_the_box() {
         perturbation: None,
         distance_restraints: None,
         orientation_restraints: None,
+        elsewhere: &[],
     };
     let mut out = ListedOutput::new(1, 1);
     for size in [2.0f32, 3.0, 4.0] {
@@ -535,6 +538,7 @@ fn undefined_geometries_and_tables() {
         perturbation: None,
         distance_restraints: None,
         orientation_restraints: None,
+        elsewhere: &[],
     };
     let mut out = ListedOutput::new(N, 1);
     let r = setup.calculate_perturbed(&chain(&mut Gen::new(3)), None, &[0.0; 7], &mut out);

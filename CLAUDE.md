@@ -22,7 +22,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-io       L0    XDR, XTC, TRR, EDR, CPT, GRO, G96, PDB, index files, TPR (Phase 2 in progress)
                gmx-simd     L0    vector code chosen at run time, scalar reference
                gmx-accel    L0    graphics cards: memory, kernels, streams of work (`wgpu`)
-               gmx-bonded   L1    scalar bonded kernels, pairs, restraints, listed-forces driver
+               gmx-bonded   L1    scalar bonded kernels, pairs, restraints, listed-forces driver; bonds, angles, dihedrals and pairs on graphics cards (`mdrun -bonded gpu`)
                gmx-nbnxm    L1    non-bonded parameters, tables, pair search, reference kernel, cluster pair lists, vector kernel, kernel for graphics cards (`mdrun -nb gpu`)
                gmx-parallel L0    teams of threads (`rayon`); their number never changes a result
                gmx-fft      L1    Fourier transforms of real grids: `rustfft`, and a reference

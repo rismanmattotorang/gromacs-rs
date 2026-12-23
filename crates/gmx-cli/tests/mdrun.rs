@@ -351,6 +351,8 @@ fn what_cannot_be_done_is_refused_before_files_change() {
         ("md-nve", "-pme gpu"),
         ("md-shake", "-nb gpu -pme gpu"),
         ("md-p3m-ljpme", "-nb gpu -pme gpu"),
+        ("md-nve", "-bonded gpu"),
+        ("md-nve", "-nb gpu -bonded gpu"),
         ("md-nve", "-update gpu"),
         ("sd", "-nb gpu -update gpu"),
         ("vv-nve", "-nb gpu -update gpu"),
@@ -556,6 +558,14 @@ fn a_card_gives_the_same_run() {
         ("pull-distances", "", "-update gpu"),
         ("../tpr/villin-pme", villin, "-update gpu"),
         ("../tpr/villin-pme", villin, "-pme gpu -update gpu"),
+        // All of the listed interactions there, or some, next to restraints and walls.
+        ("../tpr/villin-pme", villin, "-bonded gpu"),
+        ("../tpr/villin-pme", villin, "-bonded gpu -pme gpu -update gpu"),
+        ("md-nmr", "", "-bonded gpu"),
+        ("md-vsite-step", "", "-bonded gpu"),
+        ("vv-walls-mttk", "", "-bonded gpu"),
+        ("md-angular-solute", "", "-bonded gpu"),
+        ("../tpr/alanine-posres", "-nsteps 20", "-bonded gpu"),
     ] {
         let mut results = Vec::new();
         for (kind, on) in [("cpu", "-nb cpu"), ("gpu", &format!("-nb gpu -gpu_id 0 {on}"))] {
@@ -564,6 +574,7 @@ fn a_card_gives_the_same_run() {
             assert_eq!(log.contains("Using GPU 8x8 nonbonded"), kind == "gpu", "{name}");
             let there = log.lines().find(|l| l.contains("computed on card 0: ")).unwrap_or("");
             assert_eq!(!there.is_empty(), kind == "gpu", "{name}");
+            assert_eq!(there.contains("bonded"), on.contains("-bonded gpu"), "{name}: {there}");
             assert_eq!(there.contains("PME"), on.contains("-pme gpu"), "{name}: {there}");
             assert_eq!(there.contains("the update"), on.contains("-update gpu"), "{name}: {there}");
             if name.contains("villin") && kind == "gpu" {

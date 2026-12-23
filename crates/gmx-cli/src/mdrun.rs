@@ -137,7 +137,7 @@ const OPTIONS: [Opt; 34] = [
     Opt { name: "nb", kind: Kind::Value(Some("auto")), help: "auto, cpu or gpu" },
     Opt { name: "gpu_id", kind: Kind::Value(None), help: "number of the graphics card" },
     Opt { name: "pme", kind: Kind::Value(Some("auto")), help: "auto, cpu or gpu" },
-    Opt { name: "bonded", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
+    Opt { name: "bonded", kind: Kind::Value(Some("auto")), help: "auto, cpu or gpu" },
     Opt { name: "update", kind: Kind::Value(Some("auto")), help: "auto, cpu or gpu" },
     Opt {
         name: "reprod",
@@ -632,9 +632,7 @@ fn check_hardware(options: &Options) -> GmxResult<()> {
     }
     for name in ["nb", "pme", "bonded", "update"] {
         match options.value(name) {
-            Some("auto" | "cpu") => {}
-            Some("gpu") if name != "bonded" => {}
-            Some("gpu") => return Err(GmxError::NotImplemented(format!("GPUs (-{name} gpu)"))),
+            Some("auto" | "cpu" | "gpu") => {}
             _ => return Err(invalid(format!("option '-{name}' takes auto, cpu or gpu"))),
         }
     }
@@ -898,6 +896,7 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         .all(|name| std::env::var_os(name).is_none());
     let card = wanted_card(&options, &ir)?;
     let pme_on_gpu = wants_on_card(&options, "pme", "PME", card.is_some())?;
+    let bonded_on_gpu = wants_on_card(&options, "bonded", "bonded forces", card.is_some())?;
     let update_on_gpu = wants_on_card(&options, "update", "the update", card.is_some())?;
     let clusters = if card.is_some() { GPU_CLUSTERS } else { clusters(&ir, vector_kernel) };
     let tuning = match (&mut continuation, &input.state.x) {
@@ -947,6 +946,7 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         vector_kernel,
         gpu: card.as_ref().map(|c| c.id),
         pme_on_gpu,
+        bonded_on_gpu,
         update_on_gpu,
         dynamic_pruning: std::env::var_os("GMX_DISABLE_DYNAMICPRUNING").is_none(),
         threads,
@@ -1074,11 +1074,13 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         clusters.i, clusters.j
     ))?;
     if let Some(card) = &card {
-        let parts = match (pme_on_gpu, update_on_gpu) {
-            (false, false) => "",
-            (true, false) => " and PME",
-            (false, true) => " and the update",
-            (true, true) => ", PME and the update",
+        let more =
+            [(bonded_on_gpu, "bonded forces"), (pme_on_gpu, "PME"), (update_on_gpu, "the update")];
+        let more: Vec<&str> = more.iter().filter(|m| m.0).map(|m| m.1).collect();
+        let parts = match more.split_last() {
+            None => String::new(),
+            Some((last, [])) => format!(" and {last}"),
+            Some((last, others)) => format!(", {} and {last}", others.join(", ")),
         };
         let on = format!(
             "Short-range forces{parts} are computed on card {}: {} ({})\n\n",
