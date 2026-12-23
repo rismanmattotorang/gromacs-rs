@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Teams of threads (layer L0, ADR 0010).
+//! Teams of threads (layer L0, ADR 0010), and ranks that pass messages ([`ranks`]).
 //!
 //! The number of threads must not change a result, not even its last bit (SPECS R6, C6). So the
 //! work is cut into the same pieces for any number of threads, each piece writes to its own
@@ -7,6 +7,8 @@
 //! which piece. With one thread it does them one after the other.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+pub mod ranks;
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
