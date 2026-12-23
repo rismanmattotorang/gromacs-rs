@@ -4,6 +4,7 @@
 //! ```text
 //! store/
 //!   token             what a client must show (only the owner can read it)
+//!   lock              held by the server that uses the store
 //!   jobs.sqlite
 //!   artefacts/<hash>  files, never changed
 //!   jobs/<id>/        what a run reads and writes: run.tpr, run.log, run.edr, …
@@ -37,11 +38,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     ended INTEGER,
     error TEXT,
     outputs TEXT NOT NULL DEFAULT '[]',
-    pid INTEGER
+    pid INTEGER,
+    wanted TEXT
 ) STRICT;";
 
 /// Version of the tables, in `user_version` of the database.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 /// What is known of a job when it is made.
 #[derive(Debug, Clone)]
@@ -64,11 +66,58 @@ pub struct Draft {
     pub parent: Option<i64>,
 }
 
+/// Why a run was asked to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// To end the job.
+    Cancel,
+    /// To write a checkpoint and go on from it.
+    Checkpoint,
+}
+
+impl Wanted {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Cancel => "cancel",
+            Self::Checkpoint => "checkpoint",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Cancel, Self::Checkpoint].into_iter().find(|w| w.name() == name)
+    }
+}
+
+/// A job that runs: its number, its process, and why that was asked to stop.
+pub type RunningJob = (i64, Option<i32>, Option<Wanted>);
+
 /// The directory of the server.
 #[derive(Debug)]
 pub struct Store {
     root: PathBuf,
     db: Mutex<Connection>,
+    /// Holds the lock of the store until it is closed.
+    _lock: File,
+}
+
+/// Refuses what others could have prepared or can read.
+#[cfg(unix)]
+fn only_ours(path: &Path) -> ControlResult<()> {
+    use std::os::unix::fs::MetadataExt;
+    let about = fs::symlink_metadata(path).map_err(failed("look at", path))?;
+    let ours = about.uid() == rustix::process::geteuid().as_raw();
+    if ours && !about.is_symlink() && about.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    Err(ControlError::Conflict(format!(
+        "{} must belong to you and be closed to others (chmod go= on it, if it is yours)",
+        path.display()
+    )))
+}
+
+#[cfg(not(unix))]
+fn only_ours(_: &Path) -> ControlResult<()> {
+    Ok(())
 }
 
 /// Seconds since 1970.
@@ -110,7 +159,7 @@ fn private_file(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
-fn random_name() -> ControlResult<String> {
+pub(crate) fn random_name() -> ControlResult<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes)
         .map_err(|e| ControlError::Internal(format!("no random numbers: {e}")))?;
@@ -147,21 +196,38 @@ impl Store {
     /// Opens the store in `root` and makes what is missing.
     ///
     /// # Errors
-    /// If the directory or the database cannot be used, or is from a newer version.
+    /// `Conflict` if another server uses the store, or if others can read it; `Internal` if the
+    /// directory or the database cannot be used, or is from a newer version.
     pub fn open(root: &Path) -> ControlResult<Self> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        for dir in [root.to_owned(), root.join("artefacts"), root.join("jobs")] {
+        builder.create(root).map_err(failed("make", root))?;
+        let root = root.canonicalize().map_err(failed("find", root))?;
+        only_ours(&root)?;
+        let path = root.join("lock");
+        let lock = OpenOptions::new().write(true).create(true).truncate(false).open(&path);
+        let lock = lock.map_err(failed("make", &path))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                let root = root.display();
+                return Err(ControlError::Conflict(format!(
+                    "another server uses the store {root}"
+                )));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(failed("lock", &path)(e)),
+        }
+        for dir in [root.join("artefacts"), root.join("jobs")] {
             builder.create(&dir).map_err(failed("make", &dir))?;
         }
-        let root = root.canonicalize().map_err(failed("find", root))?;
         let token = root.join("token");
         if !token.exists() {
             let mut file = private_file(&token).map_err(failed("make", &token))?;
             file.write_all(random_name()?.as_bytes()).map_err(failed("write", &token))?;
         }
+        only_ours(&token)?;
         let db = Connection::open(root.join("jobs.sqlite"))?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -169,6 +235,10 @@ impl Store {
         match db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
             0 => {
                 db.execute_batch(SCHEMA)?;
+                db.pragma_update(None, "user_version", VERSION)?;
+            }
+            1 => {
+                db.execute_batch("ALTER TABLE jobs ADD COLUMN wanted TEXT")?;
                 db.pragma_update(None, "user_version", VERSION)?;
             }
             VERSION => {}
@@ -179,7 +249,7 @@ impl Store {
                 )));
             }
         }
-        Ok(Self { root, db: Mutex::new(db) })
+        Ok(Self { root, db: Mutex::new(db), _lock: lock })
     }
 
     /// A statement either happens or does not, so the database is fine after a panic.
@@ -275,6 +345,19 @@ impl Store {
         draft: &Draft,
         prepare: impl FnOnce(&Path) -> ControlResult<()>,
     ) -> ControlResult<Job> {
+        // Copying can take long, so the job gets its number and its place afterwards.
+        let jobs = self.root.join("jobs");
+        let part = jobs.join(format!("{}.part", random_name()?));
+        fs::create_dir(&part).map_err(failed("make", &part))?;
+        let done = prepare(&part).and_then(|()| self.insert(draft, &part));
+        if done.is_err() {
+            let _ = fs::remove_dir_all(&part);
+        }
+        self.job(done?)
+    }
+
+    /// Puts a job with the directory `part` into the table.
+    fn insert(&self, draft: &Draft, part: &Path) -> ControlResult<i64> {
         let mut db = self.db();
         let transaction = db.transaction()?;
         transaction.execute(
@@ -294,14 +377,12 @@ impl Store {
         )?;
         let id = transaction.last_insert_rowid();
         let dir = self.job_dir(id);
-        fs::create_dir(&dir).map_err(failed("make", &dir))?;
-        let done = prepare(&dir).and_then(|()| Ok(transaction.commit()?));
-        drop(db);
-        if let Err(e) = done {
-            let _ = fs::remove_dir_all(&dir);
-            return Err(e);
+        fs::rename(part, &dir).map_err(failed("make", &dir))?;
+        if let Err(e) = transaction.commit() {
+            let _ = fs::rename(&dir, part);
+            return Err(e.into());
         }
-        self.job(id)
+        Ok(id)
     }
 
     /// A job by its number.
@@ -335,26 +416,41 @@ impl Store {
         Ok(self.db().query_row(query, [], job_of_row).optional()?)
     }
 
-    /// Jobs that run, with their process.
+    /// Jobs that run, with their process and why it was asked to stop.
     ///
     /// # Errors
     /// Those of the database.
-    pub fn running(&self) -> ControlResult<Vec<(i64, Option<i32>)>> {
+    pub fn running(&self) -> ControlResult<Vec<RunningJob>> {
         let db = self.db();
-        let mut statement = db.prepare("SELECT id, pid FROM jobs WHERE state = 'running'")?;
-        let jobs = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let query = "SELECT id, pid, wanted FROM jobs WHERE state = 'running'";
+        let mut statement = db.prepare(query)?;
+        let jobs = statement.query_map([], |r| {
+            let wanted: Option<String> = r.get(2)?;
+            Ok((r.get(0)?, r.get(1)?, wanted.as_deref().and_then(Wanted::from_name)))
+        })?;
         Ok(jobs.collect::<Result<_, _>>()?)
     }
 
-    /// Notes that a job runs as process `pid`.
+    /// Notes that a job runs as process `pid` of the program with the hash `engine`.
     ///
     /// # Errors
     /// Those of the database.
-    pub fn set_running(&self, id: i64, pid: Option<i32>) -> ControlResult<()> {
+    pub fn set_running(&self, id: i64, pid: Option<i32>, engine: &str) -> ControlResult<()> {
         self.db().execute(
-            "UPDATE jobs SET state = 'running', pid = ?2, started = ?3 WHERE id = ?1",
-            params![id, pid, now()],
+            "UPDATE jobs SET state = 'running', pid = ?2, started = ?3, engine = ?4, \
+             wanted = NULL WHERE id = ?1",
+            params![id, pid, now(), engine],
         )?;
+        Ok(())
+    }
+
+    /// Notes why the process of a job is asked to stop, for a server that comes after this one.
+    ///
+    /// # Errors
+    /// Those of the database.
+    pub fn set_wanted(&self, id: i64, wanted: Wanted) -> ControlResult<()> {
+        let query = "UPDATE jobs SET wanted = ?2 WHERE id = ?1";
+        self.db().execute(query, params![id, wanted.name()])?;
         Ok(())
     }
 
@@ -384,7 +480,8 @@ impl Store {
         let outputs = serde_json::to_string(outputs)
             .map_err(|e| ControlError::Internal(format!("cannot write JSON: {e}")))?;
         self.db().execute(
-            "UPDATE jobs SET state = ?2, error = ?3, outputs = ?4, ended = ?5, pid = NULL \
+            "UPDATE jobs SET state = ?2, error = ?3, outputs = ?4, ended = ?5, pid = NULL, \
+             wanted = NULL \
              WHERE id = ?1",
             params![id, state.name(), error, outputs, now()],
         )?;

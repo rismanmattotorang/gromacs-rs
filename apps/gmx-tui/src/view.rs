@@ -178,7 +178,7 @@ mod tests {
             let ns_per_day = Some(12.34);
             model.event(7, Event::Energies { step, time: 0.2, terms: vec![term], ns_per_day });
         }
-        model.event(7, Event::Log { text: "first\nlast line\n".to_owned() });
+        model.event(7, Event::Log { text: "first\nlast line\n".to_owned(), again: false });
         let shown = text(&model, 100, 30);
         for part in
             ["lysozyme", "running", "21087", "25 %", "step 100", "12.3 ns/day", "Temperature 400"]

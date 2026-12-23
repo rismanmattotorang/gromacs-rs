@@ -3,6 +3,7 @@
 //!
 //! | Method | Address | Body | Answer |
 //! |---|---|---|---|
+//! | GET | `/v1/hello/{challenge}` | 64 characters, no token | a proof that the server knows the token |
 //! | GET | `/v1/system` | | [`System`] |
 //! | POST | `/v1/artefacts` | the bytes of a file | [`Artefact`] |
 //! | GET | `/v1/artefacts/{hash}` | | the bytes |
@@ -213,10 +214,26 @@ pub enum Event {
         /// Speed since the client connected, once it can be measured.
         ns_per_day: Option<f64>,
     },
+    /// Energies after this step do not count any more: the run went on from a checkpoint, which
+    /// takes back what was written after it.
+    Cut {
+        /// The last step that still counts; `None` if none does.
+        step: Option<i64>,
+        /// Its time in ps.
+        time: Option<f64>,
+    },
     /// Lines of the log.
     Log {
         /// Complete lines.
         text: String,
+        /// These are the first lines of a log that was cut in the same way, and not more lines.
+        #[serde(default)]
+        again: bool,
+    },
+    /// The files of the run cannot be read, and no more events follow.
+    Problem {
+        /// The reason.
+        error: String,
     },
 }
 

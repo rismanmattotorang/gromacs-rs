@@ -58,6 +58,8 @@ pub struct Curve {
     pub unit: String,
     /// The values, the newest last.
     pub values: VecDeque<f64>,
+    /// Their steps.
+    pub steps: VecDeque<i64>,
 }
 
 /// Everything that is shown.
@@ -138,13 +140,29 @@ impl Model {
                             name: term.name.clone(),
                             unit: term.unit.clone(),
                             values: VecDeque::new(),
+                            steps: VecDeque::new(),
                         });
                         self.curves.len() - 1
                     });
                     push(&mut self.curves[at].values, value, HISTORY);
+                    push(&mut self.curves[at].steps, step, HISTORY);
                 }
             }
-            Event::Log { text } => {
+            Event::Cut { step, time } => {
+                self.progress = step.zip(time);
+                for curve in &mut self.curves {
+                    while curve.steps.back().is_some_and(|&s| Some(s) > step) {
+                        curve.steps.pop_back();
+                        curve.values.pop_back();
+                    }
+                }
+                self.curves.retain(|c| !c.values.is_empty());
+            }
+            Event::Problem { error } => self.message = error,
+            Event::Log { text, again } => {
+                if again {
+                    self.log.clear();
+                }
                 for line in text.lines() {
                     push(&mut self.log, line.replace('\t', "    "), LOG_LINES);
                 }
@@ -255,11 +273,20 @@ mod tests {
         }
         m.event(2, energies(50, None));
         assert_eq!(m.curves.len(), 1);
+        // A run that goes on from a checkpoint takes back what came after it.
+        let last = HISTORY as i64;
+        m.event(2, Event::Cut { step: Some(last - 2), time: Some(1.5) });
+        assert_eq!(m.progress, Some((last - 2, 1.5)));
+        assert_eq!(m.curves[0].values.back(), Some(&((last - 2) as f64)));
+        for step in [last - 1, last] {
+            m.event(2, energies(step, Some(step as f64)));
+        }
+        m.event(2, energies(50, None));
         let curve = &m.curves[0];
         assert_eq!((curve.name.as_str(), curve.values.len()), ("Temperature", HISTORY));
         assert_eq!((curve.values.front(), curve.values.back()), (Some(&1.0), Some(&400.0)));
         assert_eq!((m.part_done(), m.speed), (Some(0.25), Some(7.0)));
-        m.event(2, Event::Log { text: "a\n\tb\n".to_owned() });
+        m.event(2, Event::Log { text: "a\n\tb\n".to_owned(), again: false });
         assert_eq!(m.log, ["a", "    b"]);
         m.event(2, Event::State { state: JobState::Finished });
         assert_eq!(m.job().map(|j| j.state), Some(JobState::Finished));

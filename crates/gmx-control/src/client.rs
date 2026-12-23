@@ -2,6 +2,7 @@
 //! Talks to a server, one request at a time on the calling thread.
 
 use std::io::{BufRead, BufReader, Read};
+use std::net::SocketAddr;
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
@@ -9,7 +10,8 @@ use ureq::http::Response;
 use ureq::{Agent, Body, SendBody};
 
 use crate::api::{Artefact, Event, Fork, Job, NewJob, Problem, System};
-use crate::store::read_token;
+use crate::server::{proof, proof_key};
+use crate::store::{random_name, read_token};
 use crate::{ControlError, ControlResult};
 
 /// A connection to a server.
@@ -18,6 +20,8 @@ pub struct Client {
     agent: Agent,
     base: String,
     token: String,
+    /// The address is one of this machine.
+    local: bool,
 }
 
 fn broken(e: impl std::fmt::Display) -> ControlError {
@@ -25,13 +29,15 @@ fn broken(e: impl std::fmt::Display) -> ControlError {
 }
 
 impl Client {
-    /// Talks to the server at `address` (`127.0.0.1:8790`).
+    /// Talks to the server at `address` (`127.0.0.1:8790`), which must be one of this machine,
+    /// as the token travels in the clear.
     #[must_use]
     pub fn new(address: &str, token: &str) -> Self {
         // A proxy has no business with the loopback device, and must not see the token.
         let config = Agent::config_builder().http_status_as_error(false).proxy(None);
         let agent = config.build().new_agent();
-        Self { agent, base: format!("http://{address}/v1"), token: token.to_owned() }
+        let local = address.parse::<SocketAddr>().is_ok_and(|a| a.ip().is_loopback());
+        Self { agent, base: format!("http://{address}/v1"), token: token.to_owned(), local }
     }
 
     /// Talks to the server of the store `root` on this machine.
@@ -42,7 +48,35 @@ impl Client {
         Ok(Self::new(address, &read_token(root)?))
     }
 
+    /// Makes sure that the one who listens knows the token before it is sent there. While the
+    /// server is down, any user of the machine can take its address.
+    fn know_server(&self) -> ControlResult<()> {
+        if !self.local {
+            return Err(ControlError::BadRequest(
+                "the address of the server is not one of this machine, such as 127.0.0.1:8790; \
+                 use a tunnel (ssh -L) to reach another one"
+                    .to_owned(),
+            ));
+        }
+        let challenge = random_name()?;
+        let address = format!("{}/hello/{challenge}", self.base);
+        let answer = self
+            .agent
+            .get(address)
+            .call()
+            .and_then(|mut a| a.body_mut().read_to_string())
+            .map_err(|e| ControlError::Internal(format!("cannot reach {}: {e}", self.base)))?;
+        if answer == proof(&proof_key(&self.token), &challenge) {
+            return Ok(());
+        }
+        Err(ControlError::BadRequest(format!(
+            "what listens at {} is not the server of this token",
+            self.base
+        )))
+    }
+
     fn request(&self, method: &str, path: &str, body: &[u8]) -> ControlResult<Response<Body>> {
+        self.know_server()?;
         let request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.base))

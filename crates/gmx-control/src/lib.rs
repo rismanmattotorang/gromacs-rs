@@ -19,6 +19,7 @@
 
 pub mod api;
 pub mod client;
+mod gate;
 pub mod runner;
 pub mod server;
 pub mod store;
@@ -60,7 +61,7 @@ impl From<rusqlite::Error> for ControlError {
 pub(crate) fn failed(
     what: &str,
     path: &std::path::Path,
-) -> impl FnOnce(std::io::Error) -> ControlError {
+) -> impl FnOnce(std::io::Error) -> ControlError + use<> {
     let what = format!("cannot {what} {}", path.display());
     move |e| ControlError::Internal(format!("{what}: {e}"))
 }

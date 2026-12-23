@@ -558,7 +558,6 @@ dependencies = [
 name = "gmx-cli"
 version = "0.1.0"
 dependencies = [
- "axum",
  "gmx-bonded",
  "gmx-control",
  "gmx-core",

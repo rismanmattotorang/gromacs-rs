@@ -68,7 +68,7 @@ fn serve(options: Options) -> ControlResult<()> {
         );
         // Runs go on when the server ends; the next one finds them.
         tokio::select! {
-            result = axum::serve(listener, router) => result.map_err(internal),
+            result = server::serve(listener, router) => result.map_err(internal),
             result = tokio::signal::ctrl_c() => result.map_err(internal),
         }
     });

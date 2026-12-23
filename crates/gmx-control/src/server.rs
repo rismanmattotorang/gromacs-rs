@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{self, KeepAlive, Sse};
@@ -16,10 +16,11 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::api::{Artefact, Event, Fork, Job, NewJob, Problem, System};
+use crate::gate::{Gate, Guarded};
 use crate::runner::Runner;
 use crate::store::Store;
 use crate::watch::{FrameRange, Watcher, frames};
@@ -27,6 +28,9 @@ use crate::{ControlError, ControlResult};
 
 /// Largest file that can be sent; the input of a system of 12 million atoms has half of it.
 const MAX_UPLOAD: usize = 1 << 30;
+
+/// Files that are received at the same time, as each is in memory until it is complete.
+const UPLOADS: usize = 2;
 
 /// Time between looks at the files of a run.
 const POLL: Duration = Duration::from_millis(250);
@@ -36,6 +40,19 @@ struct App {
     runner: Arc<Runner>,
     /// Hash of the token; hashes are compared in constant time.
     token: blake3::Hash,
+    /// What shows clients that the server knows the token, see [`proof`].
+    proof: [u8; 32],
+    uploads: Semaphore,
+}
+
+/// The key of the answers to `/v1/hello`.
+pub(crate) fn proof_key(token: &str) -> [u8; 32] {
+    blake3::derive_key("gromacs-rs gmx-control 2026-12-23 proof of the server", token.as_bytes())
+}
+
+/// The answer to the challenge of a client, which only one who knows the token can give.
+pub(crate) fn proof(key: &[u8; 32], challenge: &str) -> String {
+    blake3::keyed_hash(key, challenge.as_bytes()).to_hex().to_string()
 }
 
 type Shared = State<Arc<App>>;
@@ -67,9 +84,10 @@ async fn blocking<T: Send + 'static>(
 /// # Errors
 /// If the store has no token.
 pub fn router(store: Arc<Store>, runner: Arc<Runner>) -> ControlResult<Router> {
-    let token = blake3::hash(store.token()?.as_bytes());
+    let token = store.token()?;
+    let (token, proof) = (blake3::hash(token.as_bytes()), proof_key(&token));
     tokio::spawn(Arc::clone(&runner).schedule());
-    let app = Arc::new(App { store, runner, token });
+    let app = Arc::new(App { store, runner, token, proof, uploads: Semaphore::new(UPLOADS) });
     Ok(Router::new()
         .route("/v1/system", get(system))
         .route("/v1/artefacts", post(upload))
@@ -83,7 +101,25 @@ pub fn router(store: Arc<Store>, runner: Arc<Runner>) -> ControlResult<Router> {
         .fallback(async || ControlError::NotFound("there is no such address".to_owned()))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
         .layer(middleware::from_fn_with_state(Arc::clone(&app), authorize))
+        // Before anything is sent to the server, so without the token.
+        .route("/v1/hello/{challenge}", get(hello))
         .with_state(app))
+}
+
+/// Answers requests that arrive at `listener` with `router`. Ends only with an error.
+///
+/// # Errors
+/// Those of the network.
+pub async fn serve(listener: TcpListener, router: Router) -> std::io::Result<()> {
+    let service = router.into_make_service_with_connect_info::<Gate>();
+    axum::serve(Guarded::new(listener), service).await
+}
+
+async fn hello(State(app): Shared, Path(challenge): Path<String>) -> ControlResult<String> {
+    if challenge.len() != 64 {
+        return Err(ControlError::BadRequest("a challenge has 64 characters".to_owned()));
+    }
+    Ok(proof(&app.proof, &challenge))
 }
 
 /// Listens at `address`.
@@ -109,6 +145,9 @@ async fn authorize(State(app): Shared, request: Request, next: Next) -> Response
         .get(header::AUTHORIZATION)
         .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "));
     if token.is_some_and(|t| blake3::hash(t) == app.token) {
+        if let Some(ConnectInfo(gate)) = request.extensions().get::<ConnectInfo<Gate>>() {
+            gate.open();
+        }
         return next.run(request).await;
     }
     let error = "this needs the header 'Authorization: Bearer <token>'".to_owned();
@@ -122,19 +161,26 @@ fn parse<T: DeserializeOwned>(body: &[u8]) -> ControlResult<T> {
         .map_err(|e| ControlError::BadRequest(format!("cannot read the request: {e}")))
 }
 
-async fn system(State(app): Shared) -> Json<System> {
-    Json(System {
+async fn system(State(app): Shared) -> ControlResult<Json<System>> {
+    let engine = blocking(Arc::clone(&app), |app| app.runner.engine()).await?;
+    Ok(Json(System {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         os: std::env::consts::OS.to_owned(),
         arch: std::env::consts::ARCH.to_owned(),
         threads: std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
         simd: gmx_simd::Level::widest().name().to_owned(),
-        engine: app.runner.engine().to_owned(),
+        engine,
         max_running: app.runner.max_running(),
-    })
+    }))
 }
 
-async fn upload(State(app): Shared, body: Bytes) -> ControlResult<Json<Artefact>> {
+async fn upload(State(app): Shared, request: Request) -> ControlResult<Json<Artefact>> {
+    // It is never closed.
+    let _place = app.uploads.acquire().await;
+    let body = axum::body::to_bytes(request.into_body(), MAX_UPLOAD)
+        .await
+        .map_err(|e| ControlError::BadRequest(format!("cannot receive the file: {e}")))?;
+    let app = Arc::clone(&app);
     blocking(app, move |app| app.store.put(&body)).await.map(Json)
 }
 
@@ -201,7 +247,7 @@ async fn events(
     Path(id): Path<i64>,
     Query(query): Query<EventsQuery>,
 ) -> ControlResult<impl IntoResponse> {
-    app.store.job(id)?;
+    blocking(Arc::clone(&app), move |app| app.store.job(id)).await?;
     let (send, receive) = mpsc::channel(64);
     let mut watcher = Watcher::new(&app.store.job_dir(id), query.after);
     tokio::spawn(async move {
@@ -216,7 +262,19 @@ async fn events(
                     Ok::<_, ControlError>((state, events, watcher))
                 }
             });
-            let Ok(Ok((state, mut events, back))) = look.await else { return };
+            let look = look
+                .await
+                .unwrap_or_else(|e| Err(ControlError::Internal(format!("a request failed: {e}"))));
+            let (state, mut events, back) = match look {
+                Ok(look) => look,
+                Err(e) => {
+                    let problem = Event::Problem { error: e.to_string() };
+                    if let Ok(event) = sse::Event::default().json_data(problem) {
+                        let _ = send.send(Ok(event)).await;
+                    }
+                    return;
+                }
+            };
             watcher = back;
             let idle = events.is_empty();
             let changed = last_state != Some(state);
@@ -259,7 +317,7 @@ async fn job_frames(
     Path(id): Path<i64>,
     Query(query): Query<FramesQuery>,
 ) -> ControlResult<Response> {
-    app.store.job(id)?;
+    blocking(Arc::clone(&app), move |app| app.store.job(id)).await?;
     let path = app.store.job_dir(id).join("run.xtc");
     if !path.is_file() {
         return Err(ControlError::NotFound(format!("job {id} has no compressed trajectory")));

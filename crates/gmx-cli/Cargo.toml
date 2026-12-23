@@ -33,7 +33,6 @@ signal-hook = { version = "0.4", default-features = false }
 [dev-dependencies]
 gmx-control.workspace = true
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 gmx-testkit.workspace = true
 
 [lints]

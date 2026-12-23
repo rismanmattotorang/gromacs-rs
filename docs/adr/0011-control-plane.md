@@ -33,6 +33,20 @@ network and runtime crates.
   is no encryption yet, and points to `ssh -L`. SPECS asks for a token beyond the loopback device
   only; here every request needs it, because on a login node other users reach that device too.
   The token and the store can be read by their owner only.
+- **Other users of the machine** can connect as well. Those who have not shown the token get 32
+  connections of at most 10 seconds, so that they cannot use up the files that the server may
+  have open. A client first asks the server to prove that it knows the token
+  (`/v1/hello/<challenge>`), since anyone can take the address while the server is down. A store
+  that others can read, or with a token that they can, is refused.
+- **What a run was asked for is in the table**, so that a new server goes on with it. The process
+  of a run is known by the lock on its log and by its command, which names the job; the number
+  of the process alone is never trusted.
+- **Failures of the server do not end a run.** A shortage of files, memory or space leaves a job
+  in the queue, and the end of a run is noted as soon as the table can be written, with a remark
+  if its files could not be kept. One server uses a store at a time.
+- **Events say what is taken back.** Going on from a checkpoint cuts the files. The server
+  compares what it read last with the file and sends `cut` for energies and `again` for the log,
+  so that a client has what the files have.
 - Clients send files and never paths, so a request cannot reach files outside the store.
 
 ## Consequences

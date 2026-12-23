@@ -33,8 +33,20 @@ impl Server {
     }
 
     fn open(root: PathBuf, max_running: usize) -> Self {
-        let store = Arc::new(Store::open(&root).unwrap());
-        let gmx = Path::new(env!("CARGO_BIN_EXE_gmx"));
+        Self::with(root, Path::new(env!("CARGO_BIN_EXE_gmx")), max_running)
+    }
+
+    fn with(root: PathBuf, gmx: &Path, max_running: usize) -> Self {
+        let start = Instant::now();
+        let store = loop {
+            match Store::open(&root) {
+                // The tasks of the server before it are still ending.
+                Err(ControlError::Conflict(_)) if start.elapsed().as_secs() < 20 => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                store => break Arc::new(store.unwrap()),
+            }
+        };
         let runner = Arc::new(Runner::new(Arc::clone(&store), gmx, max_running).unwrap());
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (listener, router) = runtime.block_on(async {
@@ -42,17 +54,19 @@ impl Server {
             (listener, server::router(Arc::clone(&store), runner).unwrap())
         });
         let address = listener.local_addr().unwrap().to_string();
-        runtime.spawn(async { axum::serve(listener, router).await });
+        runtime.spawn(async { server::serve(listener, router).await });
         let client = Client::of_store(&address, &root).unwrap();
         Self { client, address, store, root, runtime: Some(runtime) }
     }
 
     /// Ends the server as a crash would, without a word to the runs, and starts another.
-    fn restart(mut self) -> Self {
+    fn restart(self) -> Self {
+        Self::open(self.crash(), 1)
+    }
+
+    fn crash(mut self) -> PathBuf {
         self.runtime.take().unwrap().shutdown_background();
-        let root = self.root.clone();
-        drop(self);
-        Self::open(root, 1)
+        self.root.clone()
     }
 
     fn submit(&self, system: &str, nsteps: Option<i64>) -> Job {
@@ -83,7 +97,7 @@ impl Server {
                 assert!(!state.is_final(), "{:?}", self.client.job(id));
                 false
             }
-            Event::Log { .. } => false,
+            Event::Log { .. } | Event::Cut { .. } | Event::Problem { .. } => false,
         });
         assert!(reached);
     }
@@ -147,7 +161,7 @@ fn a_job_from_start_to_end() {
     assert_eq!(told, file);
     let log: String = events
         .iter()
-        .filter_map(|e| if let Event::Log { text } = e { Some(text.as_str()) } else { None })
+        .filter_map(|e| if let Event::Log { text, .. } = e { Some(text.as_str()) } else { None })
         .collect();
     assert_eq!(log.as_bytes(), server.output(&job, "run.log"));
 
@@ -298,14 +312,23 @@ fn requests_that_are_refused() {
     assert_eq!((system.max_running, system.engine.len()), (1, 64));
 
     // No answer without the token, whatever is asked.
-    let stranger = Client::new(&server.address, "0123");
-    let refused = |r: Result<_, ControlError>| match r {
-        Err(ControlError::BadRequest(m)) => assert!(m.contains("Authorization"), "{m}"),
-        other => panic!("{other:?}"),
+    let raw = |request: &str| {
+        use std::io::Write;
+        let mut stream = std::net::TcpStream::connect(&server.address).unwrap();
+        write!(stream, "{request} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n").unwrap();
+        write!(stream, "Authorization: Bearer 0123\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
     };
-    refused(stranger.system().map(|_| ()));
-    refused(stranger.jobs().map(|_| ()));
-    refused(stranger.cancel(1).map(|_| ()));
+    for request in ["GET /v1/system", "GET /v1/jobs", "DELETE /v1/jobs/1", "GET /v1/other"] {
+        let answer = raw(request);
+        assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+    }
+    assert!(raw("GET /v1/hello/short").starts_with("HTTP/1.1 400 "));
+    // The client does not trust a server with another token either.
+    let stranger = Client::new(&server.address, "0123");
+    assert!(matches!(stranger.system(), Err(ControlError::BadRequest(_))));
 
     // Files are found by hash only.
     for hash in ["..%2F..%2Ftoken", "token", &"A".repeat(64)] {
@@ -374,4 +397,218 @@ fn a_run_that_fails() {
     assert!(!failed.error.unwrap().is_empty());
     let ids: Vec<i64> = server.client.jobs().unwrap().iter().map(|j| j.id).collect();
     assert_eq!(ids, [third.id, waiting.id, long.id]);
+}
+
+/// What a client has that follows a run from its start is what the files have at the end.
+#[test]
+fn events_across_checkpoints_are_those_of_the_files() {
+    follow_across_checkpoints("md-vrescale", 12_000);
+    // Here the energies of the step at which a run stops are taken back as well.
+    follow_across_checkpoints("../tpr/spc216-rf-nh", 12_000);
+}
+
+/// Whether the server sees what is taken back depends on the moment, so that it is not counted.
+/// The tests of `gmx_control::watch` have each case.
+fn follow_across_checkpoints(system: &str, steps: i64) {
+    let server = Server::new(&format!("cuts-{}", system.len()), 1);
+    let job = server.submit(system, Some(steps));
+    let follow = {
+        let events = server.client.events(job.id, None).unwrap();
+        std::thread::spawn(move || {
+            let (mut told, mut log) = (Vec::new(), String::new());
+            for event in events.map(Result::unwrap) {
+                match event {
+                    Event::Energies { step, terms, .. } => {
+                        told.push((step, terms.iter().map(|t| t.value.unwrap()).collect()));
+                    }
+                    Event::Cut { step, .. } => {
+                        told.retain(|t: &(i64, Vec<f64>)| Some(t.0) <= step);
+                    }
+                    Event::Log { text, again } => {
+                        if again {
+                            log.clear();
+                        }
+                        log.push_str(&text);
+                    }
+                    Event::State { .. } => {}
+                    Event::Problem { error } => panic!("{error}"),
+                }
+            }
+            (told, log)
+        })
+    };
+    let mut asked = 0;
+    while !server.client.job(job.id).unwrap().state.is_final() {
+        asked += i32::from(server.client.checkpoint(job.id).is_ok());
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let (told, log) = follow.join().unwrap();
+    let job = server.client.job(job.id).unwrap();
+    assert_eq!(job.state, JobState::Finished, "{job:?}");
+    assert!(asked > 1);
+    assert_eq!(told, energies(&server.output(&job, "run.edr")));
+    assert_eq!(log.as_bytes(), server.output(&job, "run.log"));
+}
+
+#[test]
+fn a_request_survives_the_server() {
+    let server = Server::new("request", 1);
+    let job = server.submit("md-vrescale", Some(1_000_000_000));
+    server.wait_for_step(job.id, 100);
+    server.client.checkpoint(job.id).unwrap();
+    let server = server.restart();
+    let edr = server.store.job_dir(job.id).join("run.edr");
+    let last = |bytes: &[u8]| energies(bytes).last().map_or(0, |f| f.0);
+    server.wait(job.id, "new start", |j| {
+        assert_eq!(j.state, JobState::Running, "{j:?}");
+        server.store.running().unwrap().iter().any(|r| r.2.is_none())
+    });
+    let step = last(&std::fs::read(&edr).unwrap());
+    server.wait_for_step(job.id, step + 200);
+    server.client.cancel(job.id).unwrap();
+    let server = server.restart();
+    let job = server.wait(job.id, "end", |j| j.state.is_final());
+    assert_eq!(job.state, JobState::Cancelled, "{job:?}");
+}
+
+/// A program that does nothing for a while and then is `gmx`.
+#[cfg(unix)]
+fn slow_gmx(name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gmx-{name}"));
+    let gmx = env!("CARGO_BIN_EXE_gmx");
+    std::fs::write(&path, format!("#!/bin/sh\nsleep 3\nexec '{gmx}' \"$@\"\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_has_not_locked_its_log_yet() {
+    let gmx = slow_gmx("slow");
+    let root = Server::new("slow", 1).crash();
+    let server = Server::with(root, &gmx, 1);
+    let job = server.submit("md-vrescale", None);
+    server.wait(job.id, "start", |j| j.state == JobState::Running);
+    let server = server.restart();
+    assert!(!server.store.job_dir(job.id).join("run.log").exists());
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(server.client.job(job.id).unwrap().state, JobState::Running);
+    let job = server.wait(job.id, "end", |j| j.state.is_final());
+    assert_eq!(job.state, JobState::Finished, "{job:?}");
+}
+
+/// The number of a process of long ago can be that of another program now.
+#[cfg(unix)]
+#[test]
+fn other_programs_are_left_alone() {
+    let mut other = std::process::Command::new("sleep").arg("300").spawn().unwrap();
+    let server = Server::new("other", 1);
+    let job = server.submit("md-vrescale", Some(1_000_000_000));
+    server.wait_for_step(job.id, 10);
+    let pid = server.store.running().unwrap()[0].1.unwrap();
+    server.store.set_running(job.id, i32::try_from(other.id()).ok(), "").unwrap();
+    // The one that has the log is the right one, whatever the table says.
+    let server = server.restart();
+    server.client.cancel(job.id).unwrap();
+    let job = server.wait(job.id, "end", |j| j.state.is_final());
+    assert_eq!(job.state, JobState::Cancelled, "{job:?}");
+    assert!(!Path::new(&format!("/proc/{pid}/cwd")).exists());
+    // Without one, the run has ended.
+    server.store.set_running(job.id, i32::try_from(other.id()).ok(), "").unwrap();
+    let server = server.restart();
+    let job = server.wait(job.id, "end", |j| j.state.is_final());
+    assert_eq!(job.state, JobState::Interrupted, "{job:?}");
+    assert!(other.try_wait().unwrap().is_none(), "another program was stopped");
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+/// A run ends in the table even when its files cannot be kept.
+#[test]
+fn files_that_cannot_be_kept() {
+    let server = Server::new("kept", 1);
+    let job = server.submit("md-vrescale", Some(2000));
+    server.wait_for_step(job.id, 10);
+    let artefacts = server.root.join("artefacts");
+    std::fs::rename(&artefacts, server.root.join("away")).unwrap();
+    std::fs::write(&artefacts, b"").unwrap();
+    let job = server.wait(job.id, "end", |j| j.state.is_final());
+    assert_eq!((job.state, job.outputs.len()), (JobState::Finished, 0));
+    assert!(job.error.unwrap().starts_with("the files are only in "));
+}
+
+#[test]
+fn a_store_has_one_server() {
+    let server = Server::new("one", 1);
+    assert!(matches!(Store::open(&server.root), Err(ControlError::Conflict(_))));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_others_can_use_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let open = |p: &Path, mode| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let refused = |root: &Path| {
+        let e = Store::open(root).unwrap_err();
+        assert!(matches!(&e, ControlError::Conflict(m) if m.contains("closed to others")), "{e:?}");
+    };
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("control-others");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir(&root).unwrap();
+    open(&root, 0o755);
+    refused(&root);
+    open(&root, 0o700);
+    std::fs::write(root.join("token"), "known").unwrap();
+    open(&root.join("token"), 0o644);
+    refused(&root);
+    open(&root.join("token"), 0o600);
+    assert_eq!(Store::open(&root).unwrap().token().unwrap(), "known");
+}
+
+/// The token is not for whoever listens at the address of the server.
+#[test]
+fn an_impostor_does_not_get_the_token() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let impostor = std::thread::spawn(move || {
+        use std::io::Write;
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut heard = vec![0; 4096];
+        let n = stream.read(&mut heard).unwrap();
+        let answer = "a".repeat(64);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n{answer}").unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let more = stream.read(&mut heard[n..]).unwrap_or(0);
+        String::from_utf8_lossy(&heard[..n + more]).into_owned()
+    });
+    let client = Client::new(&address, "secret");
+    let refused = client.system();
+    assert!(matches!(&refused, Err(ControlError::BadRequest(m)) if m.contains("not the server")));
+    drop(client);
+    let heard = impostor.join().unwrap();
+    assert!(heard.starts_with("GET /v1/hello/") && !heard.contains("secret"), "{heard}");
+
+    let far = Client::new("192.0.2.1:8790", "secret").system();
+    assert!(matches!(&far, Err(ControlError::BadRequest(m)) if m.contains("this machine")));
+}
+
+/// Connections that say nothing cost little and end.
+#[test]
+fn strangers_do_not_take_all_connections() {
+    let server = Server::new("strangers", 1);
+    server.client.system().unwrap();
+    let mut idle: Vec<_> =
+        (0..40).map(|_| std::net::TcpStream::connect(&server.address).unwrap()).collect();
+    // The connection that is there goes on at once, and a new one gets its turn.
+    let start = Instant::now();
+    server.client.system().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(3));
+    let new = Client::of_store(&server.address, &server.root).unwrap();
+    new.system().unwrap();
+    idle[0].set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    assert!(matches!(idle[0].read(&mut [0; 16]), Ok(0) | Err(_)));
+    assert!(start.elapsed() < Duration::from_secs(40));
 }

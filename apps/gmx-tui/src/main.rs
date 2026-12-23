@@ -5,13 +5,15 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use gmx_control::ControlResult;
 use gmx_control::api::{Event, Fork, Job, NewJob, System};
 use gmx_control::client::Client;
+use gmx_control::{ControlError, ControlResult};
 use gmx_tui::model::{Action, Key, Model};
 use gmx_tui::view::draw;
 use ratatui::crossterm::event::{self, KeyCode, KeyEventKind, KeyModifiers};
@@ -88,17 +90,30 @@ fn watch_jobs(client: &Client, news: &Sender<News>) {
     }
 }
 
-fn watch_events(client: &Client, watch: u64, id: i64, news: &Sender<News>) {
-    let events = match client.events(id, None) {
-        Ok(events) => events,
-        Err(e) => {
-            let _ = news.send(News::Message(e.to_string()));
-            return;
-        }
+/// Follows a job until its end, or until `current` says that another watch has begun. A
+/// connection that breaks is made again, and what was shown is replaced.
+fn watch_events(client: &Client, watch: u64, current: &AtomicU64, id: i64, news: &Sender<News>) {
+    let send = |event| {
+        current.load(Ordering::Relaxed) == watch && news.send(News::Event(watch, id, event)).is_ok()
     };
-    for event in events {
-        let Ok(event) = event else { return };
-        if news.send(News::Event(watch, id, event)).is_err() {
+    loop {
+        match client.events(id, None) {
+            Ok(events) => {
+                for event in events {
+                    let Ok(event) = event else { break };
+                    let ended = matches!(event, Event::State { state } if state.is_final());
+                    if !send(event) || ended {
+                        return;
+                    }
+                }
+            }
+            Err(ControlError::NotFound(_)) => return,
+            Err(_) => {}
+        }
+        thread::sleep(REFRESH);
+        if !send(Event::Cut { step: None, time: None })
+            || !send(Event::Log { text: String::new(), again: true })
+        {
             return;
         }
     }
@@ -139,6 +154,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, client: &Client) -> std::io::Res
     let (send, receive): (_, Receiver<News>) = channel();
     let mut model = Model::default();
     let mut watch = 0;
+    let current = Arc::new(AtomicU64::new(0));
     let (jobs_client, jobs_news) = (client.clone(), send.clone());
     thread::spawn(move || watch_jobs(&jobs_client, &jobs_news));
     loop {
@@ -168,8 +184,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal, client: &Client) -> std::io::Res
                 Action::Quit => return Ok(()),
                 Action::Follow(id) => {
                     watch += 1;
+                    current.store(watch, Ordering::Relaxed);
                     let (client, news) = (client.clone(), send.clone());
-                    thread::spawn(move || watch_events(&client, watch, id, &news));
+                    let current = Arc::clone(&current);
+                    thread::spawn(move || watch_events(&client, watch, &current, id, &news));
                 }
                 Action::Cancel(id) => ask(client, &send, "stops", move |c| c.cancel(id)),
                 Action::Checkpoint(id) => {
