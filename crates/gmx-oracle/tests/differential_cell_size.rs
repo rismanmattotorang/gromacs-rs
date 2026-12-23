@@ -87,7 +87,7 @@ fn cells_for_displacement_are_those_of_upstream() {
             }
             tpr::write_file(&path, &input, "test").unwrap();
             let (ir, mtop) = (input.ir.as_ref().unwrap(), input.mtop.as_ref().unwrap());
-            let groups = groupings(mtop).ok();
+            let groups = groupings(mtop).unwrap().ok();
             for (use_groups, chance, per_atom) in
                 [(false, 1e-12_f32, false), (false, 1e-8, true), (true, 1e-12, false)]
             {

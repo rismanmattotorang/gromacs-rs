@@ -56,6 +56,8 @@ pub struct Options {
     pub use_bonded_communication: bool,
     /// The distance for P-LINCS, or 0 to estimate it (`-rcon`).
     pub constraint_communication_range: f32,
+    /// Bonded interactions that vanish at large distances count too (`-ddcheck`).
+    pub check_all_bondeds: bool,
 }
 
 impl Default for Options {
@@ -64,6 +66,7 @@ impl Default for Options {
             minimum_communication_range: 0.0,
             use_bonded_communication: true,
             constraint_communication_range: 0.0,
+            check_all_bondeds: true,
         }
     }
 }
@@ -116,6 +119,16 @@ pub fn atom_to_domain_cutoff(update_group_radius: Option<f32>, cutoff: f32) -> f
         Some(radius) => cutoff + 2.0 * radius,
         None => cutoff,
     }
+}
+
+/// `std::max`: the first unless it is smaller than the second, also for NaN.
+fn std_max(a: f32, b: f32) -> f32 {
+    if a < b { b } else { a }
+}
+
+/// `std::min`: the first unless the second is smaller, also for NaN.
+fn std_min(a: f32, b: f32) -> f32 {
+    if b < a { b } else { a }
 }
 
 /// `multi_body_bondeds_count`
@@ -197,7 +210,7 @@ impl SystemInfo {
         };
         // Atoms of a cell may not move beyond the next cell between two decompositions.
         log.push(format!("Minimum cell size due to atom displacement: {displacement_limit:.3} nm"));
-        info.cellsize_limit = info.cellsize_limit.max(displacement_limit);
+        info.cellsize_limit = std_max(info.cellsize_limit, displacement_limit);
 
         if info.have_inter_domain_bondeds {
             if options.minimum_communication_range > 0.0 {
@@ -206,7 +219,7 @@ impl SystemInfo {
                 if options.use_bonded_communication {
                     info.filter_bonded_communication = info.min_cutoff_for_multi_body > info.cutoff;
                 } else {
-                    info.cutoff = info.cutoff.max(info.min_cutoff_for_multi_body);
+                    info.cutoff = std_max(info.cutoff, info.min_cutoff_for_multi_body);
                 }
             } else {
                 let distances = bonded()?;
@@ -214,23 +227,23 @@ impl SystemInfo {
                 log.extend(distances.log().lines().map(str::to_owned));
                 // A margin of 10%, but when just below the non-bonded cut-off.
                 if options.use_bonded_communication {
-                    if two.max(multi) > info.cutoff {
-                        info.min_cutoff_for_multi_body = MARGIN * two.max(multi);
+                    if std_max(two, multi) > info.cutoff {
+                        info.min_cutoff_for_multi_body = MARGIN * std_max(two, multi);
                         info.filter_bonded_communication = true;
                     } else {
-                        info.min_cutoff_for_multi_body = (MARGIN * multi).min(info.cutoff);
+                        info.min_cutoff_for_multi_body = std_min(MARGIN * multi, info.cutoff);
                     }
                     info.increase_multi_body_cutoff = true;
                 } else {
-                    info.min_cutoff_for_multi_body = MARGIN * two.max(multi);
-                    info.cutoff = info.cutoff.max(info.min_cutoff_for_multi_body);
+                    info.min_cutoff_for_multi_body = MARGIN * std_max(two, multi);
+                    info.cutoff = std_max(info.cutoff, info.min_cutoff_for_multi_body);
                 }
             }
             log.push(format!(
                 "Minimum cell size due to bonded interactions: {:.3} nm",
                 info.min_cutoff_for_multi_body
             ));
-            info.cellsize_limit = info.cellsize_limit.max(info.min_cutoff_for_multi_body);
+            info.cellsize_limit = std_max(info.cellsize_limit, info.min_cutoff_for_multi_body);
         }
 
         if info.may_have_split_constraints && options.constraint_communication_range <= 0.0 {
@@ -252,7 +265,7 @@ impl SystemInfo {
                 info.constraint_communication_range
             ));
         }
-        info.cellsize_limit = info.cellsize_limit.max(info.constraint_communication_range);
+        info.cellsize_limit = std_max(info.cellsize_limit, info.constraint_communication_range);
         Ok((info, log))
     }
 }

@@ -53,7 +53,7 @@ use crate::unit_cell::{PBC_SCREW, PBC_XYZ, UnitCell};
 
 /// The margin of the smallest cell for a box that pressure coupling scales
 /// (`DD_GRID_MARGIN_PRES_SCALE`).
-const GRID_MARGIN_PRESSURE_SCALING: f32 = 1.05;
+const GRID_MARGIN_PRESSURE_SCALING: f64 = 1.05;
 /// `PME_ORDER_MAX`.
 const PME_ORDER_MAX: i32 = 12;
 /// `ir.pbc_type` of a box that is periodic in x and y.
@@ -309,7 +309,8 @@ fn assign_factors(
     best: &mut [i32; 3],
 ) {
     let (Some(&factor), Some(&count)) = (factors.first(), counts.first()) else {
-        if let Some(cost) = communication_cost(input, *trial)
+        // Not a cost that is not a number, as for a system without any extent.
+        if let Some(cost) = communication_cost(input, *trial).filter(|c| *c >= 0.0)
             && (best[0] == 0 || communication_cost(input, *best).is_none_or(|b| cost < b))
         {
             *best = *trial;
@@ -403,9 +404,9 @@ pub fn cell_size_limit(
     } else if ir.epc != 0 {
         log.push(format!(
             "To account for pressure scaling, scaling the initial minimum size with {}",
-            format_general(f64::from(GRID_MARGIN_PRESSURE_SCALING), 6, false)
+            format_general(GRID_MARGIN_PRESSURE_SCALING, 6, false)
         ));
-        limit *= GRID_MARGIN_PRESSURE_SCALING;
+        limit = (f64::from(limit) * GRID_MARGIN_PRESSURE_SCALING) as f32;
     }
     Ok(limit)
 }
@@ -459,7 +460,7 @@ pub fn count_bonded_distances(mtop: &Mtop, ir: &InputRec) -> (f64, f64) {
                 | F::LennardJones14 => (plain_part * between, (1.0 - plain_part) * between),
                 _ => (between, 0.0),
             };
-            let bonds = block.nmol * molecule.ilist[ftype].len() as i32 / (1 + atoms);
+            let bonds = block.nmol.wrapping_mul(molecule.ilist[ftype].len() as i32) / (1 + atoms);
             plain += f64::from(bonds) * in_plain;
             vector += f64::from(bonds) * in_vector;
         }

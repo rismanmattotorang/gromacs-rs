@@ -1155,7 +1155,7 @@ symbols = ["calcVerletBufferSize", "computeEffectiveAtomDensity", "constrained_a
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-integrate/tests/verlet_buffer.rs", "crates/gmx-integrate/src/verlet_buffer.rs", "crates/gmx-oracle/tests/differential_grompp.rs", "crates/gmx-oracle/tests/differential_cell_size.rs"]
-note = "in single precision, after rounding to the resolution of the buffer"
+note = "in single precision, after rounding to the resolution of the buffer; the smallest cell for displacement is bit for bit up to about 100 nm and can be a few 0.001 nm off beyond (types of atoms are summed in another order)"
 
 [[item]]
 rust = "crates/gmx-cli/src/grompp.rs"
@@ -1605,7 +1605,7 @@ symbols = ["hasFlexibleConstraints", "hasIncompatibleVsites", "jointConstraintLi
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_update_groups.rs"]
-note = "the groups, the reason why there are none, and the largest radius; nothing uses them yet but the tests (the domain decomposition will)"
+note = "the groups, the reason why there are none, and the largest radius; used by gmx-integrate::domain_setup. A constraint of an atom with itself or two of one pair are errors (upstream: failed assertion, F-170)"
 
 [[item]]
 rust = "crates/gmx-domdec/src/bonded_distance.rs"
@@ -1614,7 +1614,7 @@ symbols = ["update_max_bonded_distance", "distanceSquared", "bonded_cg_distance_
 tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-oracle/tests/differential_cell_size.rs"]
-note = "virtual sites are placed by a function of the caller, because gmx-constraints is on the same layer"
+note = "virtual sites are placed by a function of the caller, because gmx-constraints is on the same layer; screw boundaries are refused (NotImplemented), as wherever molecules are made whole"
 
 [[item]]
 rust = "crates/gmx-domdec/src/system.rs"
@@ -1624,6 +1624,15 @@ tolerance = "T0"
 status = "verified"
 tests = ["crates/gmx-domdec/tests/system.rs", "crates/gmx-integrate/tests/domain_setup.rs"]
 note = "without the rate of box deformation; gmx-integrate::domain_setup puts it together with the update groups, the displacement of atoms, the bonded distances and the range of constraints"
+
+[[item]]
+rust = "crates/gmx-integrate/src/domain_setup.rs"
+upstream = ["src/gromacs/mdrun/runner.cpp", "src/gromacs/mdtypes/inputrec.cpp"]
+symbols = ["maxReferenceTemperature"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-integrate/tests/domain_setup.rs"]
+note = "of runner.cpp only the choice of update groups before the decomposition is set up"
 
 [[item]]
 rust = "crates/gmx-domdec/src/unit_cell.rs"

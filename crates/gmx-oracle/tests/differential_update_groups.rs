@@ -35,14 +35,14 @@ fn groups_and_radii_are_those_of_upstream() {
             let theirs = update_groups(&path, &temperatures).expect(&what);
             files += 1;
             assert_eq!(has_constraints_or_vsites(mtop), theirs.constraints_or_vsites, "{what}");
-            match (groupings(mtop), &theirs.groups) {
+            match (groupings(mtop).unwrap(), &theirs.groups) {
                 (Ok(ours), Ok(theirs_groups)) => {
                     assert_eq!(&ours, theirs_groups, "{what}");
                     for (molecule, groups) in mtop.moltype.iter().zip(&ours) {
                         assert_eq!(groups.iter().sum::<usize>(), molecule.atoms.len(), "{what}");
                     }
                     for (t, want) in temperatures.iter().zip(&theirs.radii) {
-                        let got = max_radius(mtop, &ours, *t);
+                        let got = max_radius(mtop, &ours, *t).unwrap();
                         assert_eq!(got.to_bits(), want.to_bits(), "{what} at {t} K: {got} {want}");
                     }
                     with_groups += 1;
@@ -82,6 +82,7 @@ fn groups_of_changed_systems_are_those_of_upstream() {
     let mut g = Gen::new(0x6202);
     let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
     let (mut with_groups, mut by_angles, mut differs) = (0, 0, 0);
+    let (mut unused_types, mut refused) = (0, 0);
     let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
     for name in [
         "tpr/alanine-vsite",
@@ -189,15 +190,30 @@ fn groups_of_changed_systems_are_those_of_upstream() {
                     molecule.ilist[F::VirtualSite3FixedDistance].iatoms.extend(all);
                 }
             }
+            // A molecule type that no block uses does not count for whether the system has
+            // constraints or virtual sites, but its groups are made.
+            if g.chance(0.3) {
+                let mut unused = mtop.moltype[0].clone();
+                if unused.atoms.len() >= 2 {
+                    unused.ilist[F::Constraints].iatoms.extend([kinds[0], 0, 1]);
+                }
+                mtop.moltype.push(unused);
+                unused_types += 1;
+            }
             tpr::write_file(&path, &input, "test").unwrap();
             let what = format!("{name}, round {round}");
             let mtop = input.mtop.as_ref().unwrap();
+            // Two constraints of one pair: upstream ends with a failed assertion.
+            let Ok(ours) = groupings(mtop) else {
+                refused += 1;
+                continue;
+            };
             let theirs = update_groups(&path, &temperatures).expect(&what);
             assert_eq!(has_constraints_or_vsites(mtop), theirs.constraints_or_vsites, "{what}");
-            match (groupings(mtop), &theirs.groups) {
+            match (ours, &theirs.groups) {
                 (Ok(ours), Ok(theirs_groups)) => {
                     assert_eq!(&ours, theirs_groups, "{what}");
-                    let radius = |t: f32| max_radius(mtop, &ours, t);
+                    let radius = |t: f32| max_radius(mtop, &ours, t).unwrap();
                     for (t, want) in temperatures.iter().zip(&theirs.radii) {
                         let got = radius(*t);
                         assert_eq!(got.to_bits(), want.to_bits(), "{what} at {t} K: {got} {want}");
@@ -221,6 +237,7 @@ fn groups_of_changed_systems_are_those_of_upstream() {
     std::fs::remove_dir(&dir).unwrap();
     eprintln!("{with_groups} with groups, {by_angles} {differs}; {sizes:?}; {reasons:?}");
     assert!(with_groups > 60 && by_angles > 10 && differs > 10, "{with_groups} {by_angles}");
+    assert!(unused_types > 50 && refused > 0 && refused < 60, "{unused_types} {refused}");
     // Four of the five reasons occur (the fifth, a virtual site that is partly with a
     // group, is in the reference files), and groups of 2 to 4 atoms.
     assert!(reasons.len() >= 4, "{reasons:?}");
@@ -255,4 +272,37 @@ fn groups_are_used_only_where_they_help() {
         assert!(text.contains(part), "{text}");
     }
     assert!(text.contains("GMX_NO_UPDATEGROUPS prohibited"));
+}
+
+/// Where upstream ends with a failed assertion or reads atoms that are not there, the port
+/// has an error.
+#[test]
+fn what_upstream_cannot_do_is_an_error() {
+    use gmx_topology::{IParams, InteractionFunction as F};
+    let base = tpr::read_file(refdata::path("tpr/glycine-nocons.tpr")).unwrap();
+    let with = |entries: &[[i32; 3]]| {
+        let mut mtop = base.mtop.clone().unwrap();
+        mtop.ffparams.functype.push(F::Constraints);
+        mtop.ffparams.iparams.push(IParams::Constraint { d_a: 0.1, d_b: 0.1 });
+        let kind = mtop.ffparams.iparams.len() as i32 - 1;
+        for [_, i, j] in entries {
+            mtop.moltype[0].ilist[F::Constraints].iatoms.extend([kind, *i, *j]);
+        }
+        mtop
+    };
+    // A sound constraint first.
+    assert!(groupings(&with(&[[0, 0, 1]])).unwrap().is_ok());
+    // An atom with itself, the same pair twice, an atom that is not there.
+    for entries in
+        [vec![[0, 0, 0]], vec![[0, 0, 1], [0, 1, 0]], vec![[0, 0, 9999]], vec![[0, -1, 0]]]
+    {
+        assert!(groupings(&with(&entries)).is_err(), "{entries:?}");
+    }
+    // Groups that do not fit the molecules.
+    let mtop = with(&[[0, 0, 1]]);
+    let mut groups = groupings(&mtop).unwrap().unwrap();
+    assert!(max_radius(&mtop, &groups, 300.0).is_ok());
+    groups[0].push(1);
+    assert!(max_radius(&mtop, &groups, 300.0).is_err());
+    assert!(max_radius(&mtop, &groups[1..], 300.0).is_err());
 }

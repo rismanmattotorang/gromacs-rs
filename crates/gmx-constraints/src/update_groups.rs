@@ -39,6 +39,7 @@
 //! `computeMaxUpdateGroupRadius`, `makeUpdateGroups`).
 
 use gmx_core::units::{BOLTZ, DEG2RAD};
+use gmx_core::{GmxError, GmxResult};
 use gmx_topology::ifunc::ALL_INTERACTION_FUNCTIONS;
 use gmx_topology::{IParams, InteractionFunction as F, InteractionList, MolType, Mtop, category};
 
@@ -89,7 +90,9 @@ fn has_incompatible_vsites(molecule: &MolType, iparams: &[IParams]) -> bool {
             let Some(IParams::VirtualSite { a, b, .. }) = iparams.get(site[0] as usize) else {
                 return true;
             };
-            let (least, sum) = if f == F::VirtualSite2 { (*a, *a) } else { (a.min(*b), a + b) };
+            // `std::min`: the first unless the second is smaller, also for NaN.
+            let least = if f != F::VirtualSite2 && *b < *a { *b } else { *a };
+            let sum = if f == F::VirtualSite2 { *a } else { a + b };
             if least < 0.0 || sum > 1.0 {
                 return true;
             }
@@ -160,6 +163,7 @@ fn detect_group(
     const SPLIT: usize = 2;
     const ORDER: usize = 3;
     const NO_CENTRE: usize = 4;
+    const ASSERTION: usize = usize::MAX;
     if !is_vsite[first as usize] && of_atom[first as usize].is_empty() {
         return Ok(1);
     }
@@ -201,6 +205,11 @@ fn detect_group(
             return Err(SPLIT);
         }
     }
+    // Upstream ends with a failed assertion here: a constraint of an atom with itself, or
+    // two constraints of the same pair.
+    if most >= with_constraints {
+        return Err(ASSERTION);
+    }
     // One atom must be constrained to all others.
     if most + 1 != with_constraints {
         return Err(NO_CENTRE);
@@ -208,20 +217,39 @@ fn detect_group(
     Ok((last - first + 1) as usize)
 }
 
+/// Whether the lists of constraints and virtual sites of a molecule name only atoms it has.
+fn check_lists(molecule: &MolType) -> GmxResult<()> {
+    let n = molecule.atoms.len();
+    for (f, list) in lists(molecule, category::CONSTRAINT | category::VIRTUAL_SITE) {
+        let stride = stride(f);
+        let whole = list.iatoms.len().is_multiple_of(stride);
+        let atoms = list.iatoms.iter().enumerate().filter(|(i, _)| i % stride != 0);
+        if !whole || atoms.into_iter().any(|(_, &a)| usize::try_from(a).map_or(true, |a| a >= n)) {
+            return Err(GmxError::InvalidInput(
+                "A constraint or virtual site with an atom that its molecule does not have".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The update groups of each molecule type as numbers of consecutive atoms, or why the
 /// system cannot have them, one of [`REASONS`] (`makeUpdateGroupingsPerMoleculeType`).
 ///
 /// # Errors
-/// The reason.
-pub fn groupings(mtop: &Mtop) -> Result<Vec<Vec<usize>>, &'static str> {
+/// [`GmxError::InvalidInput`] for lists with atoms that a molecule does not have, and for a
+/// constraint of an atom with itself or two constraints of one pair in a group, where
+/// upstream ends with a failed assertion.
+pub fn groupings(mtop: &Mtop) -> GmxResult<Result<Vec<Vec<usize>>, &'static str>> {
     let iparams = &mtop.ffparams.iparams;
     let mut all = Vec::with_capacity(mtop.moltype.len());
     for molecule in &mtop.moltype {
+        check_lists(molecule)?;
         if has_flexible_constraints(molecule, iparams) {
-            return Err(REASONS[0]);
+            return Ok(Err(REASONS[0]));
         }
         if has_incompatible_vsites(molecule, iparams) {
-            return Err(REASONS[1]);
+            return Ok(Err(REASONS[1]));
         }
         let pairs = joint_constraints(molecule);
         let natoms = molecule.atoms.len() as i32;
@@ -230,14 +258,24 @@ pub fn groupings(mtop: &Mtop) -> Result<Vec<Vec<usize>>, &'static str> {
         let mut groups = Vec::new();
         let mut first = 0;
         while first < natoms {
-            let size = detect_group(first, molecule, &is_vsite, &of_atom, &pairs)
-                .map_err(|reason| REASONS[reason])?;
+            let size = match detect_group(first, molecule, &is_vsite, &of_atom, &pairs) {
+                Ok(size) => size,
+                Err(reason) => {
+                    let Some(reason) = REASONS.get(reason) else {
+                        return Err(GmxError::InvalidInput(
+                            "A constraint of an atom with itself, or two of one pair of atoms"
+                                .into(),
+                        ));
+                    };
+                    return Ok(Err(reason));
+                }
+            };
             groups.push(size);
             first += size as i32;
         }
         all.push(groups);
     }
-    Ok(all)
+    Ok(Ok(all))
 }
 
 /// The radius of a group of a central atom with 2 or 3 partners at one constraint length
@@ -412,21 +450,38 @@ fn max_radius_of(
 /// The largest distance of an atom from the centre of geometry of its group, for groups
 /// from [`groupings`] (`computeMaxUpdateGroupRadius`). The temperature widens groups whose
 /// shape depends on angles; negative for one that is not known.
-#[must_use]
-pub fn max_radius(mtop: &Mtop, groupings: &[Vec<usize>], temperature: f32) -> f32 {
+///
+/// # Errors
+/// [`GmxError::InvalidInput`] for groups that do not fit the molecule types.
+pub fn max_radius(mtop: &Mtop, groupings: &[Vec<usize>], temperature: f32) -> GmxResult<f32> {
     let iparams = &mtop.ffparams.iparams;
-    mtop.moltype
+    let fits = |(molecule, groups): (&MolType, &Vec<usize>)| {
+        groups.iter().sum::<usize>() == molecule.atoms.len()
+    };
+    if groupings.len() != mtop.moltype.len() || !mtop.moltype.iter().zip(groupings).all(fits) {
+        return Err(GmxError::InvalidInput(
+            "The update groups do not fit the molecule types".into(),
+        ));
+    }
+    for molecule in &mtop.moltype {
+        check_lists(molecule)?;
+    }
+    Ok(mtop
+        .moltype
         .iter()
         .zip(groupings)
         .map(|(molecule, groups)| max_radius_of(molecule, iparams, groups, temperature))
-        .fold(0.0, f32::max)
+        .fold(0.0, f32::max))
 }
 
 /// `systemHasConstraintsOrVsites`
 #[must_use]
 pub fn has_constraints_or_vsites(mtop: &Mtop) -> bool {
+    // Of the molecule types that blocks use, and between molecules.
     let flags = category::CONSTRAINT | category::VIRTUAL_SITE;
-    mtop.moltype.iter().any(|molecule| lists(molecule, flags).next().is_some())
+    mtop.interaction_lists().any(|(lists, _)| {
+        ALL_INTERACTION_FUNCTIONS.iter().any(|f| f.is(flags) && !lists[*f].iatoms.is_empty())
+    })
 }
 
 /// What decides whether groups that can be made are used (`makeUpdateGroups`).

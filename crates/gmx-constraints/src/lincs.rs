@@ -573,13 +573,19 @@ pub fn constraint_range(mtop: &Mtop, settings: &RangeSettings) -> GmxResult<f32>
             if settings.dynamics {
                 let steps = settings.init_step.wrapping_add(settings.nsteps);
                 let last = (settings.init_lambda + steps as f64 * settings.delta_lambda) as f32;
-                range = range.max((1.0 - last) * a + last * b);
+                // `std::max`, which keeps a first value that is not a number.
+                let end = (1.0 - last) * a + last * b;
+                if range < end {
+                    range = end;
+                }
             }
             range
         } else {
             a
         };
-        longest = longest.max(range);
+        if longest < range {
+            longest = range;
+        }
     }
     Ok(longest)
 }

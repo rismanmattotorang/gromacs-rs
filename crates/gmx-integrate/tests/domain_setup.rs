@@ -67,7 +67,8 @@ fn the_set_up_is_that_of_upstream() {
             refused += 1;
             continue;
         }
-        let system = domain_system(mtop, ir, x, &b, &Options::default(), false).expect(&what);
+        let system =
+            domain_system(mtop, ir, x, &b, &Options::default(), false, false).expect(&what);
         // The reference has the log from the start of the decomposition on; what is said
         // before about update groups that are not used is not in it.
         let start = system

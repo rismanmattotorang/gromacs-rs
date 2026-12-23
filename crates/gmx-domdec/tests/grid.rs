@@ -175,7 +175,9 @@ fn the_parts() {
     let mut log = Vec::new();
     // Pressure coupling scales the box: 5 % more. One rank has no limit of its own.
     let limit = cell_size_limit(false, 0.8, ir, 0.4, 4, &mut log).unwrap();
-    assert_eq!(limit, 0.4 * 1.05);
+    // In double precision, as upstream's constant.
+    assert_eq!(limit, (f64::from(0.4_f32) * 1.05) as f32);
+    assert_ne!(limit, 0.4_f32 * 1.05_f32);
     assert_eq!(
         log,
         ["To account for pressure scaling, scaling the initial minimum size with 1.05"]
@@ -252,4 +254,37 @@ fn the_parts() {
             "The maximum allowed number of cells is: X 8 Y 10 Z 1"
         ]
     );
+}
+
+/// A system without periodicity whose atoms all have the same x has no extent there, and
+/// the cost of cutting it along x is not a number. Upstream takes only costs that are at
+/// least zero, so the grid is cut along another dimension.
+#[test]
+fn a_cost_that_is_not_a_number_is_not_chosen() {
+    let input = tpr::read_file(refdata::path("ranks/argon.tpr")).unwrap();
+    let (mut ir, mtop) = (input.ir.unwrap(), input.mtop.unwrap());
+    ir.pbc_type = 1;
+    let b = input.state.box_;
+    let mut x = input.state.x.unwrap();
+    for (i, x) in x.iter_mut().enumerate() {
+        x[0] = 0.3;
+        // Spread along z more than along y.
+        x[2] = i as f32 * 0.01;
+    }
+    let cell = UnitCell::new(&ir, &b, None, &x).unwrap();
+    assert!(cell.box_size[0].is_nan() || cell.box_size[0] == 0.0, "{:?}", cell.box_size);
+    let grid_input = GridInput {
+        ir: &ir,
+        box_: &b,
+        cell: &cell,
+        natoms: i64::from(mtop.natoms),
+        limit: 0.2,
+        cutoff: 0.9,
+        bonded_distances: 0.0,
+        pme_ranks: 0,
+    };
+    let mut log = Vec::new();
+    let grid = optimize_cells(&grid_input, 2, &mut log).unwrap();
+    assert_eq!(grid[0], 1, "{grid:?}");
+    assert_eq!(grid.iter().product::<i32>(), 2);
 }
