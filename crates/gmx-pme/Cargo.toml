@@ -12,6 +12,7 @@ authors.workspace = true
 layer = 1
 
 [dependencies]
+gmx-accel.workspace = true
 gmx-core.workspace = true
 gmx-parallel.workspace = true
 gmx-simd.workspace = true

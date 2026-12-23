@@ -1518,6 +1518,15 @@ tests = ["crates/gmx-oracle/tests/differential_super_clusters.rs", "crates/gmx-n
 note = "Ewald energies T1, because of the error function; not used in runs, it is what kernels on a card are checked with"
 
 [[item]]
+rust = "crates/gmx-pme/src/gpu.rs"
+upstream = ["src/gromacs/ewald/pme_spread.cu", "src/gromacs/ewald/pme_gpu_calculate_splines.cuh", "src/gromacs/ewald/pme_solve.cu", "src/gromacs/ewald/pme_gather.cu", "src/gromacs/ewald/pme_gpu_internal.cpp"]
+symbols = ["pme_spline_and_spread_kernel", "calculate_splines", "spread_charges", "pme_solve_kernel", "pme_gather_kernel"]
+tolerance = "T1"
+status = "verified"
+tests = ["crates/gmx-pme/tests/gpu.rs"]
+note = "kernels in src/gpu/*.wgsl and transforms written by gpu.rs; checked on a software device, speed on cards not measured"
+
+[[item]]
 rust = "crates/gmx-nbnxm/src/gpu.rs"
 upstream = ["src/gromacs/nbnxm/cuda/nbnxm_cuda_kernel.cuh", "src/gromacs/nbnxm/cuda/nbnxm_cuda_kernel_pruneonly.cuh", "src/gromacs/nbnxm/cuda/nbnxm_cuda_kernel_utils.cuh", "src/gromacs/nbnxm/nbnxm_gpu_data_mgmt.cpp"]
 symbols = ["nbnxm_kernel", "nbnxm_kernel_prune_cuda", "pmecorrF", "calculate_force_switch_Fr", "calculate_potential_switch_Fr", "calculate_lj_ewald_comb_geom_F", "calculate_lj_ewald_comb_LB_F_E", "gpu_init_pairlist", "gpu_init_atomdata"]

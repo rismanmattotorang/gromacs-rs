@@ -112,6 +112,11 @@ impl Pme {
         })
     }
 
+    /// The grid, the order of the splines and their moduli.
+    pub(crate) fn setup(&self) -> ([usize; 3], usize, &[Vec<f32>; 3]) {
+        (self.n, self.order, &self.moduli)
+    }
+
     /// Uses these threads from now on. Their number does not change results.
     pub fn set_team(&mut self, team: &Arc<Team>) {
         self.team = Arc::clone(team);

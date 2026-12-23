@@ -371,6 +371,32 @@ fn grid_coordinates(p: &RVec, cell: &UnitCell, n: [usize; 3]) -> [f32; 3] {
     ]
 }
 
+/// The coordinates of atoms in grid points with their charges, for a card.
+///
+/// # Errors
+/// `Range` for an atom more than two unit cells away from the box, or without a finite
+/// position.
+pub(crate) fn coordinates(
+    x: &[RVec],
+    charge: &[f32],
+    cell: &UnitCell,
+    n: [usize; 3],
+) -> GmxResult<Vec<[f32; 4]>> {
+    let ends = n.map(|n| (NUM_CELLS * n) as f32);
+    x.iter()
+        .zip(charge)
+        .enumerate()
+        .map(|(atom, (x, &q))| {
+            let t = grid_coordinates(x, cell, n);
+            if t.iter().zip(ends).all(|(t, end)| *t >= 0.0 && *t < end) {
+                Ok([t[0], t[1], t[2], q])
+            } else {
+                Err(too_far(atom))
+            }
+        })
+        .collect()
+}
+
 /// Atoms sorted by slabs of the grid in x, in their own order within a slab.
 ///
 /// A slab is as wide as splines reach into the next one, so that threads can work on every

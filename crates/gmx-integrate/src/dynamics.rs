@@ -596,6 +596,8 @@ pub struct DynamicsOptions {
     /// The number of the graphics card for short-range forces ([`ForceCalculator::use_gpu`]),
     /// if they are not to be computed by the processor.
     pub gpu: Option<usize>,
+    /// Whether that card computes PME, too ([`ForceCalculator::use_gpu_for_pme`]).
+    pub pme_on_gpu: bool,
     /// Shorter pair lists between searches with these kernels ([`crate::list_tuning::list_setup`]).
     pub dynamic_pruning: bool,
     /// Number of threads, or 0 for as many as the processor has. It does not change results.
@@ -611,6 +613,7 @@ impl Default for DynamicsOptions {
             wall_tables: Vec::new(),
             vector_kernel: false,
             gpu: None,
+            pme_on_gpu: false,
             dynamic_pruning: true,
             threads: 1,
         }
@@ -809,7 +812,11 @@ impl<'a> Dynamics<'a> {
         forces.set_team(&team);
         let mut pair_lists = String::new();
         let clusters = if let Some(id) = options.gpu {
-            forces.use_gpu(&Device::open(id)?)?;
+            let device = Device::open(id)?;
+            forces.use_gpu(&device)?;
+            if options.pme_on_gpu {
+                forces.use_gpu_for_pme(&device)?;
+            }
             Some(list_tuning::GPU_CLUSTERS)
         } else {
             let there = forces.use_vector_kernel(options.vector_kernel)?;

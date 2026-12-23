@@ -81,6 +81,28 @@ pub fn devices() -> Vec<DeviceInfo> {
     adapters().iter().enumerate().map(|(id, a)| describe(id, a)).collect()
 }
 
+/// A function in WGSL, `add_to_` and the name of a buffer, that adds to a number in it which
+/// others add to as well. The buffer has elements `atomic<f32>` if the card is to add them
+/// itself ([`Device::adds_floats`]), or `atomic<u32>` with the bits of the numbers.
+#[must_use]
+pub fn addition(to: &str, native: bool) -> String {
+    if native {
+        return format!("fn add_to_{to}(at: u32, v: f32) {{ atomicAdd(&{to}[at], v); }}\n");
+    }
+    format!(
+        "fn add_to_{to}(at: u32, v: f32) {{
+            if (v == 0.0) {{ return; }}
+            var old = atomicLoad(&{to}[at]);
+            loop {{
+                let sum = bitcast<u32>(bitcast<f32>(old) + v);
+                let r = atomicCompareExchangeWeak(&{to}[at], old, sum);
+                if (r.exchanged) {{ break; }}
+                old = r.old_value;
+            }}
+        }}\n"
+    )
+}
+
 /// A card that is ready for work.
 #[derive(Debug, Clone)]
 pub struct Device {
@@ -313,7 +335,8 @@ impl Device {
                 entry_point: Some(entry),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants,
-                    ..Default::default()
+                    // Kernels write to the memory of a workgroup before they read it.
+                    zero_initialize_workgroup_memory: false,
                 },
                 cache: None,
             });

@@ -66,9 +66,9 @@ pub struct MeshOutput {
 
 /// Sums over the grid; the virial as xx, xy, xz, yy, yz, zz.
 #[derive(Default)]
-struct Sums {
-    energy: f64,
-    virial: [f64; 6],
+pub(crate) struct Sums {
+    pub(crate) energy: f64,
+    pub(crate) virial: [f64; 6],
 }
 
 impl Sums {
@@ -85,7 +85,7 @@ impl Sums {
         }
     }
 
-    fn output(&self) -> MeshOutput {
+    pub(crate) fn output(&self) -> MeshOutput {
         let [xx, xy, xz, yy, yz, zz] = self.virial.map(|v| 0.25 * v);
         MeshOutput { energy: 0.5 * self.energy, virial: [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]] }
     }

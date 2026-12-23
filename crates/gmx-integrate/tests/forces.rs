@@ -474,6 +474,7 @@ fn a_card_gives_the_same_forces() {
     for name in [
         "spc216-pme",
         "spc216-rf",
+        "alanine-field",
         "spc216-ljpme",
         "spc216-ljpme-lb",
         "runs/md-shake",
@@ -483,12 +484,16 @@ fn a_card_gives_the_same_forces() {
         "villin-pme",
     ] {
         let s = system(name);
+        let with_pme = ["spc216-pme", "alanine-field", "runs/md-walls"].contains(&name);
         let run = |card: Option<&gmx_accel::Device>, pruning: Option<Pruning>| {
             let mut g = Gen::new(0x5701);
             let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
             match card {
                 Some(card) => c.use_gpu(card).unwrap_or_else(|e| panic!("{name}: {e}")),
                 None => assert!(c.use_vector_kernel(true).unwrap() || name == "spc216-ljpme-lb"),
+            }
+            if let Some(card) = card.filter(|_| with_pme && pruning.is_some()) {
+                c.use_gpu_for_pme(card).unwrap();
             }
             c.set_pruning(pruning).unwrap();
             let (mut e, mut out) =
@@ -535,8 +540,15 @@ fn a_card_gives_the_same_forces() {
     };
     assert!(matches!(refused("runs/fep-coul"), GmxError::NotImplemented(_)));
     assert!(matches!(refused("runs/md-groups"), GmxError::InconsistentInput(_)));
+    for name in ["spc216-rf", "spc216-ljpme"] {
+        let s = system(name);
+        let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+        c.use_gpu(&card).unwrap();
+        assert!(matches!(c.use_gpu_for_pme(&card), Err(GmxError::InconsistentInput(_))));
+    }
     let s = system("spc216-pme");
     let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+    assert!(matches!(c.use_gpu_for_pme(&card), Err(GmxError::InconsistentInput(_))));
     c.use_gpu(&card).unwrap();
     let (mut e, mut out) = (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
     let step = ForceStep { search: false, ..ALL };

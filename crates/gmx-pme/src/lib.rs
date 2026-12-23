@@ -6,11 +6,14 @@
 //! * [`ewald`] — the plain Ewald sum, and the corrections for a net charge, the surface
 //!   dipole and slabs.
 //!
-//! One rank and one thread. The steps follow the scalar code of GROMACS.
+//! * [`gpu`] — PME for charges on a graphics card.
+//!
+//! One rank. The steps follow the scalar code of GROMACS.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod ewald;
+pub mod gpu;
 pub mod grid;
 pub mod pme;
 pub mod solve;

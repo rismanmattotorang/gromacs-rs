@@ -61,7 +61,7 @@
 //! * A cut-off with parameters from a combination rule has no kernel of its own: the matrix
 //!   of all pairs of types gives the same forces.
 
-use gmx_accel::{Access, Buffer, Device, Event, Kernel, Readback};
+use gmx_accel::{Access, Buffer, Device, Event, Kernel, Readback, addition};
 use gmx_core::pbc::NUM_SHIFT_VECTORS;
 use gmx_core::{GmxError, GmxResult, RVec};
 
@@ -82,25 +82,6 @@ const SUMS: usize = 5;
 const PARAMETERS: usize = 28;
 const NUM_BINS: usize = 25;
 const PRUNE2: usize = 27;
-
-/// The part of the kernel that adds to a number which others add to as well.
-fn addition(to: &str, native: bool) -> String {
-    if native {
-        return format!("fn add_to_{to}(at: u32, v: f32) {{ atomicAdd(&{to}[at], v); }}\n");
-    }
-    format!(
-        "fn add_to_{to}(at: u32, v: f32) {{
-            if (v == 0.0) {{ return; }}
-            var old = atomicLoad(&{to}[at]);
-            loop {{
-                let sum = bitcast<u32>(bitcast<f32>(old) + v);
-                let r = atomicCompareExchangeWeak(&{to}[at], old, sum);
-                if (r.exchanged) {{ break; }}
-                old = r.old_value;
-            }}
-        }}\n"
-    )
-}
 
 /// Short-range forces on a card.
 #[derive(Debug)]

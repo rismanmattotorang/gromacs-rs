@@ -45,9 +45,9 @@
 //! The interval between searches for pairs and the cut-off of the pair list are chosen anew
 //! ([`gmx_integrate::list_tuning`]), with the clusters of the kernel that is used.
 //!
-//! One process computes everything, with short-range forces on a graphics card if `-nb gpu` asks
-//! for it. Then runs are not reproducible to the last bit. `-nb auto` stays with the processor,
-//! unlike upstream, until it is known on which cards that is slower. Options that ask for what
+//! One process computes everything, with short-range forces and PME on a graphics card if `-nb gpu`
+//! and `-pme gpu` ask for it. Then runs are not reproducible to the last bit. `auto` stays with the processor, unlike
+//! upstream, until it is known on which cards that is slower. Options that ask for what
 //! is not there are refused.
 //!
 //! SIGINT and SIGTERM end the run at the next search for pairs, a second signal at the next
@@ -136,7 +136,7 @@ const OPTIONS: [Opt; 34] = [
     },
     Opt { name: "nb", kind: Kind::Value(Some("auto")), help: "auto, cpu or gpu" },
     Opt { name: "gpu_id", kind: Kind::Value(None), help: "number of the graphics card" },
-    Opt { name: "pme", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
+    Opt { name: "pme", kind: Kind::Value(Some("auto")), help: "auto, cpu or gpu" },
     Opt { name: "bonded", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
     Opt { name: "update", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
     Opt {
@@ -633,7 +633,7 @@ fn check_hardware(options: &Options) -> GmxResult<()> {
     for name in ["nb", "pme", "bonded", "update"] {
         match options.value(name) {
             Some("auto" | "cpu") => {}
-            Some("gpu") if name == "nb" => {}
+            Some("gpu") if name == "nb" || name == "pme" => {}
             Some("gpu") => return Err(GmxError::NotImplemented(format!("GPUs (-{name} gpu)"))),
             _ => return Err(invalid(format!("option '-{name}' takes auto, cpu or gpu"))),
         }
@@ -677,6 +677,18 @@ fn wanted_card(options: &Options, ir: &InputRec) -> GmxResult<Option<DeviceInfo>
         return Err(mismatch(format!("there is no graphics card {id}, but {}", known.join(", "))));
     }
     Ok(Some(cards.swap_remove(id)))
+}
+
+/// Whether PME is wanted on the card, too (`decideWhetherToUseGpusForPme`). What systems it is
+/// possible for is checked with the forces.
+fn wants_pme_on_card(options: &Options, card: bool) -> GmxResult<bool> {
+    let wanted = options.value("pme") == Some("gpu");
+    if wanted && !card {
+        return Err(mismatch(
+            "PME on a graphics card (-pme gpu) needs short-range forces there, too (-nb gpu)",
+        ));
+    }
+    Ok(wanted)
 }
 
 /// The checkpoint to go on from, and whether in the same files (`chooseStartingBehavior`).
@@ -884,6 +896,7 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         .iter()
         .all(|name| std::env::var_os(name).is_none());
     let card = wanted_card(&options, &ir)?;
+    let pme_on_gpu = wants_pme_on_card(&options, card.is_some())?;
     let clusters = if card.is_some() { GPU_CLUSTERS } else { clusters(&ir, vector_kernel) };
     let tuning = match (&mut continuation, &input.state.x) {
         (Some(c), _) => c.tune_pair_list(&mtop, interval, clusters)?,
@@ -931,6 +944,7 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         wall_tables,
         vector_kernel,
         gpu: card.as_ref().map(|c| c.id),
+        pme_on_gpu,
         dynamic_pruning: std::env::var_os("GMX_DISABLE_DYNAMICPRUNING").is_none(),
         threads,
         ..DynamicsOptions::default()
@@ -1058,8 +1072,11 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
     ))?;
     if let Some(card) = &card {
         let on = format!(
-            "Short-range forces are computed on card {}: {} ({})\n\n",
-            card.id, card.name, card.interface
+            "Short-range forces{} are computed on card {}: {} ({})\n\n",
+            if pme_on_gpu { " and PME" } else { "" },
+            card.id,
+            card.name,
+            card.interface
         );
         files.log(&on)?;
         say(files.messages, &on)?;

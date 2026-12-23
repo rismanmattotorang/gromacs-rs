@@ -16,6 +16,8 @@ use gmx_nbnxm::kernel_ref::{KernelOutput, LjParameters};
 use gmx_nbnxm::super_grid::SuperClusterGrid;
 use gmx_nbnxm::super_list::{SuperClusterPairList, super_cluster_pair_list};
 use gmx_parallel::Team;
+use gmx_pme::Pme;
+use gmx_pme::gpu::{GpuPme, Running as RunningPme};
 use gmx_topology::ListOfLists;
 
 use crate::list_tuning::Pruning;
@@ -37,6 +39,8 @@ pub(super) struct GpuPath {
     list: SuperClusterPairList,
     /// None before the first search. The number says how many steps the list has been used for.
     grid: Option<(SuperClusterGrid, i32)>,
+    /// PME for the charges, if it runs on the card too.
+    pub(super) pme: Option<GpuPme>,
 }
 
 /// The parameters with one more type, which has no interactions.
@@ -63,7 +67,13 @@ impl GpuPath {
             filler: lj.num_types() as u32,
             list: SuperClusterPairList::default(),
             grid: None,
+            pme: None,
         })
+    }
+
+    pub(super) fn use_pme(&mut self, device: &Device, pme: &Pme) -> GmxResult<()> {
+        self.pme = Some(GpuPme::new(device, pme)?);
+        Ok(())
     }
 
     /// Makes a search necessary.
@@ -91,7 +101,13 @@ impl GpuPath {
     }
 
     /// Lets the card begin.
-    pub(super) fn start(&mut self, x: &[RVec], b: &Matrix3, sums: bool) -> GmxResult<OnCard<'_>> {
+    pub(super) fn start(
+        &mut self,
+        x: &[RVec],
+        b: &Matrix3,
+        sums: bool,
+        charges: &Charges<'_>,
+    ) -> GmxResult<(OnCard<'_>, Option<RunningPme<'_>>)> {
         let (grid, age) = self.grid.as_mut().ok_or_else(|| {
             GmxError::InconsistentInput("the first step needs a pair search".to_owned())
         })?;
@@ -104,8 +120,20 @@ impl GpuPath {
             }
             *age += 1;
         }
-        Ok(OnCard { running: self.kernel.start(grid.xq(), &shifts, sums)?, grid })
+        let running = self.kernel.start(grid.xq(), &shifts, sums)?;
+        let Charges { q, b, beta, epsilon_r } = *charges;
+        let pme = self.pme.as_mut().map(|pme| pme.start(x, q, &b, beta, epsilon_r, sums));
+        Ok((OnCard { running, grid }, pme.transpose()?))
     }
+}
+
+/// What PME needs next to the positions.
+pub(super) struct Charges<'a> {
+    pub(super) q: &'a [f32],
+    /// The box, longer than that of the atoms between walls.
+    pub(super) b: Matrix3,
+    pub(super) beta: f32,
+    pub(super) epsilon_r: f32,
 }
 
 /// Forces that are on their way.

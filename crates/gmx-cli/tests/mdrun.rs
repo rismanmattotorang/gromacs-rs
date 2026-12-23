@@ -346,6 +346,14 @@ fn what_cannot_be_done_is_refused_before_files_change() {
         let error = dir.mdrun(name, "-nb gpu").unwrap_err();
         assert!(error.contains(why) && dir.names().is_empty(), "{name}: {error}");
     }
+    // The first runs into missing short-range forces, the others may find no card.
+    for (name, more) in [
+        ("md-nve", "-pme gpu"),
+        ("md-shake", "-nb gpu -pme gpu"),
+        ("md-p3m-ljpme", "-nb gpu -pme gpu"),
+    ] {
+        assert!(dir.mdrun(name, more).is_err() && dir.names().is_empty(), "{name}");
+    }
     assert!(dir.mdrun("missing", "").unwrap_err().contains("missing.tpr"));
     let help = dir.mdrun("md-vrescale", "-h").unwrap();
     assert!(help.contains("-deffnm") && dir.names().is_empty());
@@ -521,17 +529,24 @@ fn a_card_gives_the_same_run() {
     let dir = Scratch::new("card");
     for (name, more) in [
         ("md-nve", ""),
-        ("vv-nve", ""),
+        ("md-nve", "-pme gpu"),
+        ("vv-nve", "-pme gpu"),
         ("md-tilted", ""),
         ("md-walls", ""),
         ("../tpr/villin-pme", "-nsteps 40 -nstlist 40"),
+        ("../tpr/villin-pme", "-nsteps 40 -nstlist 40 -pme gpu"),
     ] {
         let mut potentials = Vec::new();
-        for (kind, on) in [("cpu", "-nb cpu"), ("gpu", "-nb gpu -gpu_id 0")] {
+        let without = more.replace("-pme gpu", "");
+        for (kind, on, more) in
+            [("cpu", "-nb cpu", without.as_str()), ("gpu", "-nb gpu -gpu_id 0", more)]
+        {
             dir.mdrun(name, &format!("{on} {more} -deffnm {kind}")).unwrap();
             let log = dir.log(&format!("{kind}.log"));
             assert_eq!(log.contains("Using GPU 8x8 nonbonded"), kind == "gpu", "{name}");
             assert_eq!(log.contains("computed on card 0: "), kind == "gpu", "{name}");
+            let pme = kind == "gpu" && more.contains("-pme gpu");
+            assert_eq!(log.contains("forces and PME are"), pme, "{name}");
             if name.contains("villin") && kind == "gpu" {
                 assert!(log.contains("Using a dual 8x4 pair-list setup"), "{log}");
             }

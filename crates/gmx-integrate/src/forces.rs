@@ -103,6 +103,7 @@ use gmx_pme::ewald::{
     DipoleSettings, Geometry, charge_correction_perturbed, dipole_correction,
     dipole_correction_perturbed, ewald_reciprocal, ewald_reciprocal_perturbed,
 };
+use gmx_pme::gpu::Running as RunningPme;
 use gmx_pme::pme::{Pme, lj_coefficients};
 use gmx_pme::solve::MeshOutput;
 use gmx_topology::mtop::AtomGroupType;
@@ -126,7 +127,7 @@ use crate::walls::{WallOutput, Walls};
 mod free_energy;
 mod gpu;
 use free_energy::Perturbation;
-use gpu::GpuPath;
+use gpu::{Charges, GpuPath};
 
 const COULOMB: usize = LambdaComponent::Coulomb as usize;
 const VDW: usize = LambdaComponent::VanDerWaals as usize;
@@ -805,6 +806,28 @@ impl ForceCalculator {
         Ok(())
     }
 
+    /// Computes the grid part of PME for charges on the graphics card, too, after
+    /// [`Self::use_gpu`].
+    ///
+    /// # Errors
+    /// `InconsistentInput` without short-range forces on the card, without PME for charges, or
+    /// with PME for Lennard-Jones interactions; those of [`GpuPme::new`](gmx_pme::gpu::GpuPme::new).
+    pub fn use_gpu_for_pme(&mut self, device: &Device) -> GmxResult<()> {
+        let refused = |why: &str| Err(GmxError::InconsistentInput(format!("PME on a card: {why}")));
+        let Some(gpu) = &mut self.gpu else {
+            return refused("short-range forces must be computed there, too");
+        };
+        let Some(LongRange::Pme(pme)) = &self.long_range else {
+            return refused("the system has no PME");
+        };
+        if self.constants.vdw.type_ == VdwType::Pme
+            || self.constants.coulomb.type_ != CoulombType::Ewald
+        {
+            return refused("Lennard-Jones interactions on a grid are not possible");
+        }
+        gpu.use_pme(device, pme)
+    }
+
     /// Uses a shorter list for some steps at a time, which is taken out of that of the search
     /// (dynamic pruning), or not. The reference kernel does not do it.
     ///
@@ -924,9 +947,22 @@ impl ForceCalculator {
         out: &mut StepForces,
     ) -> GmxResult<()> {
         let n = self.charge.len();
-        let on_card = {
+        let (on_card, pme) = {
             let _time = gpu.as_ref().map(|_| self.cycles.start(Counter::LaunchGpu));
-            gpu.map(|gpu| gpu.start(x, b, step.energy || step.virial)).transpose()?
+            let charges = Charges {
+                q: &self.charge,
+                b: self.long_range_box(b),
+                beta: self.constants.coulomb.ewald_coeff,
+                epsilon_r: self.epsilon_r,
+            };
+            let sums = step.energy || step.virial;
+            match gpu {
+                Some(gpu) => {
+                    let (pairs, pme) = gpu.start(x, b, sums, &charges)?;
+                    (Some(pairs), pme)
+                }
+                None => (None, None),
+            }
         };
         let time = self.cycles.start(Counter::Force);
         out.virial = [[0.0; 3]; 3];
@@ -1013,7 +1049,7 @@ impl ForceCalculator {
         }
         {
             let f = if apart { &mut direct } else { &mut out.f };
-            self.long_range_forces(step, b, x, &dipoles, f, &mut direct_virial, energies)?;
+            self.long_range_forces(step, b, x, &dipoles, pme, f, &mut direct_virial, energies)?;
             drop(time);
             self.apply_field(t, f);
             if let Some(pull) = self.pull.as_mut().filter(|p| p.has_potential()) {
@@ -1335,7 +1371,17 @@ impl ForceCalculator {
         }
     }
 
-    /// `CpuPpLongRangeNonbondeds::calculate`.
+    /// The box of long-range interactions, which walls make longer.
+    fn long_range_box(&self, b: &Matrix3) -> Matrix3 {
+        let mut long_box = *b;
+        if let Some(scale) = self.ewald_box_scale {
+            long_box[2].iter_mut().for_each(|c| *c *= scale);
+        }
+        long_box
+    }
+
+    /// `CpuPpLongRangeNonbondeds::calculate`. `on_card` are the forces of the grid for charges, if
+    /// a card computes them.
     #[allow(clippy::too_many_arguments)]
     fn long_range_forces(
         &self,
@@ -1343,15 +1389,13 @@ impl ForceCalculator {
         b: &Matrix3,
         x: &[RVec],
         dipoles: &[RVec; 2],
+        on_card: Option<RunningPme<'_>>,
         f: &mut [RVec],
         virial: &mut Matrix3,
         energies: &mut EnergyData,
     ) -> GmxResult<()> {
         let Some(long_range) = &self.long_range else { return Ok(()) };
-        let mut long_box = *b;
-        if let Some(scale) = self.ewald_box_scale {
-            long_box[2].iter_mut().for_each(|c| *c *= scale);
-        }
+        let long_box = self.long_range_box(b);
         let (coulomb, vdw) = (&self.constants.coulomb, &self.constants.vdw);
         let wanted = step.energy || step.virial;
         let mut add_virial = |v: [[f64; 3]; 3]| {
@@ -1420,6 +1464,14 @@ impl ForceCalculator {
                 mesh = energy;
                 dvdl[0] += slope;
                 add_virial(v.map(|row| row.map(f64::from)));
+            }
+            LongRange::Pme(_) if on_card.is_some() => {
+                let Some(on_card) = on_card else { return Ok(()) };
+                let mut states = MeshStates::new(1, lambda_q, wanted);
+                states.next_state();
+                states.add(on_card.finish(f)?);
+                mesh = states.energy();
+                add_virial(states.virial);
             }
             LongRange::Pme(pme) => {
                 let atoms = pme.place(x, &long_box)?;
