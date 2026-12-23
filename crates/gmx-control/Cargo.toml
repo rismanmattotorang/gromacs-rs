@@ -15,6 +15,10 @@ layer = 5
 [dependencies]
 gmx-core.workspace = true
 gmx-io.workspace = true
+gmx-analysis.workspace = true
+gmx-select.workspace = true
+gmx-topology.workspace = true
+gmx-workflows.workspace = true
 gmx-simd.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
@@ -30,8 +34,16 @@ ureq = { version = "3", default-features = false }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "process"] }
 
+[features]
+# Serves the Studio bundle from `apps/gmx-studio/ui/dist`, which must be built first
+# (`cargo xtask ui build`). Off by default so that a server builds without Node.
+studio = []
+
 [dev-dependencies]
 gmx-testkit.workspace = true
+# Test-only: the TypeScript types of the front end are generated from these Rust types,
+# so a change here that the front end does not follow fails `cargo xtask ui check`.
+ts-rs = "12.0.1"
 
 [lints]
 workspace = true

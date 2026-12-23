@@ -15,6 +15,14 @@
 //! | POST | `/v1/jobs/{id}/fork` | [`Fork`] | [`Job`]: a new one from the last checkpoint |
 //! | GET | `/v1/jobs/{id}/events?after=STEP` | | server-sent events, each an [`Event`] |
 //! | GET | `/v1/jobs/{id}/frames?from=&to=&stride=` | | frames ([`FRAME_MAGIC`]) |
+//! | POST | `/v1/select` | [`NewSelection`] | [`Selected`] |
+//! | GET | `/v1/select/vocabulary` | | `[`[`Word`]`]` |
+//! | GET | `/v1/jobs/{id}/report` | | the run's report: one HTML file that fetches nothing |
+//! | GET | `/v1/jobs/{id}/observables` | | `[`[`ObservedTerm`]`]`: the energy terms of the run |
+//! | GET | `/v1/packs` | | `[`[`WorkflowPack`]`]` |
+//! | POST | `/v1/workflows/plan` | [`NewPlan`] | [`WorkflowPlan`] |
+//! | GET | `/v1/analyses` | | `[`[`AnalysisKind`]`]`: what can be measured |
+//! | POST | `/v1/analyses` | [`NewAnalysis`] | [`AnalysisAnswer`] |
 //!
 //! An error is [`Problem`] with status 400, 401, 404, 409 or 500.
 
@@ -27,6 +35,7 @@ pub const FRAME_MAGIC: [u8; 4] = *b"GFR1";
 
 /// The machine and the program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub struct System {
     /// Version of the server.
     pub version: String,
@@ -46,6 +55,7 @@ pub struct System {
 
 /// A file in the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub struct Artefact {
     /// BLAKE3 hash of the content, 64 hexadecimal digits.
     pub hash: String,
@@ -56,6 +66,7 @@ pub struct Artefact {
 /// A request to run something.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub struct NewJob {
     /// What people call it.
     pub name: String,
@@ -72,6 +83,7 @@ pub struct NewJob {
 /// A request to go on from the last checkpoint of a job as a new one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub struct Fork {
     /// Name; that of the first job if missing.
     #[serde(default)]
@@ -87,6 +99,7 @@ pub struct Fork {
 /// Where a job is on its way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub enum JobState {
     /// It waits for its turn.
     Queued,
@@ -140,6 +153,7 @@ impl JobState {
 
 /// A file that a job wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub struct Output {
     /// Its name.
     pub name: String,
@@ -150,6 +164,7 @@ pub struct Output {
 
 /// A job. Times are seconds since 1970.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub struct Job {
     /// Its number.
     pub id: i64,
@@ -185,6 +200,7 @@ pub struct Job {
 
 /// An energy, temperature or pressure.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub struct Term {
     /// Its name in the energy file.
     pub name: String,
@@ -197,6 +213,7 @@ pub struct Term {
 /// Something that happened in a run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub enum Event {
     /// The job is in this state now.
     State {
@@ -237,9 +254,343 @@ pub enum Event {
     },
 }
 
+/// A selection to evaluate over the system of a job or of a file in the store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct NewSelection {
+    /// The selection, in the language of [`gmx_select`].
+    pub text: String,
+    /// The job whose system it is evaluated over.
+    #[serde(default)]
+    pub job: Option<i64>,
+    /// Hash of a file in the store, when the selection is not over a job.
+    #[serde(default)]
+    pub structure: Option<String>,
+    /// Which atoms the indices count: `all` (the default) or `trajectory`, the atoms a
+    /// frame of the compressed trajectory holds.
+    #[serde(default)]
+    pub atoms: Option<String>,
+    /// First step at or after which a frame of the trajectory is taken for the
+    /// coordinates; those of the run input file if missing.
+    #[serde(default)]
+    pub frame: Option<i64>,
+    /// Most indices to answer with; the rest are left out and `truncated` says so.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// What a selection chose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct Selected {
+    /// Whether the selection could be read and answered; when not, `error` says why and
+    /// the indices are empty. A selection that is still being typed is not an error of
+    /// the request, so this answer has status 200 either way.
+    pub ok: bool,
+    /// Why it could not be read, in a sentence.
+    pub error: Option<String>,
+    /// Where in the text the trouble is, in bytes.
+    pub start: u32,
+    /// One past the last byte of the trouble.
+    pub end: u32,
+    /// How many atoms were chosen.
+    pub count: u32,
+    /// How many atoms the system has.
+    pub total: u32,
+    /// The chosen atoms, counted from 0 in the order of the system.
+    pub indices: Vec<u32>,
+    /// Whether the indices were cut short by `limit`.
+    pub truncated: bool,
+    /// What the evaluator could not answer exactly.
+    pub warnings: Vec<String>,
+}
+
+/// One word of the selection language, for completion and for help.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct Word {
+    /// The word itself.
+    pub word: String,
+    /// What kind of word it is: `class`, `property`, `number`, `operator`, `by`,
+    /// `distance` or `everything`.
+    pub kind: String,
+    /// One line on what it selects.
+    pub help: String,
+}
+
+/// A workflow pack: one of the sequences of steps the domain work is made of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct WorkflowPack {
+    /// Short identifier: `B1`, `H5`.
+    pub id: String,
+    /// What it is called.
+    pub name: String,
+    /// `cosmetics` or `healthcare`.
+    pub domain: String,
+    /// What it does.
+    pub summary: String,
+    /// What it reports.
+    pub reports: Vec<String>,
+    /// What the result does **not** mean.
+    pub caveats: Vec<String>,
+    /// Roughly what it costs.
+    pub cost: String,
+    /// The observable the pack itself was checked against.
+    pub reference: Option<String>,
+    /// Force fields, programs and data it needs.
+    pub requires: Vec<PackRequirement>,
+    /// What the person is asked, in order.
+    pub parameters: Vec<PackParameter>,
+    /// How many steps it has, before any repeat is expanded.
+    pub steps: u32,
+    /// What it needs that this build has not.
+    pub missing: Vec<String>,
+}
+
+/// Something a pack needs that is not in this program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct PackRequirement {
+    /// `forcefield`, `tool` or `data`.
+    pub kind: String,
+    /// Its name.
+    pub name: String,
+    /// What it is needed for.
+    pub why: String,
+    /// Where it comes from.
+    pub from: Option<String>,
+}
+
+/// One question a pack's wizard asks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct PackParameter {
+    /// How a step refers to it.
+    pub name: String,
+    /// `integer`, `number`, `text`, `choice`, `flag`, `atoms` or `file`.
+    pub kind: String,
+    /// The question.
+    pub label: String,
+    /// One or two lines under it.
+    pub help: Option<String>,
+    /// The answer when none is given.
+    pub default: Option<String>,
+    /// Smallest value, for a number.
+    pub min: Option<f64>,
+    /// Largest value, for a number.
+    pub max: Option<f64>,
+    /// What a choice may take.
+    pub choices: Vec<String>,
+    /// The unit, shown beside the field.
+    pub unit: Option<String>,
+}
+
+/// A request for the plan of a pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct NewPlan {
+    /// The pack: `B5`.
+    pub pack: String,
+    /// The answers, by parameter name. What is missing is taken from the defaults.
+    #[serde(default)]
+    pub answers: std::collections::BTreeMap<String, String>,
+}
+
+/// What a pack would do with those answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct WorkflowPlan {
+    /// The pack it came from.
+    pub pack: String,
+    /// Its name.
+    pub name: String,
+    /// The answers, with the defaults filled in.
+    pub answers: std::collections::BTreeMap<String, String>,
+    /// The steps, in an order that respects what comes before what.
+    pub steps: Vec<PlannedStep>,
+    /// What the plan needs and this build has not.
+    pub missing: Vec<String>,
+    /// What the result does not mean.
+    pub caveats: Vec<String>,
+    /// How many of the steps this build can run.
+    pub runnable: u32,
+}
+
+/// One step of a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct PlannedStep {
+    /// `run`, or `run.3` when the step repeats.
+    pub id: String,
+    /// The step of the pack it came from.
+    pub step: String,
+    /// What it is called.
+    pub label: String,
+    /// `build`, `prepare`, `run`, `analyse`, `report` or `manual`.
+    pub kind: String,
+    /// The steps that must be done before it.
+    pub after: Vec<String>,
+    /// What it does, in a sentence.
+    pub note: Option<String>,
+    /// Its settings, with the answers filled in.
+    pub options: std::collections::BTreeMap<String, String>,
+    /// What it needs that this build may not have.
+    pub needs: Vec<String>,
+    /// Why this build cannot run it, when it cannot.
+    pub blocked: Option<String>,
+}
+
+/// One analysis this build can run, and what it needs to be told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct AnalysisKind {
+    /// Its name in a request: `rmsd`.
+    pub id: String,
+    /// What it is called on a screen.
+    pub title: String,
+    /// What it measures, in one line.
+    pub summary: String,
+    /// Which fields of [`NewAnalysis`] beyond `selection` it uses: `second`, `axis`,
+    /// `bins`, `cutoff`.
+    pub uses: Vec<String>,
+}
+
+/// A request to measure something over the frames of a job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct NewAnalysis {
+    /// The job whose trajectory is measured.
+    pub job: i64,
+    /// What to measure: the `id` of an [`AnalysisKind`].
+    pub kind: String,
+    /// The atoms to measure, in the selection language.
+    pub selection: String,
+    /// The other group, for an analysis that needs two.
+    pub second: Option<String>,
+    /// First step to take, if not the first written.
+    pub from: Option<i64>,
+    /// Last step to take.
+    pub to: Option<i64>,
+    /// Take one frame in this many.
+    pub stride: Option<u32>,
+    /// The axis a profile is taken along: `x`, `y` or `z`.
+    pub axis: Option<String>,
+    /// How many bins a profile or a function has.
+    pub bins: Option<u32>,
+    /// How far a function reaches, in nm.
+    pub cutoff: Option<f64>,
+}
+
+/// One line of a chart, or one column of a table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct AnalysisSeries {
+    /// What it is.
+    pub name: String,
+    /// The unit of its values, or empty where there is none.
+    pub unit: String,
+    /// The values, as pairs of x and y.
+    pub points: Vec<[f64; 2]>,
+}
+
+/// What an analysis measured.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct AnalysisAnswer {
+    /// What was measured: `rmsd`.
+    pub id: String,
+    /// What it is called on a screen.
+    pub title: String,
+    /// What the x axis is.
+    pub x_name: String,
+    /// Its unit, or empty.
+    pub x_unit: String,
+    /// The lines.
+    pub series: Vec<AnalysisSeries>,
+    /// What the numbers are, and what they are not. Shown beside the chart, not hidden.
+    pub notes: Vec<String>,
+    /// How many frames it took.
+    pub frames: u32,
+    /// How many atoms the selection chose.
+    pub atoms: u32,
+    /// What the selection could not answer squarely.
+    pub warnings: Vec<String>,
+}
+
+/// One term of a run's energy file, with what it did over the run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct ObservedTerm {
+    /// Its name in the energy file.
+    pub name: String,
+    /// Its unit.
+    pub unit: String,
+    /// Time in ps and the value, thinned for a chart.
+    pub points: Vec<[f64; 2]>,
+    /// Its mean over the run.
+    pub mean: Option<f64>,
+    /// How far the last tenth sits from the tenth before it, as a fraction of its range:
+    /// a hint that it had not settled, not a test of equilibration.
+    pub drift: Option<f64>,
+    /// Whether it changed at all.
+    pub moved: bool,
+}
+
 /// Why a request failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 pub struct Problem {
     /// The reason.
     pub error: String,
+}
+
+#[cfg(test)]
+mod ts {
+    //! The front end's types are these types. `ts-rs` writes them to
+    //! `apps/gmx-studio/ui/src/api/types.ts` when this test runs with `TS_RS_EXPORT_DIR`
+    //! set, which `cargo xtask ui types` does; `cargo xtask ui check` then fails if the
+    //! checked-in file differs, so a change here that the front end does not follow
+    //! cannot pass.
+
+    use ts_rs::{Config, TS};
+
+    use super::{
+        AnalysisAnswer, AnalysisKind, AnalysisSeries, Artefact, Event, Fork, Job, JobState,
+        NewAnalysis, NewJob, NewPlan, NewSelection, ObservedTerm, Output, PackParameter,
+        PackRequirement, PlannedStep, Problem, Selected, System, Term, Word, WorkflowPack,
+        WorkflowPlan,
+    };
+
+    #[test]
+    fn export_bindings() {
+        let cfg = Config::from_env();
+        System::export_all(&cfg).unwrap();
+        Artefact::export_all(&cfg).unwrap();
+        NewJob::export_all(&cfg).unwrap();
+        Fork::export_all(&cfg).unwrap();
+        JobState::export_all(&cfg).unwrap();
+        Output::export_all(&cfg).unwrap();
+        Job::export_all(&cfg).unwrap();
+        Term::export_all(&cfg).unwrap();
+        Event::export_all(&cfg).unwrap();
+        Problem::export_all(&cfg).unwrap();
+        NewSelection::export_all(&cfg).unwrap();
+        Selected::export_all(&cfg).unwrap();
+        Word::export_all(&cfg).unwrap();
+        PackRequirement::export_all(&cfg).unwrap();
+        PackParameter::export_all(&cfg).unwrap();
+        WorkflowPack::export_all(&cfg).unwrap();
+        NewPlan::export_all(&cfg).unwrap();
+        PlannedStep::export_all(&cfg).unwrap();
+        WorkflowPlan::export_all(&cfg).unwrap();
+        AnalysisKind::export_all(&cfg).unwrap();
+        NewAnalysis::export_all(&cfg).unwrap();
+        AnalysisSeries::export_all(&cfg).unwrap();
+        AnalysisAnswer::export_all(&cfg).unwrap();
+        ObservedTerm::export_all(&cfg).unwrap();
+    }
 }

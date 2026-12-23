@@ -51,7 +51,7 @@ impl Server {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (listener, router) = runtime.block_on(async {
             let listener = server::listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-            (listener, server::router(Arc::clone(&store), runner).unwrap())
+            (listener, server::router(Arc::clone(&store), runner, None).unwrap())
         });
         let address = listener.local_addr().unwrap().to_string();
         runtime.spawn(async { server::serve(listener, router).await });

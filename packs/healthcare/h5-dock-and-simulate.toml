@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# H5 — Dock-and-simulate binding. See docs/gui-spec.md §6.2.
+id = "H5"
+name = "Dock and simulate"
+domain = "healthcare"
+summary = """
+Poses from docking are prepared in a batch, each given a short equilibration and a run, \
+and then ranked by MM/PBSA. The point is not the docking score: it is which poses survive \
+being simulated, and what they touch while they do. Targets this is built for include \
+tyrosinase and the other brightening targets, collagenase, elastase and the MMPs, and the \
+inflammatory targets."""
+reports = [
+  "a table of poses, each with its binding free energy and its decomposition",
+  "how far each pose moved from where it was docked, over time",
+  "the contacts each pose makes, as a map",
+  "which poses fell apart, and when",
+]
+caveats = [
+  "MM/PBSA is a ranking, not a measurement. The numbers order the poses; they are not binding free energies to quote.",
+  "A pose that stays put is not therefore right. Staying put in a short run is weak evidence, and it is the evidence this gives.",
+  "Entropy is not in this estimate. Two poses with similar enthalpy may be ordered wrongly.",
+  "Docking supplies the poses: whatever it got wrong comes through unchanged.",
+]
+cost = "Hours per pose; a batch of twenty is a day or two."
+reference = "A target with a known co-crystallised ligand, where the right pose must come first."
+
+[[requires]]
+kind = "tool"
+name = "A docking program"
+why = "The poses this pack starts from"
+from = "Run separately; the poses are given to this pack as files."
+
+[[requires]]
+kind = "tool"
+name = "An MM/PBSA implementation with a Poisson-Boltzmann or generalised-Born solver"
+why = "The ranking"
+
+[[requires]]
+kind = "forcefield"
+name = "An atomistic protein force field with ligand parameters"
+why = "The target and the poses"
+
+[[parameter]]
+name = "target"
+kind = "file"
+label = "The target"
+help = "The prepared protein: protonated, with its cofactors, in the store."
+
+[[parameter]]
+name = "poses"
+kind = "file"
+label = "The poses"
+help = "An SDF or a multi-model PDB of the docked poses."
+
+[[parameter]]
+name = "pose_count"
+kind = "integer"
+label = "How many poses to take"
+default = "10"
+min = 1
+max = 100
+help = "The best this many by docking score."
+
+[[parameter]]
+name = "run_ns"
+kind = "number"
+label = "Time per pose"
+default = "20"
+min = 1
+max = 500
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "310"
+min = 280
+max = 360
+unit = "K"
+
+[[parameter]]
+name = "salt"
+kind = "number"
+label = "Salt"
+default = "0.15"
+min = 0
+max = 2
+unit = "mol/L"
+
+[[step]]
+id = "prepare"
+label = "Prepare each pose: solvate, neutralise, add salt"
+kind = "build"
+repeat = "pose_count"
+
+[[step]]
+id = "minimise"
+label = "Energy minimisation"
+kind = "run"
+after = ["prepare"]
+repeat = "pose_count"
+options = { integrator = "steep", nsteps = "5000" }
+
+[[step]]
+id = "equilibrate"
+label = "Equilibrate with the pose restrained"
+kind = "run"
+after = ["minimise"]
+repeat = "pose_count"
+options = { integrator = "md", nsteps = "250000", define = "-DPOSRES", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "produce"
+label = "Production"
+kind = "run"
+after = ["equilibrate"]
+repeat = "pose_count"
+options = { integrator = "md", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "stability"
+label = "How far each pose moved"
+kind = "analyse"
+after = ["produce"]
+needs = ["rmsd"]
+
+[[step]]
+id = "contacts"
+label = "Contact maps"
+kind = "analyse"
+after = ["produce"]
+needs = ["contacts"]
+
+[[step]]
+id = "rank"
+label = "MM/PBSA ranking"
+kind = "analyse"
+after = ["produce"]
+needs = ["mmpbsa"]
+
+[[step]]
+id = "report"
+label = "Report: the table of poses"
+kind = "report"
+after = ["stability", "contacts", "rank"]

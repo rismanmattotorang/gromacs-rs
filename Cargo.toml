@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gmx-accel", "crates/gmx-core", "crates/gmx-io", "crates/gmx-topology", "crates/gmx-bonded", "crates/gmx-cli", "crates/gmx-constraints", "crates/gmx-control", "crates/gmx-domdec", "crates/gmx-fft", "crates/gmx-integrate", "crates/gmx-nbnxm", "crates/gmx-parallel", "crates/gmx-pme", "crates/gmx-prep", "crates/gmx-simd", "crates/gmx-oracle", "crates/gmx-testkit", "crates/gmx-fuzz", "apps/gmx-tui", "xtask"]
+members = ["crates/gmx-accel", "crates/gmx-analysis", "crates/gmx-core", "crates/gmx-io", "crates/gmx-topology", "crates/gmx-bonded", "crates/gmx-cli", "crates/gmx-constraints", "crates/gmx-control", "crates/gmx-domdec", "crates/gmx-fft", "crates/gmx-integrate", "crates/gmx-nbnxm", "crates/gmx-parallel", "crates/gmx-pme", "crates/gmx-prep", "crates/gmx-select", "crates/gmx-simd", "crates/gmx-workflows", "crates/gmx-oracle", "crates/gmx-testkit", "crates/gmx-fuzz", "apps/gmx-tui", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ authors = ["Gaussian R&D Team"]
 
 [workspace.dependencies]
 gmx-accel = { path = "crates/gmx-accel", version = "0.1.0" }
+gmx-analysis = { path = "crates/gmx-analysis", version = "0.1.0" }
 bytemuck = "1.24"
 gmx-core = { path = "crates/gmx-core", version = "0.1.0" }
 gmx-io = { path = "crates/gmx-io", version = "0.1.0" }
@@ -27,6 +28,8 @@ gmx-fft = { path = "crates/gmx-fft", version = "0.1.0" }
 gmx-parallel = { path = "crates/gmx-parallel", version = "0.1.0" }
 gmx-pme = { path = "crates/gmx-pme", version = "0.1.0" }
 gmx-prep = { path = "crates/gmx-prep", version = "0.1.0" }
+gmx-select = { path = "crates/gmx-select", version = "0.1.0" }
+gmx-workflows = { path = "crates/gmx-workflows", version = "0.1.0" }
 gmx-simd = { path = "crates/gmx-simd", version = "0.1.0" }
 gmx-testkit = { path = "crates/gmx-testkit" }
 pulp = { version = "0.22.3", default-features = false, features = ["std", "x86-v3", "x86-v4"] }

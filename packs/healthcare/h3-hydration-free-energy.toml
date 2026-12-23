@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# H3 — Hydration free energy. See docs/gui-spec.md §6.2.
+id = "H3"
+name = "Hydration free energy"
+domain = "healthcare"
+summary = """
+A molecule is turned off in water, in two stages — charges first, then the van der Waals \
+interaction — over a ladder of λ windows. The free energy of that is the hydration free \
+energy, and it is the cheapest honest test of a new set of ligand parameters."""
+reports = [
+  "ΔG of hydration, with the uncertainty from the estimator",
+  "the two stages separately, so a bad one can be seen",
+  "the overlap between neighbouring windows",
+]
+caveats = [
+  "This measures the force field, not the molecule. A number that disagrees with experiment is a statement about the parameters.",
+  "Soft-core settings decide whether the van der Waals stage behaves. The defaults here are the usual ones, not the best ones for every molecule.",
+  "A charged solute needs a finite-size correction that this pack does not apply.",
+]
+cost = "Hours for a small molecule."
+reference = "The measured hydration free energy from the FreeSolv set, for molecules that are in it."
+
+[[requires]]
+kind = "forcefield"
+name = "Ligand parameters (GAFF2, CGenFF or OpenFF) and a water model"
+why = "The solute and the solvent"
+
+[[requires]]
+kind = "tool"
+name = "An MBAR estimator"
+why = "The free energy from the windows"
+
+[[parameter]]
+name = "molecule"
+kind = "file"
+label = "The molecule"
+
+[[parameter]]
+name = "windows"
+kind = "integer"
+label = "λ windows"
+default = "20"
+min = 8
+max = 40
+
+[[parameter]]
+name = "window_ns"
+kind = "number"
+label = "Time per window"
+default = "5"
+min = 0.5
+max = 50
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "298"
+min = 250
+max = 400
+unit = "K"
+
+[[step]]
+id = "solvate"
+label = "Put the molecule in water"
+kind = "build"
+
+[[step]]
+id = "minimise"
+label = "Energy minimisation"
+kind = "run"
+after = ["solvate"]
+options = { integrator = "steep", nsteps = "5000" }
+
+[[step]]
+id = "equilibrate"
+label = "Equilibrate"
+kind = "run"
+after = ["minimise"]
+options = { integrator = "md", nsteps = "500000", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "windows"
+label = "λ window"
+kind = "run"
+after = ["equilibrate"]
+repeat = "windows"
+needs = ["free-energy"]
+options = { integrator = "sd", free_energy = "yes", ref_t = "{{temperature}}", sc_alpha = "0.5", sc_power = "1", nstdhdl = "100" }
+
+[[step]]
+id = "estimate"
+label = "MBAR over the windows"
+kind = "analyse"
+after = ["windows"]
+needs = ["mbar"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["estimate"]

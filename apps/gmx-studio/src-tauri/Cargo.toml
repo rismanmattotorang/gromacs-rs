@@ -1,0 +1,44 @@
+[package]
+name = "gmx-studio"
+description = "GROMACS-RS Studio: the desktop shell around the Studio front end"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "LGPL-2.1-or-later"
+repository = "https://github.com/rismanmattotorang/gromacs-rs"
+authors = ["Gaussian R&D Team"]
+
+[package.metadata.gromacs-rs]
+layer = 6
+
+# A workspace of its own: the shell needs a system web view, which the engine's workspace
+# must not need to build or test. See docs/adr/0017.
+[workspace]
+
+[lib]
+name = "gmx_studio"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.5", features = [] }
+
+[dependencies]
+gmx-control = { path = "../../../crates/gmx-control", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.9", features = [] }
+tauri-plugin-dialog = "2.4"
+tauri-plugin-notification = "2.3"
+
+[features]
+# What the Tauri CLI passes for a real build: the window then loads the bundle that was
+# built into the program, rather than a development server. A build without it is a
+# development build, and says so by looking for `npm run dev`.
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

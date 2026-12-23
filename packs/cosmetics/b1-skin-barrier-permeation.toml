@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# B1 — Skin barrier and permeation. See docs/gui-spec.md §6.1 and ADR 0016.
+id = "B1"
+name = "Skin barrier and permeation"
+domain = "cosmetics"
+summary = """
+An active or a penetration enhancer crossing a model of the stratum corneum: a bilayer of \
+ceramides, cholesterol and free fatty acids. The molecule is pulled along the bilayer \
+normal, windows are run along that coordinate, and the free-energy profile is put \
+together from them."""
+reports = [
+  "the free-energy profile across the membrane, with the spread of its windows",
+  "the partition coefficient between water and the bilayer core",
+  "a permeability from the inhomogeneous solubility-diffusion model",
+  "how far the profile has converged, as a function of the time it was taken over",
+]
+caveats = [
+  "A permeability from this model is model-dependent: it is a number for comparing molecules in one series, not a measurement of skin.",
+  "A lipid bilayer of three components is not the stratum corneum; it is the part of it this kind of simulation can reach.",
+  "A profile that has not converged looks exactly like one that has; read the convergence plot before the number.",
+  "The force field decides the answer more than the sampling does. Change one and the numbers are not comparable.",
+]
+cost = "Days on one machine: the windows dominate, and there are twenty of them by default."
+reference = "The water-to-cyclohexane transfer free energy of the same molecule, which has a measured value."
+
+[[requires]]
+kind = "forcefield"
+name = "CHARMM36 or Slipids, with parameters for the permeant"
+why = "The lipids and the molecule that crosses them"
+from = "The force-field distribution; parameters for a new molecule have to be made and checked first."
+
+[[requires]]
+kind = "tool"
+name = "PLUMED"
+why = "Metadynamics, when that is chosen instead of umbrella sampling"
+from = "https://www.plumed.org"
+
+[[parameter]]
+name = "permeant"
+kind = "file"
+label = "The molecule that crosses"
+help = "A structure file in the store, with its parameters prepared."
+
+[[parameter]]
+name = "bilayer"
+kind = "file"
+label = "The bilayer"
+help = "An equilibrated ceramide / cholesterol / free-fatty-acid bilayer, as a run input or a structure."
+
+[[parameter]]
+name = "method"
+kind = "choice"
+label = "How the profile is taken"
+choices = ["umbrella", "awh", "metadynamics"]
+default = "umbrella"
+help = "Umbrella sampling with windows, AWH, or metadynamics through PLUMED."
+
+[[parameter]]
+name = "windows"
+kind = "integer"
+label = "Windows along the normal"
+default = "20"
+min = 4
+max = 80
+help = "Only for umbrella sampling. More windows cost proportionally more and overlap better."
+
+[[parameter]]
+name = "window_ns"
+kind = "number"
+label = "Time per window"
+default = "50"
+min = 1
+max = 1000
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "305"
+min = 250
+max = 400
+unit = "K"
+help = "305 K is skin surface temperature; 310 K is body temperature."
+
+[[step]]
+id = "place"
+label = "Place the molecule above the bilayer"
+kind = "build"
+note = "The permeant is put in the water, far enough from the surface that the profile has a flat end to be referenced to."
+
+[[step]]
+id = "equilibrate"
+label = "Equilibrate the bilayer with the molecule in the water"
+kind = "run"
+after = ["place"]
+options = { integrator = "md", ref_t = "{{temperature}}", nsteps = "5000000", dt = "0.002", pcoupl = "C-rescale", pcoupltype = "semiisotropic" }
+
+[[step]]
+id = "pull"
+label = "Pull the molecule through the bilayer"
+kind = "run"
+after = ["equilibrate"]
+needs = ["pull"]
+note = "A slow pull that only makes the starting points of the windows; nothing is measured from it."
+options = { integrator = "md", ref_t = "{{temperature}}", pull = "yes", pull_ngroups = "2", pull_ncoords = "1", pull_coord1_type = "umbrella", pull_coord1_geometry = "distance", pull_coord1_dim = "N N Y" }
+
+[[step]]
+id = "windows"
+label = "Run a window"
+kind = "run"
+after = ["pull"]
+repeat = "windows"
+needs = ["pull"]
+options = { integrator = "md", ref_t = "{{temperature}}", pull = "yes", pull_coord1_type = "umbrella", pull_coord1_k = "1000" }
+
+[[step]]
+id = "profile"
+label = "Put the profile together"
+kind = "analyse"
+after = ["windows"]
+needs = ["wham"]
+note = "Weighted-histogram analysis over the windows, with the uncertainty from bootstrapping."
+
+[[step]]
+id = "permeability"
+label = "Permeability from the profile and the local diffusion"
+kind = "analyse"
+after = ["profile"]
+needs = ["wham"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["profile", "permeability"]

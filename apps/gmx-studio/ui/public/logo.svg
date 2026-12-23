@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<!--
+  The mark of GROMACS-RS Studio.
+
+  Three atoms bonded in a triangle, with the path they have already travelled drawn
+  behind them: a molecule, and the time it has spent moving. That is what the program
+  shows — a simulation while it runs — and it is the one thing the mark has to say.
+
+  It is drawn on a square so that it reads at 16 px in a tab, at 32 px in a sidebar and
+  at 1024 px in a dock, and it holds together in one colour for a stencil icon.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"
+     role="img" aria-label="GROMACS-RS Studio">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d4ed8"/>
+      <stop offset="1" stop-color="#0b2a6f"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#7cc5ff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#7cc5ff" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#tile)"/>
+
+  <!-- The path already travelled: where this molecule has been. It sweeps up from the
+       lower left and leaves at the upper right, so the mark has a direction. -->
+  <path d="M70 396 C 150 372, 196 300, 250 238 C 306 174, 372 142, 440 126"
+        fill="none" stroke="url(#trail)" stroke-width="16" stroke-linecap="round"/>
+
+  <!-- The bonds. -->
+  <g stroke="#dbe8ff" stroke-width="22" stroke-linecap="round" opacity="0.92">
+    <line x1="256" y1="186" x2="160" y2="344"/>
+    <line x1="256" y1="186" x2="352" y2="344"/>
+    <line x1="160" y1="344" x2="352" y2="344"/>
+  </g>
+
+  <!-- The atoms. The large one is the accent of the interface itself. -->
+  <circle cx="256" cy="186" r="62" fill="#ffffff"/>
+  <circle cx="256" cy="186" r="30" fill="#2563eb"/>
+  <circle cx="160" cy="344" r="44" fill="#9bd1ff"/>
+  <circle cx="352" cy="344" r="44" fill="#9bd1ff"/>
+</svg>

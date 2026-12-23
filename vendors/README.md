@@ -27,6 +27,10 @@ dependency. **Reference** = read for design or used as a test oracle, not linked
 | `RustFFT` | github.com/ejmahler/RustFFT | `02ef21d` (2026-11-23), 6.4.1 | MIT OR Apache-2.0 | Pure-Rust FFT | Adopt as default CPU FFT; FFTW/MKL stay optional via FFI |
 | `rayon` | github.com/rayon-rs/rayon | `599425d` (2026-10-27), 1.12.0 | MIT OR Apache-2.0 | Data-parallel thread pool | Adopt |
 | `rsmpi` | github.com/rsmpi/rsmpi | `0c71d34` (2026-07-08), 0.8.2 | MIT OR Apache-2.0 | MPI bindings | Adopt in `gmx-comm` |
+| `pymol-open-source` | github.com/schrodinger/pymol-open-source | `5c448d7` (2026-12-20) | Open-Source PyMOL licence (Schrödinger; not an OSI licence, with a trademark clause) | The selection language, the command language, the representation vocabulary and the presets the Studio front end follows | **Reference only — never linked, never copied.** See ADR 0015 and `docs/gui-spec.md` §4 |
+| `pymolish` | github.com/adrian-jasinski/pymolish | `b970e67` (2026-11-06) | MIT | A Rust/WebGPU molecular viewer: how a viewer of this kind is laid out in Rust | Reference |
+| `pymolish-studio` | github.com/adrian-jasinski/pymolish-studio | `4a830a4` (2026-12-18) | MIT with an Open-Source PyMOL base (fork) | A fork of Open-Source PyMOL with a modern shell: what a PyMOL-like front end needs | Reference |
+| `GROMACS-GUI` | github.com/yangdw2024/GROMACS-GUI | `be81e9d` (2026-12-22) | MIT | A GUI over GROMACS: which steps of a workflow a person wants on a screen | Reference |
 | `ort` | github.com/pykeio/ort | `bcf76e3` (2026-12-19), 2.0.0-rc.15 | MIT OR Apache-2.0 | ONNX Runtime bindings (execution providers incl. CUDA, CoreML, NPU-class) | Adopt as default MLIP backend |
 | `rust-sdk` | github.com/modelcontextprotocol/rust-sdk | `eff3ff9` (2026-12-19), rmcp 3.16.0 | Apache-2.0 | Official Rust MCP SDK | Adopt in `gmx-agent` |
 | `tauri` | github.com/tauri-apps/tauri | `edad298` (2026-12-19), 2.13.1 | Apache-2.0 OR MIT | Desktop shell | Adopt in `gmx-studio` |

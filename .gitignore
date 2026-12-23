@@ -18,3 +18,13 @@
 /paper/*.blg
 # Local Claude settings
 .claude/settings.local.json
+
+# ts-rs writes here when `cargo test -p gmx-control` runs without the export directory
+# that `cargo xtask ui types` sets; the checked-in types are in apps/gmx-studio/ui.
+/crates/gmx-control/bindings/
+
+# The desktop shell is a workspace of its own; Tauri generates these.
+/apps/gmx-studio/src-tauri/gen/
+
+# What the end-to-end script photographs when it runs; test output, not source.
+/apps/gmx-studio/ui/e2e/*.png

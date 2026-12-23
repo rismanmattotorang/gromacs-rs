@@ -24,6 +24,7 @@ gmx-integrate.workspace = true
 gmx-io.workspace = true
 gmx-prep.workspace = true
 gmx-simd.workspace = true
+gmx-select.workspace = true
 gmx-topology.workspace = true
 
 # See docs/adr/0006.

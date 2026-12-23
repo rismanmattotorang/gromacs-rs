@@ -13,3 +13,14 @@ tests/refdata/ holds reference data files copied unchanged from the GROMACS test
 gromacs-rs is not affiliated with or endorsed by the GROMACS project. "GROMACS" is a
 name of that project; results produced with gromacs-rs must not be reported as GROMACS
 results.
+
+The Studio front end (apps/gmx-studio) embeds Mol* (https://molstar.org), copyright the
+Mol* contributors, under the MIT licence, and draws its charts with Nivo (MIT) and its
+views with React (MIT); their licences travel with the bundle that is built from them.
+
+The selection language, the command language and the representation vocabulary of the
+Studio front end follow those of Open-Source PyMOL, which is copyright Schrodinger, LLC.
+No PyMOL source code is used, linked or copied: what is taken is the documented grammar
+and the names (see docs/adr/0015-selection-language.md). gromacs-rs is not affiliated
+with or endorsed by Schrodinger, LLC; "PyMOL" is their trademark, and gromacs-rs must not
+be described as PyMOL or as a PyMOL product.

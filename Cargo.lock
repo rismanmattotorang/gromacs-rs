@@ -546,6 +546,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gmx-analysis"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-topology",
+]
+
+[[package]]
 name = "gmx-bonded"
 version = "0.1.0"
 dependencies = [
@@ -567,6 +575,7 @@ dependencies = [
  "gmx-io",
  "gmx-parallel",
  "gmx-prep",
+ "gmx-select",
  "gmx-simd",
  "gmx-testkit",
  "gmx-topology",
@@ -595,16 +604,21 @@ dependencies = [
  "axum",
  "blake3",
  "getrandom 0.3.4",
+ "gmx-analysis",
  "gmx-core",
  "gmx-io",
+ "gmx-select",
  "gmx-simd",
  "gmx-testkit",
+ "gmx-topology",
+ "gmx-workflows",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
  "tokio",
  "tokio-stream",
+ "ts-rs",
  "ureq",
 ]
 
@@ -740,6 +754,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gmx-select"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-topology",
+]
+
+[[package]]
 name = "gmx-simd"
 version = "0.1.0"
 dependencies = [
@@ -769,6 +791,15 @@ version = "0.1.0"
 dependencies = [
  "gmx-control",
  "ratatui",
+]
+
+[[package]]
+name = "gmx-workflows"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -1954,6 +1985,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 
 [[package]]
+name = "termcolor"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2106,6 +2146,28 @@ checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
 dependencies = [
  "num-integer",
  "strength_reduce",
+]
+
+[[package]]
+name = "ts-rs"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
+dependencies = [
+ "thiserror",
+ "ts-rs-macros",
+]
+
+[[package]]
+name = "ts-rs-macros"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38d90eea51bc7988ef9e674bf80a85ba6804739e535e9cab48e4bb34a8b652aa"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "termcolor",
 ]
 
 [[package]]
@@ -2449,6 +2511,15 @@ name = "winapi-i686-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "winapi-x86_64-pc-windows-gnu"

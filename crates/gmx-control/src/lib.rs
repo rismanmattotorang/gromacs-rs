@@ -13,16 +13,32 @@
 //! - [`server`] answers requests. It listens on the loopback device only, and every request needs
 //!   the token in the file `token` of the store, which only its owner can read. Encrypted
 //!   connections for other devices do not exist yet, so they are refused.
+//! - [`structure`] turns a run input file into text that a viewer reads, so that no
+//!   client parses one.
+//! - [`select`] answers a selection over the system of a job, in the language of
+//!   `gmx-select`, so that one implementation of it serves every client.
+//! - [`packs`] serves the workflow packs and turns one into a plan.
+//! - [`analyses`] measures RMSD, RMSF, Rg, MSD, density, RDF, area and hydrogen bonds over
+//!   the frames of a job.
+//! - [`supervisor`] starts, watches and stops a local server, for the desktop shell.
+//! - [`report`] writes the self-contained report of a run.
 //! - [`client`] is what programs use to talk to it.
 
 #![forbid(unsafe_code)]
 
+pub mod analyses;
 pub mod api;
 pub mod client;
 mod gate;
+pub mod packs;
+pub mod report;
 pub mod runner;
+pub mod select;
 pub mod server;
 pub mod store;
+pub mod structure;
+pub mod studio;
+pub mod supervisor;
 pub mod watch;
 
 /// What can go wrong, with what a client is told about it.

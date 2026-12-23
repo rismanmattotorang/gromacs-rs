@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# H2 — Membrane protein in a bilayer. See docs/gui-spec.md §6.2.
+id = "H2"
+name = "Membrane protein in a bilayer"
+domain = "healthcare"
+summary = """
+A protein embedded in a lipid bilayer, run under semi-isotropic pressure coupling. What \
+the bilayer does around the protein — its area per lipid, its thickness, how ordered its \
+tails are — is what says whether the embedding was done well and how the protein sits."""
+reports = [
+  "area per lipid over time",
+  "bilayer thickness, and how it changes near the protein",
+  "deuterium order parameters per carbon of the tails",
+  "the protein's backbone deviation from where it started",
+]
+caveats = [
+  "Area per lipid takes a long time to settle. A rising curve is an unfinished run, not a result.",
+  "A protein inserted badly looks stable for tens of nanoseconds. The thickness near the protein is where that shows.",
+  "Order parameters depend on the lipid force field more than on the protein.",
+]
+cost = "Days: a bilayer needs hundreds of nanoseconds before anything is read from it."
+reference = "Area per lipid of the pure bilayer, which is measured for the common lipids."
+
+[[requires]]
+kind = "forcefield"
+name = "CHARMM36m with the lipid set, or Slipids with an AMBER protein"
+why = "The protein and the lipids together"
+
+[[parameter]]
+name = "system"
+kind = "file"
+label = "The embedded system"
+help = "Protein in a bilayer, already built, as a structure or a run input."
+
+[[parameter]]
+name = "run_ns"
+kind = "number"
+label = "Time"
+default = "500"
+min = 10
+max = 20000
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "310"
+min = 280
+max = 360
+unit = "K"
+help = "Above the phase transition of the lipid, or the bilayer freezes."
+
+[[step]]
+id = "minimise"
+label = "Energy minimisation"
+kind = "run"
+options = { integrator = "steep", nsteps = "10000" }
+
+[[step]]
+id = "restrained"
+label = "Equilibrate with the protein restrained"
+kind = "run"
+after = ["minimise"]
+options = { integrator = "md", nsteps = "5000000", define = "-DPOSRES", ref_t = "{{temperature}}", pcoupl = "C-rescale", pcoupltype = "semiisotropic" }
+
+[[step]]
+id = "produce"
+label = "Production"
+kind = "run"
+after = ["restrained"]
+options = { integrator = "md", ref_t = "{{temperature}}", pcoupl = "C-rescale", pcoupltype = "semiisotropic" }
+
+[[step]]
+id = "area"
+label = "Area per lipid and thickness"
+kind = "analyse"
+after = ["produce"]
+needs = ["membrane"]
+
+[[step]]
+id = "order"
+label = "Order parameters"
+kind = "analyse"
+after = ["produce"]
+needs = ["order-parameters"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["area", "order"]

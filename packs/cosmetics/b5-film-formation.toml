@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# B5 — Film formation by solvent evaporation. See docs/gui-spec.md §6.1.
+# The loop is the one GROMACS-GUI implements for organic photovoltaic films, applied here
+# to sunscreens, nail lacquers and hair sprays.
+id = "B5"
+name = "Film formation by solvent evaporation"
+domain = "cosmetics"
+summary = """
+Solvent is taken away from the top of the box a fraction at a time, with a run between \
+each round, until a film is left. The film is then annealed. Every round keeps its own \
+checkpoint and its own density profile, so the way the film formed can be read \
+afterwards and not only its end state."""
+reports = [
+  "the density profile of each round, and of the film at the end",
+  "the thickness of the film and how it changed round by round",
+  "the free volume left in the film",
+  "what the annealing did to the density, as a glass-transition-like signature",
+  "which checkpoint each round came from, so a round can be re-run on its own",
+]
+caveats = [
+  "Evaporation here is molecules being removed, not molecules leaving. The rate is set by the schedule, not by vapour pressure.",
+  "A glass transition from a nanosecond anneal is not the measured glass transition: cooling here is ten orders of magnitude faster than in a laboratory.",
+  "A film of a few thousand molecules has a surface that is most of it. Thickness and free volume are size-dependent.",
+]
+cost = "A day to a week: rounds × time per round, and the anneal on top."
+reference = "The density of the dry polymer, which is measured and must come out within a few per cent."
+
+[[requires]]
+kind = "forcefield"
+name = "An atomistic force field for the film-former and the solvent"
+why = "Both phases, and the surface between them"
+
+[[parameter]]
+name = "formulation"
+kind = "file"
+label = "The formulation"
+help = "The box as it starts: film-former, solvent, and whatever else is in the product."
+
+[[parameter]]
+name = "solvent"
+kind = "atoms"
+label = "Which molecules are the solvent"
+default = "resn SOL"
+help = "A selection, in the selection language: these are the molecules that are taken away."
+
+[[parameter]]
+name = "rounds"
+kind = "integer"
+label = "Evaporation rounds"
+default = "20"
+min = 2
+max = 200
+
+[[parameter]]
+name = "fraction"
+kind = "number"
+label = "Solvent taken away each round"
+default = "0.05"
+min = 0.001
+max = 0.5
+help = "As a fraction of what is left. Taking too much at once leaves voids that never close."
+
+[[parameter]]
+name = "round_ns"
+kind = "number"
+label = "Time per round"
+default = "2"
+min = 0.1
+max = 100
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature while the solvent goes"
+default = "308"
+min = 250
+max = 450
+unit = "K"
+
+[[parameter]]
+name = "anneal_to"
+kind = "number"
+label = "Annealing temperature"
+default = "450"
+min = 300
+max = 700
+unit = "K"
+
+[[step]]
+id = "equilibrate"
+label = "Equilibrate the wet formulation"
+kind = "run"
+options = { integrator = "md", nsteps = "500000", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "evaporate"
+label = "Take solvent away and run"
+kind = "run"
+after = ["equilibrate"]
+repeat = "rounds"
+note = "A round removes the chosen fraction of the solvent from the top of the box, then runs under NPT so that the film settles before the next round."
+options = { integrator = "md", ref_t = "{{temperature}}", pcoupl = "C-rescale", pcoupltype = "semiisotropic" }
+
+[[step]]
+id = "density"
+label = "Density profile of each round"
+kind = "analyse"
+after = ["evaporate"]
+needs = ["density"]
+
+[[step]]
+id = "anneal"
+label = "Anneal the film"
+kind = "run"
+after = ["evaporate"]
+options = { integrator = "md", annealing = "single", annealing_npoints = "4", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "free-volume"
+label = "Free volume in the film"
+kind = "analyse"
+after = ["anneal"]
+needs = ["free-volume"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["density", "free-volume"]

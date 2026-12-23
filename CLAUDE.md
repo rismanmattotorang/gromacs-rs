@@ -30,13 +30,21 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-domdec   L1    domain decomposition: the unit cell, the reach of interactions and the smallest cell, the grid of cells for a number of ranks (Phase 6 in progress; update groups are in gmx-constraints, the whole set-up in gmx-integrate::domain_setup)
                gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE, LINCS, all together, virtual sites; the first and third on graphics cards
                gmx-integrate L2   leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output; steps on graphics cards (`mdrun -update gpu`); energy minimization by steepest descent, conjugate gradients and L-BFGS
+               gmx-select   L1    the selection language: lexer, parser, evaluator (PyMOL's grammar, ADR 0015)
+               gmx-analysis L2    analyses over frames: RMSD, RMSF, Rg, MSD, density, RDF, SASA, hydrogen bonds, order parameters
+               gmx-workflows L3   workflow packs as data (TOML) and the planner over them (ADR 0016)
                gmx-prep     L3   preparation of runs: topologies, parameters, `grompp`
-               gmx-cli      L6   the program `gmx`: `pdb2gmx`, `editconf`, `solvate`, `insert-molecules`, `grompp`, `genion`, `mdrun`
+               gmx-control  L5   the control plane: jobs, events, frames, structures, selections, analyses, packs; serves Studio
+               gmx-cli      L6   the program `gmx`: `pdb2gmx`, `editconf`, `solvate`, `insert-molecules`, `grompp`, `genion`, `mdrun`, `selection`
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)
                gmx-testkit  test  deterministic generators, standard boxes, comparisons, refdata
                gmx-fuzz     test  fuzz targets for the file readers
-apps/        gmx-studio (Tauri 2 + React + Nivo + Mol*), gmx-tui (Ratatui)   [not started]
-packs/       healthcare/, cosmetics/ workflow packs (no engine code)         [not started]
+apps/        gmx-studio/ui  the Studio front end (Vite + React + Nivo + Mol*); `cargo xtask ui …` builds,
+                              lints and tests it, `cargo xtask validate G0…G7` is its gate, and
+                              `gmx-control --features studio` serves it. Specification: docs/gui-spec.md,
+                              plan: docs/gui-plan.md. The desktop shell (Tauri 2) is phase G6.
+             gmx-tui (Ratatui)                                                [not started]
+packs/       healthcare/, cosmetics/ workflow packs (no engine code): B1-B6, H1-H5
 tests/       refdata (upstream XML, unchanged), regression, physval, bench
 xtask/       build / check / bench / validate orchestration
 vendors/     reference sources — do not edit, do not build by default; pins in vendors.toml

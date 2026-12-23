@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# B6 — UV filters. See docs/gui-spec.md §6.1.
+id = "B6"
+name = "UV filters"
+domain = "cosmetics"
+summary = """
+Organic UV filters in a formulation or on a surface: whether they stay dispersed or \
+gather, what they sit next to, and which conformations they take. Aggregation and \
+conformation are what photostability and the measured absorbance of a finished product \
+rest on."""
+reports = [
+  "the distribution of cluster sizes over time",
+  "radial distribution functions between filters, and between filter and matrix",
+  "the populations of the dihedrals that matter for the chromophore",
+  "interaction energies between the filter and each component of the matrix",
+]
+caveats = [
+  "Photostability is a question about excited states. This is a ground-state force field: it can show which conformations are populated, not what happens after a photon.",
+  "Aggregation needs long runs to be more than the starting configuration restated. Several seeds are run for that reason.",
+  "The dihedral populations depend on the torsional parameters, which for a filter are usually fitted by somebody for some purpose; check them before quoting the populations.",
+]
+cost = "Hours to days per seed, depending on the size of the formulation box."
+reference = "The dihedral distribution of the filter in vacuum against a quantum scan of the same torsion."
+
+[[requires]]
+kind = "forcefield"
+name = "An atomistic force field with the filter and the matrix"
+why = "Everything in the box"
+
+[[parameter]]
+name = "filter"
+kind = "file"
+label = "The UV filter"
+
+[[parameter]]
+name = "matrix"
+kind = "file"
+label = "The formulation it sits in"
+help = "Emollient, oil phase, water phase or a mixture, as a structure with parameters."
+
+[[parameter]]
+name = "molecules"
+kind = "integer"
+label = "Filter molecules"
+default = "50"
+min = 2
+max = 1000
+
+[[parameter]]
+name = "seeds"
+kind = "integer"
+label = "Independent seeds"
+default = "3"
+min = 1
+max = 20
+
+[[parameter]]
+name = "run_ns"
+kind = "number"
+label = "Time per seed"
+default = "300"
+min = 10
+max = 10000
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "298"
+min = 250
+max = 400
+unit = "K"
+
+[[step]]
+id = "box"
+label = "Put the filters into the matrix"
+kind = "build"
+
+[[step]]
+id = "minimise"
+label = "Energy minimisation"
+kind = "run"
+after = ["box"]
+options = { integrator = "steep", nsteps = "5000" }
+
+[[step]]
+id = "equilibrate"
+label = "Equilibrate"
+kind = "run"
+after = ["minimise"]
+options = { integrator = "md", nsteps = "500000", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "produce"
+label = "Production"
+kind = "run"
+after = ["equilibrate"]
+repeat = "seeds"
+options = { integrator = "md", ref_t = "{{temperature}}", pcoupl = "C-rescale", gen_vel = "yes" }
+
+[[step]]
+id = "clusters"
+label = "Cluster sizes over time"
+kind = "analyse"
+after = ["produce"]
+needs = ["clustering"]
+
+[[step]]
+id = "rdf"
+label = "Radial distribution functions"
+kind = "analyse"
+after = ["produce"]
+needs = ["rdf"]
+
+[[step]]
+id = "dihedrals"
+label = "Dihedral populations"
+kind = "analyse"
+after = ["produce"]
+needs = ["dihedrals"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["clusters", "rdf", "dihedrals"]

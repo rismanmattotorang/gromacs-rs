@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# B2 — Formulation: surfactant self-assembly. See docs/gui-spec.md §6.1.
+id = "B2"
+name = "Surfactant self-assembly"
+domain = "cosmetics"
+summary = """
+Surfactant molecules are placed at random in water and left to find each other. What \
+forms, how big it is and how round it is are measured over several independent seeds, \
+because one seed measures one trajectory and not a distribution."""
+reports = [
+  "the distribution of aggregation numbers, over all seeds",
+  "the shape of the aggregates, as eccentricity",
+  "an estimate of the critical micelle concentration, with the free-monomer count it rests on",
+  "how long each seed took to stop changing",
+]
+caveats = [
+  "A critical micelle concentration from a box this size is an estimate with a wide spread; it is for ranking surfactants, not for a label.",
+  "A coarse-grained force field (Martini) gets there faster and smooths the chemistry out; an atomistic one keeps the chemistry and may not assemble in the time given.",
+  "One seed is an anecdote. The pack runs several and reports the spread between them.",
+]
+cost = "Hours per seed with Martini; days per seed atomistically."
+reference = "The aggregation number of SDS at 0.1 M, which is measured and published."
+
+[[requires]]
+kind = "forcefield"
+name = "Martini 3, or an atomistic force field with surfactant parameters"
+why = "The surfactant and the water"
+
+[[parameter]]
+name = "surfactant"
+kind = "file"
+label = "The surfactant"
+help = "A structure with its parameters, in the store."
+
+[[parameter]]
+name = "molecules"
+kind = "integer"
+label = "Surfactant molecules in the box"
+default = "100"
+min = 10
+max = 2000
+
+[[parameter]]
+name = "seeds"
+kind = "integer"
+label = "Independent seeds"
+default = "3"
+min = 1
+max = 20
+help = "Each seed is a different random start. The spread between them is the uncertainty."
+
+[[parameter]]
+name = "run_ns"
+kind = "number"
+label = "Time per seed"
+default = "500"
+min = 10
+max = 20000
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "298"
+min = 250
+max = 400
+unit = "K"
+
+[[step]]
+id = "box"
+label = "Put the surfactant in water at random"
+kind = "build"
+
+[[step]]
+id = "minimise"
+label = "Energy minimisation"
+kind = "run"
+after = ["box"]
+options = { integrator = "steep", nsteps = "5000", emtol = "1000" }
+
+[[step]]
+id = "equilibrate"
+label = "Equilibrate"
+kind = "run"
+after = ["minimise"]
+options = { integrator = "md", nsteps = "500000", dt = "0.002", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "assemble"
+label = "Let it assemble"
+kind = "run"
+after = ["equilibrate"]
+repeat = "seeds"
+options = { integrator = "md", ref_t = "{{temperature}}", pcoupl = "C-rescale", gen_vel = "yes" }
+
+[[step]]
+id = "clusters"
+label = "Find the aggregates and their sizes"
+kind = "analyse"
+after = ["assemble"]
+needs = ["clustering"]
+
+[[step]]
+id = "shape"
+label = "Shape of each aggregate"
+kind = "analyse"
+after = ["clusters"]
+needs = ["clustering"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["clusters", "shape"]

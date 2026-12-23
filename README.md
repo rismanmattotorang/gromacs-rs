@@ -216,6 +216,28 @@ target/release/gmx mdrun -s topol.tpr -deffnm run -cpi
 
 This is a reference engine: correct, not fast.
 
+### Watching a run: GROMACS-RS Studio
+
+`gmx-control` is the control plane: it holds the runs, their files and their events.
+Built with the feature `studio` it also serves the Studio front end, a page that lists the
+runs, draws the energies while they are written, shows the molecules and their
+trajectories, and takes selections in PyMOL's language.
+
+```bash
+cargo xtask ui build                                   # the front end's bundle
+cargo build --release -p gmx-control --features studio
+target/release/gmx-control --store ~/.gmx-store        # prints the address and the token
+```
+
+The page is served at that address; the token is in the link it prints and never leaves
+the machine. Everything the page can do is a request of the same API, so the terminal
+console, the command line and an agent can do it too. `gmx selection -s topol.tpr -select
+'protein and name CA'` answers from the same crate the page asks.
+
+`cargo xtask ui dev` runs it against a server you started yourself, `cargo xtask ui gate`
+is its whole check, and `cargo xtask validate G0` … `G7` are the gates of its phases.
+Specification: `docs/gui-spec.md`. Plan: `docs/gui-plan.md`.
+
 Using the substrate (`cargo run -p gmx-core --example readme`):
 
 ```rust

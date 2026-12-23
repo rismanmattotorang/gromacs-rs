@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# B3 — Formulation: emulsion interface. See docs/gui-spec.md §6.1.
+id = "B3"
+name = "Emulsion interface"
+domain = "cosmetics"
+summary = """
+A slab of oil against a slab of water with an emulsifier between them, run under \
+semi-isotropic pressure coupling. The interfacial tension comes from the pressure \
+tensor, and how it falls as emulsifier is added is what an emulsion formulator is \
+after."""
+reports = [
+  "interfacial tension from the pressure tensor, with its running average",
+  "how much of the interface the emulsifier covers",
+  "the thickness of the interface, from the density profiles",
+  "the orientation of the emulsifier at the interface",
+]
+caveats = [
+  "Interfacial tension from a slab is noisy: the number is an average over a long run, and the error bar is the point.",
+  "A flat interface is not a droplet. Curvature changes the coverage and the tension, and this geometry has none.",
+  "The tension depends on the cut-off and on the long-range dispersion correction. Two runs that differ in those are not comparable.",
+]
+cost = "A day for a tension with a usable error bar."
+reference = "The interfacial tension of pure decane against water, which is measured."
+
+[[requires]]
+kind = "forcefield"
+name = "An atomistic force field with the oil and the emulsifier"
+why = "The slabs and what sits between them"
+
+[[parameter]]
+name = "oil"
+kind = "file"
+label = "The oil"
+help = "A structure with its parameters, in the store."
+
+[[parameter]]
+name = "emulsifier"
+kind = "file"
+label = "The emulsifier"
+
+[[parameter]]
+name = "coverage"
+kind = "number"
+label = "Emulsifier per area"
+default = "1.0"
+min = 0
+max = 10
+unit = "molecules/nm²"
+
+[[parameter]]
+name = "run_ns"
+kind = "number"
+label = "Time"
+default = "200"
+min = 10
+max = 5000
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "298"
+min = 250
+max = 400
+unit = "K"
+
+[[step]]
+id = "slabs"
+label = "Build the oil and water slabs with the emulsifier between"
+kind = "build"
+
+[[step]]
+id = "minimise"
+label = "Energy minimisation"
+kind = "run"
+after = ["slabs"]
+options = { integrator = "steep", nsteps = "5000" }
+
+[[step]]
+id = "equilibrate"
+label = "Equilibrate under semi-isotropic pressure"
+kind = "run"
+after = ["minimise"]
+options = { integrator = "md", nsteps = "1000000", ref_t = "{{temperature}}", pcoupl = "C-rescale", pcoupltype = "semiisotropic" }
+
+[[step]]
+id = "produce"
+label = "Production"
+kind = "run"
+after = ["equilibrate"]
+options = { integrator = "md", ref_t = "{{temperature}}", pcoupl = "C-rescale", pcoupltype = "semiisotropic", nstcalcenergy = "10" }
+
+[[step]]
+id = "tension"
+label = "Interfacial tension from the pressure tensor"
+kind = "analyse"
+after = ["produce"]
+needs = ["pressure-tensor"]
+
+[[step]]
+id = "profiles"
+label = "Density profiles across the interface"
+kind = "analyse"
+after = ["produce"]
+needs = ["density"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["tension", "profiles"]

@@ -1,0 +1,20 @@
+[package]
+name = "gmx-workflows"
+description = "gromacs-rs workflow packs: the pack format, its parameter schema and the graph of steps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.gromacs-rs]
+layer = 3
+
+[dependencies]
+gmx-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "1.2.3"
+
+[lints]
+workspace = true

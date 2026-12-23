@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# H4 — NNP/MM ligand refinement. See docs/gui-spec.md §6.2.
+id = "H4"
+name = "NNP/MM ligand refinement"
+domain = "healthcare"
+summary = """
+The ligand is described by a neural-network potential and everything around it by the \
+force field. What the ligand's torsions do then is closer to what quantum chemistry would \
+say than a fitted torsional term is, which matters when the pose turns on one dihedral."""
+reports = [
+  "the distribution of each ligand torsion, beside the one the force field gives",
+  "the drift of the total energy, which is how a bad coupling shows",
+  "how long the pose held",
+  "the cost per step, beside the plain force-field run",
+]
+caveats = [
+  "A neural-network potential is only right inside what it was trained on. A ligand unlike its training set is extrapolation, and extrapolation here looks like a normal trajectory.",
+  "Energy drift in NNP/MM is common and is the first thing to check; a drifting run is not a result.",
+  "This is slower than a force field by one or two orders of magnitude. The time per window is set with that in mind.",
+]
+cost = "Hours for tens of picoseconds; this is not a microsecond method."
+reference = "The torsional profile of the free ligand from a quantum scan."
+
+[[requires]]
+kind = "tool"
+name = "A neural-network potential runtime (ONNX Runtime, through gmx-accel)"
+why = "The ligand's energies and forces"
+
+[[requires]]
+kind = "data"
+name = "A trained potential for the chemistry of the ligand"
+why = "What the network knows"
+from = "A published model, or one trained for the series."
+
+[[parameter]]
+name = "complex"
+kind = "file"
+label = "The complex or the solvated ligand"
+
+[[parameter]]
+name = "ligand"
+kind = "atoms"
+label = "Which atoms the network describes"
+default = "organic"
+help = "A selection, in the selection language. Usually the ligand and nothing else."
+
+[[parameter]]
+name = "model"
+kind = "text"
+label = "The potential"
+default = "ani2x"
+help = "The name of the trained model to use."
+
+[[parameter]]
+name = "run_ps"
+kind = "number"
+label = "Time"
+default = "100"
+min = 1
+max = 10000
+unit = "ps"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "298"
+min = 250
+max = 400
+unit = "K"
+
+[[step]]
+id = "equilibrate"
+label = "Equilibrate with the force field alone"
+kind = "run"
+options = { integrator = "md", nsteps = "500000", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "refine"
+label = "Run with the network on the ligand"
+kind = "run"
+after = ["equilibrate"]
+needs = ["nnp"]
+options = { integrator = "md", dt = "0.0005", ref_t = "{{temperature}}", nstcalcenergy = "1" }
+
+[[step]]
+id = "torsions"
+label = "Torsion distributions"
+kind = "analyse"
+after = ["refine"]
+needs = ["dihedrals"]
+
+[[step]]
+id = "drift"
+label = "Energy drift"
+kind = "analyse"
+after = ["refine"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["torsions", "drift"]

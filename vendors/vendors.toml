@@ -129,3 +129,22 @@ name = "wgpu"
 url = "https://github.com/gfx-rs/wgpu.git"
 commit = "cf742e1dc3c66830644fee5e7ce2b97712ecc64a"
 
+[[vendor]]
+name = "pymol-open-source"
+url = "https://github.com/schrodinger/pymol-open-source.git"
+commit = "5c448d743291f79599b9570cd7dbd7d1f9c12bec"
+
+[[vendor]]
+name = "pymolish"
+url = "https://github.com/adrian-jasinski/pymolish.git"
+commit = "b970e67503d4191e9e0d9127341cc7e896dbe8fc"
+
+[[vendor]]
+name = "pymolish-studio"
+url = "https://github.com/adrian-jasinski/pymolish-studio.git"
+commit = "4a830a459c8dfc5436d46a6d97b9cfb6b09cbd60"
+
+[[vendor]]
+name = "GROMACS-GUI"
+url = "https://github.com/yangdw2024/GROMACS-GUI.git"
+commit = "be81e9dd361d35511ed63e78d6f7e99602077588"

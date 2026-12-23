@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# B4 — Hair and keratin. See docs/gui-spec.md §6.1.
+id = "B4"
+name = "Hair and keratin"
+domain = "cosmetics"
+summary = """
+A conditioning agent, a polymer or a dye against a keratin fragment: how it sits, where \
+it touches, how long it stays, and what that is worth in free energy. The fragment is a \
+coiled-coil piece of hair keratin or a model peptide of the same composition."""
+reports = [
+  "where the agent touches the fragment, per residue",
+  "how long each contact lasts",
+  "a binding free energy, by the method chosen",
+  "the hydration of the fragment with and without the agent",
+  "the radius of gyration of the fragment over time",
+]
+caveats = [
+  "A fragment is not a hair fibre: there is no cuticle, no lipid layer and no history of bleaching in this model.",
+  "MM/PBSA gives a ranking, not a measurement. Only an alchemical free energy is a number to quote, and it costs much more.",
+  "A dye's charge state at the pH of the product has to be chosen before the run, and it decides the answer.",
+]
+cost = "A day for contacts and stability; a week for an alchemical free energy."
+reference = "The contact pattern of a known conditioning quaternary ammonium with keratin, published."
+
+[[requires]]
+kind = "forcefield"
+name = "CHARMM36m or AMBER ff19SB, with parameters for the agent"
+why = "The peptide and the molecule that binds it"
+
+[[parameter]]
+name = "keratin"
+kind = "file"
+label = "The keratin fragment"
+help = "A structure in the store. A coiled-coil fragment, or a model peptide."
+
+[[parameter]]
+name = "agent"
+kind = "file"
+label = "The conditioning agent or dye"
+
+[[parameter]]
+name = "method"
+kind = "choice"
+label = "How the binding is scored"
+choices = ["contacts", "mmpbsa", "alchemical"]
+default = "contacts"
+help = "Contacts is descriptive and cheap; MM/PBSA ranks; alchemical measures and costs."
+
+[[parameter]]
+name = "run_ns"
+kind = "number"
+label = "Time"
+default = "200"
+min = 10
+max = 5000
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "310"
+min = 250
+max = 400
+unit = "K"
+
+[[parameter]]
+name = "salt"
+kind = "number"
+label = "Salt"
+default = "0.15"
+min = 0
+max = 2
+unit = "mol/L"
+
+[[step]]
+id = "solvate"
+label = "Solvate the fragment with the agent"
+kind = "build"
+
+[[step]]
+id = "minimise"
+label = "Energy minimisation"
+kind = "run"
+after = ["solvate"]
+options = { integrator = "steep", nsteps = "5000" }
+
+[[step]]
+id = "equilibrate"
+label = "Equilibrate"
+kind = "run"
+after = ["minimise"]
+options = { integrator = "md", nsteps = "500000", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "produce"
+label = "Production"
+kind = "run"
+after = ["equilibrate"]
+options = { integrator = "md", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "contacts"
+label = "Contacts per residue, and how long they last"
+kind = "analyse"
+after = ["produce"]
+needs = ["contacts"]
+
+[[step]]
+id = "binding"
+label = "Binding free energy"
+kind = "analyse"
+after = ["produce"]
+needs = ["mmpbsa"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["contacts", "binding"]

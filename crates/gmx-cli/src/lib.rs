@@ -12,6 +12,7 @@ pub mod mdrun;
 pub mod options;
 pub mod pdb2gmx;
 pub mod select;
+pub mod selection;
 pub mod solvate;
 
 use std::io::Write;
@@ -29,6 +30,7 @@ commands:
   insert-molecules  put molecules into free space
   mdrun             run a simulation of molecular dynamics
   pdb2gmx           make a topology for a structure
+  selection         choose atoms with the selection language of gromacs-rs
   solvate           fill a box with solvent
   help              show this text
 
@@ -47,6 +49,7 @@ pub fn run(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<()> 
         Some("insert-molecules") => insert_molecules::command(&args[1..], messages),
         Some("mdrun") => mdrun::command(&args[1..], messages),
         Some("pdb2gmx") => pdb2gmx::command(&args[1..], &mut std::io::stdin().lock(), messages),
+        Some("selection") => selection::command(&args[1..], messages),
         Some("solvate") => solvate::command(&args[1..], messages),
         None | Some("help" | "-h" | "-help" | "--help") => options::say(messages, USAGE),
         Some(other) => {

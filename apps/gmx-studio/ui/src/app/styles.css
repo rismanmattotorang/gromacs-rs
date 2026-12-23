@@ -1,0 +1,533 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later
+   One stylesheet, no framework. Colours are variables so that light and dark are one
+   rule set, and so that the chart palette and the interface palette cannot drift apart.
+   The series palette is colour-vision-safe; nothing in the interface carries meaning by
+   hue alone (every state has a word beside its colour). */
+
+:root {
+  color-scheme: light dark;
+
+  --ink: #10131a;
+  --ink-soft: #4a5265;
+  --ink-faint: #767f93;
+  --page: #f6f7f9;
+  --panel: #ffffff;
+  --line: #dfe3ea;
+  --line-strong: #c4cad6;
+  --accent: #2563eb;
+  --accent-soft: #e5edff;
+  --good: #17795e;
+  --warn: #9a6700;
+  --bad: #b4262a;
+  --busy: #2563eb;
+
+  /* Series palette, validated for colour-vision deficiency and for contrast against
+     both surfaces (scripts/validate_palette.js of the dataviz method, 2026-12-23):
+     worst adjacent CVD ΔE 11.8 light / 10.1 dark, normal vision 20.5 / 21.1.
+     Four light slots sit below 3:1 against white, so every chart ships direct labels
+     at the line ends and a table view of the same numbers. */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-8: #ec4647;
+
+  --radius: 8px;
+  --gap: 16px;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+}
+
+:root[data-theme="dark"] {
+  --ink: #e8ecf4;
+  --ink-soft: #a7b0c2;
+  --ink-faint: #7b849a;
+  --page: #0e1117;
+  --panel: #161a23;
+  --line: #262c38;
+  --line-strong: #39414f;
+  --accent: #6c9dff;
+  --accent-soft: #1b2744;
+  --good: #4bc296;
+  --warn: #e0a83a;
+  --bad: #f0706f;
+  --busy: #6c9dff;
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
+  --series-7: #9887ef;
+  --series-8: #eb6263;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--page);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0 0 8px;
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+h1 {
+  font-size: 20px;
+}
+h2 {
+  font-size: 16px;
+}
+h3 {
+  font-size: 14px;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+code,
+.mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+/* Layout ----------------------------------------------------------------- */
+
+.chrome {
+  display: grid;
+  grid-template-columns: 216px 1fr;
+  min-height: 100vh;
+}
+
+.sidebar {
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  padding: 20px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.brand {
+  padding: 0 8px 16px;
+}
+.brand-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.brand-row svg {
+  flex: none;
+  border-radius: 7px;
+}
+.brand-row strong {
+  line-height: 1.2;
+}
+.brand strong {
+  display: block;
+  font-size: 15px;
+}
+.brand span {
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+.nav-link {
+  display: block;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+.nav-link:hover {
+  background: var(--page);
+  text-decoration: none;
+}
+.nav-link[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sidebar-foot {
+  margin-top: auto;
+  padding-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.main {
+  padding: 24px 28px 48px;
+  max-width: 1400px;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--gap);
+  margin-bottom: 20px;
+}
+
+/* Panels ----------------------------------------------------------------- */
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+
+.panel + .panel {
+  margin-top: var(--gap);
+}
+
+.grid {
+  display: grid;
+  gap: var(--gap);
+}
+.grid.two {
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+}
+.grid.facts {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+
+.fact dt {
+  color: var(--ink-faint);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0;
+}
+.fact dd {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.fact dd.small {
+  font-size: 13px;
+}
+
+/* Tables ----------------------------------------------------------------- */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th {
+  text-align: left;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-faint);
+  font-weight: 600;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+tbody tr:hover {
+  background: var(--page);
+}
+
+.num {
+  text-align: right;
+}
+
+/* Controls --------------------------------------------------------------- */
+
+button,
+.button {
+  font: inherit;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 7px 14px;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+button.danger {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 7px 10px;
+  width: 100%;
+}
+
+input:focus-visible,
+select:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--ink-faint);
+}
+
+label.field {
+  display: block;
+  margin-bottom: 12px;
+}
+label.field > span {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin-bottom: 4px;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* States ----------------------------------------------------------------- */
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+}
+.pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pill.queued {
+  color: var(--ink-faint);
+}
+.pill.running {
+  color: var(--busy);
+}
+.pill.finished {
+  color: var(--good);
+}
+.pill.cancelled,
+.pill.interrupted {
+  color: var(--warn);
+}
+.pill.failed {
+  color: var(--bad);
+}
+
+.notice {
+  border-left: 3px solid var(--line-strong);
+  padding: 10px 14px;
+  color: var(--ink-soft);
+  background: var(--panel);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  font-size: 13px;
+}
+.notice.error {
+  border-left-color: var(--bad);
+  color: var(--bad);
+}
+
+.empty {
+  color: var(--ink-faint);
+  padding: 28px;
+  text-align: center;
+}
+
+.log {
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  max-height: 340px;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  margin: 0;
+}
+
+.chart {
+  height: 280px;
+}
+
+.dropzone {
+  border: 2px dashed var(--line-strong);
+  border-radius: var(--radius);
+  padding: 28px;
+  text-align: center;
+  color: var(--ink-soft);
+  background: var(--page);
+}
+.dropzone.over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  display: inline-block;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 3s;
+  }
+}
+
+@media (max-width: 760px) {
+  .chrome {
+    grid-template-columns: 1fr;
+  }
+  .sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .main {
+    padding: 16px;
+  }
+}
+
+/* The workflow pack list, its wizard and its plan. */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.card {
+  display: block;
+  text-align: left;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.card p {
+  margin: 6px 0 0;
+}
+
+.form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px 20px;
+}
+
+div.field > label {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin-bottom: 4px;
+}
+div.field input,
+div.field select {
+  width: 100%;
+}
+div.field p.small {
+  margin: 4px 0 0;
+}
+
+.small {
+  font-size: 12px;
+}
+
+/* A small button for a name the person made, under the command bar. */
+.chip {
+  padding: 2px 8px;
+  font-size: 12px;
+  border-radius: 999px;
+}
+
+/*
+ * Mol* draws its own overlay of viewport buttons (reset zoom, orient axes,
+ * expand). Studio's controls, selections and charts drive the scene instead,
+ * and two sets of controls over one scene is how a front end becomes
+ * confusing (docs/gui-spec.md §4.4).
+ */
+.msp-viewport-controls {
+  display: none;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chips .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+button.plain {
+  border: none;
+  background: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}

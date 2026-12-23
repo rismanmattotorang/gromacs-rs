@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# H1 — Protein-ligand relative binding free energy. See docs/gui-spec.md §6.2.
+id = "H1"
+name = "Relative binding free energy"
+domain = "healthcare"
+summary = """
+Two ligands of one target, turned into each other through a hybrid topology, in the \
+protein and in water. The difference between the two legs is the difference in binding \
+free energy, which is what a medicinal chemist compares analogues with."""
+reports = [
+  "ΔΔG for the pair, with the uncertainty from the estimator",
+  "the overlap between neighbouring windows, which is what says whether the number is trustworthy",
+  "the convergence of each leg over time, forwards and backwards",
+  "the cycle closure, where the edges form a cycle",
+]
+caveats = [
+  "A relative free energy is relative: it compares two ligands that differ by a little. Two ligands that differ by a lot need a different method.",
+  "Poor overlap between windows makes a number that looks fine and is not. Read the overlap matrix before the number.",
+  "The charge of the two ligands must match, or a correction is needed that this pack does not apply.",
+  "A protonation state chosen wrongly moves ΔΔG by more than most chemistry does.",
+]
+cost = "Days per edge on one machine; this is the expensive one."
+reference = "A published edge of the same target, re-run and compared."
+
+[[requires]]
+kind = "forcefield"
+name = "An atomistic protein force field with ligand parameters (GAFF2, CGenFF or OpenFF)"
+why = "The protein, the ligands and the hybrid topology between them"
+
+[[requires]]
+kind = "tool"
+name = "An MBAR estimator"
+why = "The free energy from the windows"
+
+[[parameter]]
+name = "complex"
+kind = "file"
+label = "The protein with ligand A bound"
+
+[[parameter]]
+name = "ligand_b"
+kind = "file"
+label = "Ligand B"
+
+[[parameter]]
+name = "windows"
+kind = "integer"
+label = "λ windows"
+default = "12"
+min = 5
+max = 40
+
+[[parameter]]
+name = "window_ns"
+kind = "number"
+label = "Time per window"
+default = "5"
+min = 0.5
+max = 100
+unit = "ns"
+
+[[parameter]]
+name = "temperature"
+kind = "number"
+label = "Temperature"
+default = "298"
+min = 250
+max = 400
+unit = "K"
+
+[[step]]
+id = "hybrid"
+label = "Make the hybrid topology"
+kind = "build"
+needs = ["hybrid-topology"]
+
+[[step]]
+id = "equilibrate-complex"
+label = "Equilibrate the complex"
+kind = "run"
+after = ["hybrid"]
+options = { integrator = "md", nsteps = "500000", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "complex-windows"
+label = "λ window in the complex"
+kind = "run"
+after = ["equilibrate-complex"]
+repeat = "windows"
+needs = ["free-energy"]
+options = { integrator = "sd", free_energy = "yes", ref_t = "{{temperature}}", nstdhdl = "100" }
+
+[[step]]
+id = "equilibrate-water"
+label = "Equilibrate the ligand in water"
+kind = "run"
+after = ["hybrid"]
+options = { integrator = "md", nsteps = "500000", ref_t = "{{temperature}}", pcoupl = "C-rescale" }
+
+[[step]]
+id = "water-windows"
+label = "λ window in water"
+kind = "run"
+after = ["equilibrate-water"]
+repeat = "windows"
+needs = ["free-energy"]
+options = { integrator = "sd", free_energy = "yes", ref_t = "{{temperature}}", nstdhdl = "100" }
+
+[[step]]
+id = "estimate"
+label = "MBAR over both legs"
+kind = "analyse"
+after = ["complex-windows", "water-windows"]
+needs = ["mbar"]
+
+[[step]]
+id = "report"
+label = "Report"
+kind = "report"
+after = ["estimate"]
