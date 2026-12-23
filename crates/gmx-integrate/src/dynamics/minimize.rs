@@ -176,26 +176,43 @@ fn largest_move(a: &[RVec], b: &[RVec]) -> f32 {
 /// Breaks lines at spaces so that none is longer than `width`, but for words that are
 /// (`wrap_lines` without indentation).
 fn wrap_lines(text: &str, width: usize) -> String {
-    let mut out = String::with_capacity(text.len());
-    for (n, line) in text.split('\n').enumerate() {
-        if n > 0 {
-            out.push('\n');
+    let buf = text.as_bytes();
+    let at = |i: usize| buf.get(i).copied().unwrap_or(0);
+    let mut out: Vec<u8> = Vec::with_capacity(buf.len());
+    let mut start = 0;
+    loop {
+        // The last space of this pass, in the text and in the result.
+        let (mut space, mut space_out) = (0, None);
+        let mut i = start;
+        while (i - start < width || space_out.is_none()) && at(i) != 0 {
+            out.push(buf[i]);
+            if buf[i] == b' ' {
+                (space, space_out) = (i, Some(out.len() - 1));
+            }
+            // A line break that is not the last character starts a line.
+            if buf[i] == b'\n' && at(i + 1) != 0 {
+                start = i + 1;
+            }
+            i += 1;
         }
-        let mut rest = line;
-        while rest.len() > width {
-            // The last space among the first `width` bytes, else the first one after them.
-            let cut = match rest.as_bytes()[..width].iter().rposition(|&c| c == b' ') {
-                Some(at) => Some(at),
-                None => rest.find(' '),
-            };
-            let Some(at) = cut else { break };
-            out.push_str(&rest[..at]);
-            out.push('\n');
-            rest = &rest[at + 1..];
+        if at(i) == b'\n' && at(i + 1) == 0 {
+            out.push(buf[i]);
+            i += 1;
         }
-        out.push_str(rest);
+        if at(i) == 0 {
+            break;
+        }
+        // A word that is longer than a line stays on its line.
+        let fits = i - start <= width;
+        start = space + 1;
+        if let Some(space_out) = space_out {
+            out.truncate(space_out + 1);
+            if fits {
+                out[space_out] = b'\n';
+            }
+        }
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The head of the search for the log and the user (`sp_header`).
@@ -686,10 +703,19 @@ mod tests {
 
     #[test]
     fn lines_break_at_spaces() {
-        assert_eq!(wrap_lines("aa bb cc", 5), "aa bb\ncc");
+        // Worked out by hand from upstream's loop.
+        assert_eq!(wrap_lines("aa bb cc", 5), "aa\nbb cc");
         assert_eq!(wrap_lines("aa bb cc", 4), "aa\nbb\ncc");
-        assert_eq!(wrap_lines("aaaaaaa bb", 4), "aaaaaaa\nbb");
-        assert_eq!(wrap_lines("\naa bb\ncc dd ee\n", 5), "\naa bb\ncc dd\nee\n");
+        assert_eq!(wrap_lines("aa bb cc", 8), "aa bb cc");
+        assert_eq!(wrap_lines("aa bb cc", 7), "aa bb\ncc");
+        // A word that is longer than a line is not cut off from the next one.
+        assert_eq!(wrap_lines("aaaaaaa bb", 4), "aaaaaaa bb");
+        assert_eq!(wrap_lines("aaaaaaa bb cc", 4), "aaaaaaa bb\ncc");
+        // A line of exactly the width that a line break follows is broken too, the last
+        // line break is not.
+        assert_eq!(wrap_lines("\naa bb\ncc dd ee\n", 5), "\naa\nbb\ncc\ndd ee\n");
+        assert_eq!(wrap_lines("aa bb\n", 5), "aa bb\n");
+        assert_eq!(wrap_lines("", 5), "");
     }
 
     #[test]

@@ -195,6 +195,17 @@ fn walks_are_those_of_upstream() {
                     count("no state is chosen");
                     break;
                 }
+                // F-139: before upstream finds that no state is chosen, it reads a number behind
+                // the end of a list. What is there differs from machine to machine, and with a
+                // large number upstream stays in its state instead of stopping.
+                (Err(e), Some((their_next, _)))
+                    if their_next as usize == state as usize
+                        && e.to_string()
+                            .contains("choosing new lambda state with a Gibbs move") =>
+                {
+                    count("no state is chosen, upstream stays by what is behind its list");
+                    break;
+                }
                 (ours, theirs) => panic!("{what}: {ours:?} instead of {theirs:?}"),
             };
             assert_eq!(samples(&ours.history), their_samples, "{what}");

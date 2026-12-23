@@ -488,6 +488,8 @@ fn random_topologies_are_read_identically() {
     let path = dir.join("main.top");
     let mut g = Gen::new(20_261_223);
     let mut counts = [0; 3];
+    let glibc = cfg!(all(target_os = "linux", target_env = "gnu"));
+    let mut left_out = 0;
     for _ in 0..8000 {
         let mut text = if g.chance(0.2) { sound_topology(&mut g) } else { random_topology(&mut g) };
         if g.chance(0.5) {
@@ -507,10 +509,17 @@ fn random_topologies_are_read_identically() {
             user_vdw: g.chance(0.3),
             ..TopologyOptions::default()
         };
+        // F-168: with the C library of macOS upstream never returns for one of these files
+        // when angles become constraints, so they are compared only where it uses glibc.
+        if !glibc && options.constraints >= 3 {
+            left_out += 1;
+            continue;
+        }
         counts[check_topology(&path, &options) as usize] += 1;
     }
     let [same, fail, undefined] = counts;
-    println!("{same} topologies, {fail} failures, {undefined} undefined");
-    assert!(same > 1500 && fail > 1500 && undefined < 2500, "{same} {fail} {undefined}");
+    println!("{same} topologies, {fail} failures, {undefined} undefined, {left_out} left out");
+    let least = if glibc { 1500 } else { 1000 };
+    assert!(same > least && fail > least && undefined < 2500, "{same} {fail} {undefined}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

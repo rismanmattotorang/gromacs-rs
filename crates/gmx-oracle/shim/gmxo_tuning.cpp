@@ -145,12 +145,13 @@ extern "C"
                     {
                         continue;
                     }
-                    // The kernel for SIMD that upstream has with j-clusters of 8, or of 4.
+                    // The kernel for SIMD whose j-clusters are those of the build's increase of
+                    // the radius: 4xN where the build has it (AVX2: 8), else 2xNN (AVX-512: 8).
                     const gmx::NbnxmKernelType kernel =
                             c->gpu != 0 ? gmx::NbnxmKernelType::Gpu8x8x8
                             : k == 0 ? gmx::NbnxmKernelType::Cpu4x4_PlainC
-                                   : (sc_haveNbnxmSimd2xmmKernels ? gmx::NbnxmKernelType::Cpu4xN_Simd_2xNN
-                                                                  : gmx::NbnxmKernelType::Cpu4xN_Simd_4xN);
+                                   : (sc_haveNbnxmSimd4xmKernels ? gmx::NbnxmKernelType::Cpu4xN_Simd_4xN
+                                                                 : gmx::NbnxmKernelType::Cpu4xN_Simd_2xNN);
                     if (k == 1 && !sc_haveNbnxmSimd2xmmKernels && !sc_haveNbnxmSimd4xmKernels)
                     {
                         continue;
