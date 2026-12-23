@@ -59,6 +59,8 @@ pub enum Counter {
     VsiteConstruct,
     /// Pair search, and putting atoms into the box.
     PairSearch,
+    /// Work given to a graphics card.
+    LaunchGpu,
     /// All forces but those from the mesh.
     Force,
     /// Forces from the mesh.
@@ -73,6 +75,8 @@ pub enum Counter {
     PmeSolveLj,
     /// Coulomb potential in reciprocal space.
     PmeSolve,
+    /// Waiting for a graphics card.
+    WaitGpu,
     /// Forces of virtual sites.
     VsiteSpread,
     /// Pulling.
@@ -106,11 +110,13 @@ pub enum Counter {
 use Counter as C;
 
 /// The counters in the order of the table with their names.
-const ACTIVITIES: [(Counter, &str); 11] = [
+const ACTIVITIES: [(Counter, &str); 13] = [
     (C::VsiteConstruct, "Vsite constr."),
     (C::PairSearch, "Neighbor search"),
+    (C::LaunchGpu, "Launch PP GPU ops."),
     (C::Force, "Force"),
     (C::PmeMesh, "PME mesh"),
+    (C::WaitGpu, "Wait GPU NB local"),
     (C::VsiteSpread, "Vsite spread"),
     (C::Pull, "COM pull force"),
     (C::Trajectory, "Write traj."),

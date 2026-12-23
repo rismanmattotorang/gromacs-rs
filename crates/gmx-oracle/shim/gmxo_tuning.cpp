@@ -51,7 +51,7 @@ extern "C"
     struct gmxo_tuning
     {
         // Settings that replace those of the file; the last is the interval of the user or 0.
-        int   nstlist, integrator, etc, efep, wanted;
+        int   nstlist, integrator, etc, efep, wanted, gpu;
         float tolerance, pressureTolerance, rlist, boxFactor;
         // Constant temperature of the ensemble, or negative for none.
         float ensembleTemperature;
@@ -59,7 +59,7 @@ extern "C"
         float density, rlistFirst, rlistLast, increase;
         int   nstlistLast, clusterI, clusterJ, error;
         char  log[512];
-        // The list with the kernel for 4x4 and for 4x8 clusters: steps between prunings or -1,
+        // The list with the kernel for 4x4 (or for a GPU) and for 4x8 clusters: steps between prunings or -1,
         // radius of the inner list, clusters, text.
         int   nstlistPrune[2];
         float rlistInner[2];
@@ -102,10 +102,11 @@ extern "C"
                 c->density = computeEffectiveAtomDensity(
                         state.x, box, std::max(ir.rcoulomb, ir.rvdw), MPI_COMM_NULL);
                 const VerletbufListSetup setup =
-                        verletbufGetSafeListSetup(ListSetupType::CpuSimdWhenSupported);
+                        verletbufGetSafeListSetup(
+                                c->gpu ? ListSetupType::Gpu : ListSetupType::CpuSimdWhenSupported);
                 c->clusterI = setup.cluster_size_i;
                 c->clusterJ = setup.cluster_size_j;
-                c->increase = gmx::nbnxmPairlistVolumeRadiusIncrease(false, 1.0F);
+                c->increase = gmx::nbnxmPairlistVolumeRadiusIncrease(c->gpu != 0, 1.0F);
                 if (ir.verletbuf_tol > 0 && !(EI_MD(ir.eI) && ir.etc == TemperatureCoupling::No))
                 {
                     ir.rlist = calcVerletBufferSize(mtop,
@@ -125,7 +126,7 @@ extern "C"
                 }
                 try
                 {
-                    gmx::increaseNstlist(log, comm, &ir, c->wanted, &mtop, box, c->density, false);
+                    gmx::increaseNstlist(log, comm, &ir, c->wanted, &mtop, box, c->density, c->gpu != 0);
                 }
                 catch (const FatalError&)
                 {
@@ -140,20 +141,22 @@ extern "C"
                 {
                     c->setup[k][0] = 0;
                     c->sizeJ[k]    = 0;
-                    if (c->error != 0 || ir.nstlist < 1)
+                    if (c->error != 0 || ir.nstlist < 1 || (c->gpu != 0 && k == 1))
                     {
                         continue;
                     }
                     // The kernel for SIMD that upstream has with j-clusters of 8, or of 4.
                     const gmx::NbnxmKernelType kernel =
-                            k == 0 ? gmx::NbnxmKernelType::Cpu4x4_PlainC
+                            c->gpu != 0 ? gmx::NbnxmKernelType::Gpu8x8x8
+                            : k == 0 ? gmx::NbnxmKernelType::Cpu4x4_PlainC
                                    : (sc_haveNbnxmSimd2xmmKernels ? gmx::NbnxmKernelType::Cpu4xN_Simd_2xNN
                                                                   : gmx::NbnxmKernelType::Cpu4xN_Simd_4xN);
                     if (k == 1 && !sc_haveNbnxmSimd2xmmKernels && !sc_haveNbnxmSimd4xmKernels)
                     {
                         continue;
                     }
-                    gmx::PairlistParams params(kernel, {}, false, ir.rlist, false);
+                    gmx::PairlistParams params(
+                            kernel, gmx::PairlistType::Hierarchical8x8x8, false, ir.rlist, false);
                     interaction_const_t ic;
                     ic.coulomb.cutoff = ir.rcoulomb;
                     ic.vdw.cutoff     = ir.rvdw;

@@ -4,7 +4,9 @@
 #![cfg(gmx_oracle)]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use gmx_integrate::list_tuning::{increase_interval, list_setup, radius_increase, tune_pair_list};
+use gmx_integrate::list_tuning::{
+    GPU_CLUSTERS, increase_interval, list_setup, radius_increase, tune_pair_list,
+};
 use gmx_integrate::verlet_buffer::{ClusterSizes, effective_atom_density};
 use gmx_io::tpr;
 use gmx_oracle::tuning::{Tuning, tune_pair_list as upstream};
@@ -14,7 +16,7 @@ const MD: i32 = 0;
 const SD: i32 = 9;
 const VV: i32 = 10;
 
-fn cases(rlist: f32, efep: i32) -> Vec<Tuning> {
+fn cases(rlist: f32, efep: i32, gpu: i32) -> Vec<Tuning> {
     let mut out = Vec::new();
     for (integrator, etc) in [(MD, 5), (MD, 0), (SD, 0), (VV, 2), (VV, 0)] {
         for nstlist in [0, 1, 10, 20, 45, 100] {
@@ -32,6 +34,7 @@ fn cases(rlist: f32, efep: i32) -> Vec<Tuning> {
                                 etc,
                                 efep,
                                 wanted,
+                                gpu,
                                 tolerance,
                                 pressure_tolerance,
                                 rlist,
@@ -50,6 +53,15 @@ fn cases(rlist: f32, efep: i32) -> Vec<Tuning> {
 
 #[test]
 fn intervals_and_cutoffs_are_those_of_upstream() {
+    compare(0);
+}
+
+#[test]
+fn those_for_graphics_cards_too() {
+    compare(1);
+}
+
+fn compare(gpu: i32) {
     let (mut pruned, mut not_pruned, mut wide) = (0, 0, 0);
     let (mut longer, mut shorter, mut same, mut errors) = (0, 0, 0, 0);
     // The protein has so many kinds of atoms that each case takes seconds without optimization.
@@ -64,7 +76,7 @@ fn intervals_and_cutoffs_are_those_of_upstream() {
         let input = tpr::read_file(&path).unwrap();
         let (mut ir, mtop) = (input.ir.unwrap(), input.mtop.unwrap());
         let x = input.state.x.unwrap();
-        let mut cases: Vec<_> = cases(ir.rlist, ir.efep).into_iter().step_by(every).collect();
+        let mut cases: Vec<_> = cases(ir.rlist, ir.efep, gpu).into_iter().step_by(every).collect();
         // SAFETY: the integrators have dynamics, no tolerance is zero, and the boxes are not
         // smaller than those of the files.
         unsafe { upstream(&path, &mut cases) }.unwrap();
@@ -72,9 +84,11 @@ fn intervals_and_cutoffs_are_those_of_upstream() {
             let settings = (name, c);
             let (i, j) = (c.cluster_i as usize, c.cluster_j as usize);
             assert!(i.min(j) >= 4, "larger clusters need no more than those of 4");
-            let clusters = [4, 8]
-                .map(|j| ClusterSizes { i: 4, j })
+            // On a card the increase is that of 4x8, too.
+            let clusters = [(4, 4), (4, 8), (8, 8)]
+                .map(|(i, j)| ClusterSizes { i, j })
                 .into_iter()
+                .filter(|s| (*s == GPU_CLUSTERS) == (gpu == 1))
                 .find(|&s| radius_increase(s, 1.0) == c.increase)
                 .unwrap();
             ir.nstlist = c.nstlist;
@@ -110,7 +124,7 @@ fn intervals_and_cutoffs_are_those_of_upstream() {
                 if size != 4 && size != 8 {
                     continue;
                 }
-                let sizes = ClusterSizes { i: 4, j: size };
+                let sizes = ClusterSizes { i: if gpu == 1 { 8 } else { 4 }, j: size };
                 // The increase of the radius is for the clusters of the build.
                 if sizes != clusters {
                     let text = list_setup(&whole, &mtop, density, sizes, true).unwrap().1;
@@ -120,7 +134,8 @@ fn intervals_and_cutoffs_are_those_of_upstream() {
                 let (pruning, text) = list_setup(&whole, &mtop, density, sizes, true).unwrap();
                 let got = pruning.map_or((-1, whole.rlist), |p| (p.interval, p.radius));
                 assert_eq!(got, (c.nstlist_prune[k], c.rlist_inner[k]), "{settings:?}");
-                assert_eq!(text.trim(), c.setup_text(k).trim(), "{settings:?}");
+                let theirs = c.setup_text(k).replace("dynamic, rolling pruning", "dynamic pruning");
+                assert_eq!(text.trim(), theirs.trim(), "{settings:?}");
                 if pruning.is_some() {
                     pruned += 1
                 } else {
@@ -128,7 +143,7 @@ fn intervals_and_cutoffs_are_those_of_upstream() {
                 }
                 wide += usize::from(size == 8);
             }
-            assert_eq!(message.clone().unwrap_or_default(), c.message().trim_end(), "{settings:?}");
+            assert_eq!(message.clone().unwrap_or_default(), c.message().trim(), "{settings:?}");
             let first = (c.rlist != c.rlist_first).then(|| {
                 assert!(messages[0].starts_with("Changing rlist from "), "{settings:?}");
             });

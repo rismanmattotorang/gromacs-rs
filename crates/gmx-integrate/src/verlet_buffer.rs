@@ -750,7 +750,13 @@ impl<'a> Estimate<'a> {
 
     /// The error of the pressure (bar) because of missing Lennard-Jones forces
     /// (`pressureError`).
-    fn pressure_error(&self, temperature: f32, nstlist: i32, rlist: f32) -> GmxResult<f32> {
+    fn pressure_error(
+        &self,
+        temperature: f32,
+        nstlist: i32,
+        first_age: i32,
+        rlist: f32,
+    ) -> GmxResult<f32> {
         const INTERVAL: i32 = 5;
         // Of the steps at which non-bonded forces are computed.
         let every = nonbonded_factor(self.ir);
@@ -764,7 +770,7 @@ impl<'a> Estimate<'a> {
         let mut step = 0;
         while step < lifetime + INTERVAL {
             step = step.min(lifetime);
-            let time = (f64::from(step * every) * self.ir.delta_t) as f32;
+            let time = (f64::from((step + first_age) * every) * self.ir.delta_t) as f32;
             let kt = displacement_variance(self.ir, temperature, time);
             let error = self.drift(kt, &disp, &rep, &Derivatives::default(), rlist)?;
             // The ends count in full.
@@ -795,7 +801,8 @@ fn nonbonded_factor(ir: &InputRec) -> i32 {
 }
 
 /// The error of the pressure (bar) with a pair list of radius `rlist` that is used for
-/// `nstlist` steps (`verletBufferPressureError`).
+/// `nstlist` steps (`verletBufferPressureError`). Positions are `first_age` steps older than
+/// those of the list when it is first used.
 ///
 /// # Errors
 /// The interactions are not among those that the estimate is for.
@@ -803,7 +810,7 @@ pub fn pressure_error(
     mtop: &Mtop,
     density: f32,
     ir: &InputRec,
-    nstlist: i32,
+    (nstlist, first_age): (i32, i32),
     rlist: f32,
     temperature: f32,
     sizes: ClusterSizes,
@@ -811,7 +818,7 @@ pub fn pressure_error(
     if temperature <= 0.0 {
         return Ok(0.0);
     }
-    Estimate::new(mtop, density, ir, sizes)?.pressure_error(temperature, nstlist, rlist)
+    Estimate::new(mtop, density, ir, sizes)?.pressure_error(temperature, nstlist, first_age, rlist)
 }
 
 /// The cut-off (nm) of a pair list that is used for `nstlist` steps, so that the energy of an
@@ -863,7 +870,7 @@ pub fn pair_list_cutoff(
         let drift = (d(drift) / per_time) as f32;
         let tolerance = ir.verlet_buffer_pressure_tolerance;
         if drift.abs() > ir.verletbuf_tol
-            || tolerance > 0.0 && e.pressure_error(temperature, nstlist, rlist)? > tolerance
+            || tolerance > 0.0 && e.pressure_error(temperature, nstlist, 0, rlist)? > tolerance
         {
             too_small = middle;
         } else {

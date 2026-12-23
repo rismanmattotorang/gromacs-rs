@@ -325,7 +325,10 @@ fn what_cannot_be_done_is_refused_before_files_change() {
         "-ntomp -1",
         "-nt 2 -ntomp 3",
         "-ntmpi 2",
-        "-nb gpu",
+        "-nb some",
+        "-nb gpu -reprod",
+        "-nb gpu -gpu_id 99",
+        "-pme gpu",
         "-pme some",
         "-tunepme",
         "-nsteps -3",
@@ -338,6 +341,10 @@ fn what_cannot_be_done_is_refused_before_files_change() {
         let error = dir.mdrun("md-vrescale", more).unwrap_err();
         assert!(!error.is_empty(), "{more}");
         assert!(dir.names().is_empty(), "{more}: {:?}", dir.names());
+    }
+    for (name, why) in [("fep-coul", "free-energy"), ("md-groups", "energy groups")] {
+        let error = dir.mdrun(name, "-nb gpu").unwrap_err();
+        assert!(error.contains(why) && dir.names().is_empty(), "{name}: {error}");
     }
     assert!(dir.mdrun("missing", "").unwrap_err().contains("missing.tpr"));
     let help = dir.mdrun("md-vrescale", "-h").unwrap();
@@ -500,4 +507,48 @@ fn the_interval_between_searches_is_that_of_upstream() {
     assert!(error.contains("the box is too small"), "{error}");
     let error = dir.mdrun("md-nve", "-nsteps 1 -nstlist 20").unwrap_err();
     assert!(error.contains("without verlet-buffer-tolerance"), "{error}");
+}
+
+/// Runs with short-range forces on a graphics card go the same way as those without, with
+/// lists that are used for longer and pruned. Without a card nothing is tested, unless
+/// `GMX_ACCEL_REQUIRED` is set.
+#[test]
+fn a_card_gives_the_same_run() {
+    if gmx_accel::devices().is_empty() {
+        assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no card");
+        return;
+    }
+    let dir = Scratch::new("card");
+    for (name, more) in [
+        ("md-nve", ""),
+        ("vv-nve", ""),
+        ("md-tilted", ""),
+        ("md-walls", ""),
+        ("../tpr/villin-pme", "-nsteps 40 -nstlist 40"),
+    ] {
+        let mut potentials = Vec::new();
+        for (kind, on) in [("cpu", "-nb cpu"), ("gpu", "-nb gpu -gpu_id 0")] {
+            dir.mdrun(name, &format!("{on} {more} -deffnm {kind}")).unwrap();
+            let log = dir.log(&format!("{kind}.log"));
+            assert_eq!(log.contains("Using GPU 8x8 nonbonded"), kind == "gpu", "{name}");
+            assert_eq!(log.contains("computed on card 0: "), kind == "gpu", "{name}");
+            if name.contains("villin") && kind == "gpu" {
+                assert!(log.contains("Using a dual 8x4 pair-list setup"), "{log}");
+            }
+            let energies = edr::EdrFile::read(&dir.path(&format!("{kind}.edr"))).unwrap();
+            let at = energies.names.iter().position(|n| n.name == "Potential").unwrap();
+            let of: Vec<f64> = energies.frames.iter().map(|f| f.energies[at].e).collect();
+            potentials.push(of);
+            for file in dir.names() {
+                if !file.ends_with("log") {
+                    std::fs::remove_file(dir.path(&file)).unwrap();
+                }
+            }
+        }
+        assert_eq!(potentials[0].len(), potentials[1].len());
+        assert!(!potentials[0].is_empty());
+        for (step, (cpu, gpu)) in potentials[0].iter().zip(&potentials[1]).enumerate() {
+            assert!((cpu - gpu).abs() < 1e-5 * cpu.abs(), "{name}: frame {step}: {cpu} {gpu}");
+        }
+    }
 }

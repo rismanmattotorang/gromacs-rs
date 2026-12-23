@@ -212,6 +212,33 @@ fn the_kernel_agrees_with_the_one_for_atoms() {
     }
 }
 
+/// Two atoms at exactly the cut-off do not interact, as in the kernels for processors.
+#[test]
+fn the_cut_off_does_not_belong_to_the_range() {
+    let b = boxes::rectangular(2.6, 2.7, 2.8);
+    let ic = InteractionConstants::new(&settings(CoulombType::ReactionField, 0.75)).unwrap();
+    let tables = EwaldTables::new(&ic, 1.0, 0.0, false).unwrap();
+    let mut nbfp = vec![0.0; 8];
+    nbfp[..2].copy_from_slice(&[0.0157, 3.16e-5]);
+    let lj = LjParameters::new(nbfp, None).unwrap();
+    let forces = |second: f32| {
+        let (x, charge) = ([[0.5, 1.0, 1.0], [second, 1.0, 1.0]], [0.4, -0.4]);
+        let exclusions = ListOfLists::new(vec![0, 1, 2], vec![0, 1]).unwrap();
+        let grid = SuperClusterGrid::new(&x, &charge, &b).unwrap();
+        let mut list = SuperClusterPairList::default();
+        let (size, team) = ((1, 0), Team::default());
+        super_cluster_pair_list(&grid, PbcType::Xyz, &b, 1.0, &exclusions, size, &team, &mut list)
+            .unwrap();
+        let mut out = KernelOutput::new(grid.atoms().len(), 1);
+        let kernel = GpuReferenceKernel::new(&ic, &tables, &lj).unwrap();
+        let types = grid.sorted(&[0, 0], 1);
+        kernel.run(&list, &grid, &types, &calc_shifts(&b), true, &mut out).unwrap();
+        out.f[grid.places()[0] as usize][0]
+    };
+    assert_eq!(forces(1.25), 0.0);
+    assert!(forces(1.249).abs() > 0.1);
+}
+
 #[test]
 fn the_list_does_not_depend_on_the_threads() {
     let mut g = Gen::new(0x5203);

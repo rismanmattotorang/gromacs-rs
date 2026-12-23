@@ -23,11 +23,12 @@ interface, `gmx-accel::Device`, and one source per kernel (SPECS §7).
 | 5-4 | Short-range kernel with pruning, all forms of Coulomb and Lennard-Jones interactions (**done** for the portable class; speed not measured) | `nbnxm/cuda/nbnxm_cuda_kernel.cuh` and the like | `gmx-nbnxm`, `gmx-accel` | T1 against 5-2 and `kernel_ref`; T2 between devices | to run |
 | 5-5 | PME: spreading, transforms, solving, gathering | `ewald/pme_gpu_*`, `fft/gpu_3dfft*` | `gmx-pme` | T1 against the PME of the processor | to run |
 | 5-6 | Bonded forces, LINCS, SETTLE, leap-frog; positions that stay on the card | `listed_forces/listed_forces_gpu*`, `mdlib/*_gpu*` | `gmx-bonded`, `gmx-constraints`, `gmx-integrate` | T1 for a step; whole runs as in Phase 3 | to run |
-| 5-7 | Division of the work between processor and card (`-nb`, `-pme`, `-bonded`, `-update`) and its errors | `taskassignment/` | `gmx-integrate`, `gmx-cli` | the same decisions as upstream for the same input | no |
+| 5-7 | Division of the work between processor and card (`-nb`, `-pme`, `-bonded`, `-update`) and its errors (**done** for `-nb` and `-gpu_id`; the others with 5-5 and 5-6) | `taskassignment/` | `gmx-integrate`, `gmx-cli` | the same decisions as upstream for the same input | no |
 | 5-8 | Studio v1 with Mol* | — | `gmx-control`, web | SPECS §9 | no |
 | 5-9 | Benchmarks P1 and P3-h | — | `xtask` | the gate | yes |
 
-Order: 5-7 with the kernel of 5-4 in the step loop next, then 5-5, 5-6 and 5-8. All run on the
+Order: 5-5 next, then 5-6 and 5-8. `-nb auto` stays with the processor until it is known on which cards
+`-nb gpu` is faster; upstream takes a card whenever there is one. All run on the
 software device without a card (ADR 0012); speed needs one.
 
 ## Decisions to make on the first card

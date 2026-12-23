@@ -50,7 +50,8 @@
 //! their steps: the renewal does not move atoms into the box.
 //!
 //! [`ForceCalculator::use_vector_kernel`] chooses the lists of clusters and the kernels with
-//! vector instructions instead. Those lists are renewed at searches only, as upstream.
+//! vector instructions instead, and [`ForceCalculator::use_gpu`] a graphics card. Those lists
+//! are renewed at searches only, as upstream.
 //!
 //! With free-energy perturbation dV/dλ and the energies at foreign λ are computed together
 //! with the energies.
@@ -67,6 +68,7 @@
 
 use std::sync::Arc;
 
+use gmx_accel::Device;
 use gmx_bonded::distance_restraints::{
     DistanceHistory, DistanceRestraintSettings, DistanceRestraints,
 };
@@ -122,7 +124,9 @@ const P3M: i32 = 5;
 use crate::walls::{WallOutput, Walls};
 
 mod free_energy;
+mod gpu;
 use free_energy::Perturbation;
+use gpu::GpuPath;
 
 const COULOMB: usize = LambdaComponent::Coulomb as usize;
 const VDW: usize = LambdaComponent::VanDerWaals as usize;
@@ -251,7 +255,7 @@ impl SearchedPairs {
 
 /// Everything about a system that its forces depend on, but for positions and box
 /// (`t_forcerec`).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ForceCalculator {
     cycles: Arc<WallCycles>,
     team: Arc<Team>,
@@ -292,6 +296,8 @@ pub struct ForceCalculator {
     pairs: Option<SearchedPairs>,
     /// Used instead of `pairs` when it is there.
     vector: Option<VectorPath>,
+    /// Used instead of both, if there.
+    gpu: Option<GpuPath>,
     listed: ListedOutput,
     distance_restraints: Option<DistanceRestraints>,
     orientation_restraints: Option<OrientationRestraints>,
@@ -615,6 +621,7 @@ impl ForceCalculator {
             field,
             pairs: None,
             vector: None,
+            gpu: None,
             listed: ListedOutput::new(n, num_energy_groups),
             distance_restraints: distance_restraints(ir, mtop)?,
             orientation_restraints,
@@ -754,6 +761,9 @@ impl ForceCalculator {
         if let Some(vector) = &mut self.vector {
             vector.pairs = None;
         }
+        if let Some(gpu) = &mut self.gpu {
+            gpu.forget();
+        }
         Ok(())
     }
 
@@ -766,6 +776,7 @@ impl ForceCalculator {
     pub fn use_vector_kernel(&mut self, wanted: bool) -> GmxResult<bool> {
         self.pairs = None;
         self.vector = None;
+        self.gpu = None;
         if wanted && self.perturbation.is_none() {
             let reference = ReferenceKernel::new(&self.constants, &self.tables, &self.lj)?;
             let kinds = (reference.coulomb_kernel(), reference.vdw_kernel());
@@ -775,8 +786,27 @@ impl ForceCalculator {
         Ok(self.vector.is_some())
     }
 
+    /// Computes short-range forces on a graphics card from the next search on.
+    ///
+    /// # Errors
+    /// `NotImplemented` with perturbed interactions; `InconsistentInput` with several energy
+    /// groups; those of [`GpuKernel::new`](gmx_nbnxm::gpu::GpuKernel::new).
+    pub fn use_gpu(&mut self, device: &Device) -> GmxResult<()> {
+        if self.perturbation.is_some() {
+            return Err(unsupported("free-energy perturbation with short-range forces on a card"));
+        }
+        if self.num_atom_groups() > 1 {
+            return Err(GmxError::InconsistentInput(
+                "there are no kernels with energy groups for graphics cards".to_owned(),
+            ));
+        }
+        let gpu = GpuPath::new(device, &self.constants, &self.lj)?;
+        (self.pairs, self.vector, self.gpu) = (None, None, Some(gpu));
+        Ok(())
+    }
+
     /// Uses a shorter list for some steps at a time, which is taken out of that of the search
-    /// (dynamic pruning), or not. Only the kernel with vector instructions does it.
+    /// (dynamic pruning), or not. The reference kernel does not do it.
     ///
     /// # Errors
     /// `InvalidInput` for an interval below one step or a radius below the cut-offs.
@@ -790,6 +820,10 @@ impl ForceCalculator {
         if let Some(vector) = &mut self.vector {
             vector.pruning = pruning;
             vector.pairs = None;
+        }
+        if let Some(gpu) = &mut self.gpu {
+            gpu.pruning = pruning;
+            gpu.forget();
         }
         Ok(())
     }
@@ -868,12 +902,33 @@ impl ForceCalculator {
         let time = self.cycles.start(Counter::PairSearch);
         if step.search {
             self.search(b, x, v)?;
-        } else if self.vector.is_none() {
+        } else if self.vector.is_none() && self.gpu.is_none() {
             self.renew_pairs(b, x)?;
         }
         drop(time);
+        let mut gpu = self.gpu.take();
+        let result = self.calculate_after_search(step, t, b, x, gpu.as_mut(), energies, out);
+        self.gpu = gpu;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn calculate_after_search(
+        &mut self,
+        step: ForceStep,
+        t: f64,
+        b: &Matrix3,
+        x: &[RVec],
+        gpu: Option<&mut GpuPath>,
+        energies: &mut EnergyData,
+        out: &mut StepForces,
+    ) -> GmxResult<()> {
+        let n = self.charge.len();
+        let on_card = {
+            let _time = gpu.as_ref().map(|_| self.cycles.start(Counter::LaunchGpu));
+            gpu.map(|gpu| gpu.start(x, b, step.energy || step.virial)).transpose()?
+        };
         let time = self.cycles.start(Counter::Force);
-        let x = &*x;
         out.virial = [[0.0; 3]; 3];
         let whole = self.graph.as_ref().map(|g| g.shifted(&self.whole_shifts, b, x));
         let whole = whole.as_deref().unwrap_or(x);
@@ -902,12 +957,15 @@ impl ForceCalculator {
         (self.vector, self.listed) = (vector, listed);
         let mut nonbonded = match of_clusters? {
             Some(of_clusters) => of_clusters,
+            None if on_card.is_some() => KernelOutput::new(n, 1),
             None => self.short_range(step, b, x, energies)?,
         };
         let mut fshift = nonbonded.fshift;
         out.f = std::mem::take(&mut nonbonded.f);
-        add_group_energies(energies, PairEnergy::CoulombShortRange, &nonbonded.coulomb);
-        add_group_energies(energies, PairEnergy::LennardJonesShortRange, &nonbonded.vdw);
+        if on_card.is_none() {
+            add_group_energies(energies, PairEnergy::CoulombShortRange, &nonbonded.coulomb);
+            add_group_energies(energies, PairEnergy::LennardJonesShortRange, &nonbonded.vdw);
+        }
 
         let apart = step.virial && self.separate_virial;
         let mut direct = if apart { vec![[0.0; 3]; n] } else { Vec::new() };
@@ -984,6 +1042,17 @@ impl ForceCalculator {
             }
         }
 
+        if let Some(on_card) = on_card {
+            let _time = self.cycles.start(Counter::WaitGpu);
+            nonbonded.f = std::mem::take(&mut out.f);
+            nonbonded.fshift = fshift;
+            on_card.finish(&mut nonbonded)?;
+            out.f = std::mem::take(&mut nonbonded.f);
+            fshift = nonbonded.fshift;
+            add_group_energies(energies, PairEnergy::CoulombShortRange, &nonbonded.coulomb);
+            add_group_energies(energies, PairEnergy::LennardJonesShortRange, &nonbonded.vdw);
+        }
+
         if !self.vsites.is_empty() {
             let _time = self.cycles.start(Counter::VsiteSpread);
             let virial =
@@ -1032,6 +1101,12 @@ impl ForceCalculator {
             has_charge: &self.has_charge,
             exclusions: &self.top.excls,
         };
+        if let Some(gpu) = &mut self.gpu {
+            let _time = self.cycles.start(Counter::SearchLocal);
+            let of = (self.pbc_type, b, self.rlist);
+            let atoms = (&self.charge[..], &self.atom_type[..]);
+            return gpu.search(&x, of, atoms, &self.top.excls, &self.team);
+        }
         if let Some(vector) = &mut self.vector {
             let size = vector.kernel.j_cluster_size();
             let time = self.cycles.start(Counter::GridLocal);

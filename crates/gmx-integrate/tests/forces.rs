@@ -460,3 +460,87 @@ fn distance_restraints_of_copies_are_one() {
     let (energy, want) = (e.term[F::DistanceRestraints.index()], 216.0 * 500.0 * short * short);
     assert!((f64::from(energy) - want).abs() < 1e-4 * want, "{energy} {want}");
 }
+
+/// Short-range forces of a graphics card give what the vector kernel gives, for whole steps
+/// with searches, pruning and everything that the processor adds. Without a card nothing is
+/// tested, unless `GMX_ACCEL_REQUIRED` is set.
+#[test]
+fn a_card_gives_the_same_forces() {
+    let Some(card) = gmx_accel::devices().first().map(|d| gmx_accel::Device::open(d.id).unwrap())
+    else {
+        assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no card");
+        return;
+    };
+    for name in [
+        "spc216-pme",
+        "spc216-rf",
+        "spc216-ljpme",
+        "spc216-ljpme-lb",
+        "runs/md-shake",
+        "runs/md-walls",
+        "runs/md-tilted",
+        "runs/md-vsite-step",
+        "villin-pme",
+    ] {
+        let s = system(name);
+        let run = |card: Option<&gmx_accel::Device>, pruning: Option<Pruning>| {
+            let mut g = Gen::new(0x5701);
+            let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+            match card {
+                Some(card) => c.use_gpu(card).unwrap_or_else(|e| panic!("{name}: {e}")),
+                None => assert!(c.use_vector_kernel(true).unwrap() || name == "spc216-ljpme-lb"),
+            }
+            c.set_pruning(pruning).unwrap();
+            let (mut e, mut out) =
+                (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
+            let mut x = s.x.clone();
+            let mut steps = Vec::new();
+            for step in 0..6 {
+                let search = step % 4 == 0;
+                let step = ForceStep { search, energy: step % 2 == 0, virial: step % 3 == 0 };
+                c.calculate(step, 0.0, &s.b, &mut x, None, &mut e, &mut out).unwrap();
+                steps.push((step, out.clone(), e.term));
+                x.iter_mut().flatten().for_each(|x| *x += g.f32(-0.0005, 0.0005));
+            }
+            steps
+        };
+        let radius = s.ir.rcoulomb.max(s.ir.rvdw) + 0.005;
+        let want = run(None, None);
+        for pruning in [None, Some(Pruning { interval: 2, radius })] {
+            for ((step, got, e), (_, want, e_ref)) in run(Some(&card), pruning).iter().zip(&want) {
+                let largest = want.f.iter().flatten().fold(500.0_f32, |m, v| m.max(v.abs()));
+                for (a, b) in got.f.iter().flatten().zip(want.f.iter().flatten()) {
+                    assert!((a - b).abs() < 2e-5 * largest, "{name}: {a} {b} of {largest}");
+                }
+                if step.virial {
+                    let of = want.virial.iter().flatten();
+                    let size = of.clone().fold(500.0_f32, |m, v| m.max(v.abs()));
+                    for (a, b) in got.virial.iter().flatten().zip(of) {
+                        assert!((a - b).abs() < 1e-4 * size, "{name}: virial {a} {b} of {size}");
+                    }
+                }
+                if step.energy {
+                    let size = e_ref.iter().fold(100.0_f32, |m, v| m.max(v.abs()));
+                    for (i, (a, b)) in e.iter().zip(e_ref).enumerate() {
+                        assert!((a - b).abs() < 2e-5 * size, "{name}: energy {i}: {a} {b}");
+                    }
+                }
+            }
+        }
+    }
+    // What a card cannot do is refused, and so is a step before the first search.
+    let refused = |name: &str| {
+        let s = system(name);
+        ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap().use_gpu(&card).unwrap_err()
+    };
+    assert!(matches!(refused("runs/fep-coul"), GmxError::NotImplemented(_)));
+    assert!(matches!(refused("runs/md-groups"), GmxError::InconsistentInput(_)));
+    let s = system("spc216-pme");
+    let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+    c.use_gpu(&card).unwrap();
+    let (mut e, mut out) = (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
+    let step = ForceStep { search: false, ..ALL };
+    let without = c.calculate(step, 0.0, &s.b, &mut s.x.clone(), None, &mut e, &mut out);
+    assert!(matches!(without, Err(GmxError::InconsistentInput(_))));
+    c.calculate(ALL, 0.0, &s.b, &mut s.x.clone(), None, &mut e, &mut out).unwrap();
+}

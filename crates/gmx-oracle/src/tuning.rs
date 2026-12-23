@@ -27,6 +27,8 @@ pub struct Tuning {
     pub efep: c_int,
     /// Steps between searches that the user wants, or 0.
     pub wanted: c_int,
+    /// 1 for pair lists for GPUs, whose results stand in the first place of those with two.
+    pub gpu: c_int,
     /// `verletbuf_tol`
     pub tolerance: f32,
     /// `verletBufferPressureTolerance`
@@ -73,6 +75,7 @@ impl Default for Tuning {
             etc: 0,
             efep: 0,
             wanted: 0,
+            gpu: 0,
             tolerance: 0.0,
             pressure_tolerance: 0.0,
             rlist: 0.0,

@@ -558,6 +558,7 @@ dependencies = [
 name = "gmx-cli"
 version = "0.1.0"
 dependencies = [
+ "gmx-accel",
  "gmx-bonded",
  "gmx-control",
  "gmx-core",
@@ -637,6 +638,7 @@ dependencies = [
 name = "gmx-integrate"
 version = "0.1.0"
 dependencies = [
+ "gmx-accel",
  "gmx-bonded",
  "gmx-constraints",
  "gmx-core",

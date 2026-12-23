@@ -45,7 +45,10 @@
 //! The interval between searches for pairs and the cut-off of the pair list are chosen anew
 //! ([`gmx_integrate::list_tuning`]), with the clusters of the kernel that is used.
 //!
-//! One thread computes everything. Options that ask for something else are refused.
+//! One process computes everything, with short-range forces on a graphics card if `-nb gpu` asks
+//! for it. Then runs are not reproducible to the last bit. `-nb auto` stays with the processor,
+//! unlike upstream, until it is known on which cards that is slower. Options that ask for what
+//! is not there are refused.
 //!
 //! SIGINT and SIGTERM end the run at the next search for pairs, a second signal at the next
 //! step, and a third at once.
@@ -61,6 +64,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use gmx_accel::{DeviceInfo, devices};
 use gmx_bonded::table_files::{TableKind, TableReport, read_bonded_tables};
 use gmx_core::timing::{Counter, performance};
 use gmx_core::{GmxError, GmxResult, RVec};
@@ -69,7 +73,9 @@ use gmx_integrate::dynamics::{
     TrajectoryFrame, writes_dhdl_file,
 };
 use gmx_integrate::energy::dhdl::dhdl_header;
-use gmx_integrate::list_tuning::{clusters, pbc_type, tune_pair_list, uses_vector_kernel};
+use gmx_integrate::list_tuning::{
+    GPU_CLUSTERS, clusters, pbc_type, tune_pair_list, uses_vector_kernel,
+};
 use gmx_integrate::pull::output::{PullFile, header as pull_header, writes_file};
 use gmx_integrate::walls::read_wall_tables;
 use gmx_io::cpt::{Checkpoint, OutputFile};
@@ -89,7 +95,7 @@ use gmx_topology::whole::make_molecules_whole;
 
 use crate::options::{Kind, Opt, Options, help, say};
 
-const OPTIONS: [Opt; 33] = [
+const OPTIONS: [Opt; 34] = [
     Opt { name: "s", kind: Kind::Value(Some("topol.tpr")), help: "run input" },
     Opt { name: "cpi", kind: Kind::OptionalValue("state.cpt"), help: "checkpoint to go on from" },
     Opt { name: "o", kind: Kind::Value(Some("traj.trr")), help: "trajectory" },
@@ -128,11 +134,16 @@ const OPTIONS: [Opt; 33] = [
         kind: Kind::Value(Some("0")),
         help: "threads; 0: the value of OMP_NUM_THREADS, or one per core",
     },
-    Opt { name: "nb", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
+    Opt { name: "nb", kind: Kind::Value(Some("auto")), help: "auto, cpu or gpu" },
+    Opt { name: "gpu_id", kind: Kind::Value(None), help: "number of the graphics card" },
     Opt { name: "pme", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
     Opt { name: "bonded", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
     Opt { name: "update", kind: Kind::Value(Some("auto")), help: "auto or cpu" },
-    Opt { name: "reprod", kind: Kind::Switch(false), help: "always the case" },
+    Opt {
+        name: "reprod",
+        kind: Kind::Switch(false),
+        help: "the same bits each time; so without a card",
+    },
     Opt { name: "h", kind: Kind::Switch(false), help: "show this text" },
     Opt { name: "tunepme", kind: Kind::Switch(false), help: "not done" },
 ];
@@ -622,14 +633,50 @@ fn check_hardware(options: &Options) -> GmxResult<()> {
     for name in ["nb", "pme", "bonded", "update"] {
         match options.value(name) {
             Some("auto" | "cpu") => {}
+            Some("gpu") if name == "nb" => {}
             Some("gpu") => return Err(GmxError::NotImplemented(format!("GPUs (-{name} gpu)"))),
-            _ => return Err(invalid(format!("option '-{name}' takes auto or cpu"))),
+            _ => return Err(invalid(format!("option '-{name}' takes auto, cpu or gpu"))),
         }
     }
     if options.switch("tunepme") {
         return Err(GmxError::NotImplemented("tuning of PME (-tunepme)".into()));
     }
     Ok(())
+}
+
+/// The graphics card for short-range forces, if the user wants one
+/// (`decideWhetherToUseGpusForNonbonded`).
+fn wanted_card(options: &Options, ir: &InputRec) -> GmxResult<Option<DeviceInfo>> {
+    let id = options.number::<usize>("gpu_id")?;
+    if options.value("nb") != Some("gpu") {
+        return Ok(None);
+    }
+    if ir.opts.ngener - ir.nwall > 1 {
+        return Err(mismatch(
+            "short-range forces on a graphics card (-nb gpu) are not possible with several \
+             energy groups",
+        ));
+    }
+    if ir.efep != 0 {
+        return Err(GmxError::NotImplemented(
+            "free-energy perturbation with short-range forces on a graphics card (-nb gpu)".into(),
+        ));
+    }
+    if options.switch("reprod") {
+        return Err(mismatch(
+            "short-range forces on a graphics card (-nb gpu) are not reproducible (-reprod)",
+        ));
+    }
+    let mut cards = devices();
+    if cards.is_empty() {
+        return Err(mismatch("-nb gpu asks for a graphics card, but none was found"));
+    }
+    let id = id.unwrap_or(0);
+    if id >= cards.len() {
+        let known: Vec<_> = cards.iter().map(|c| format!("{}: {}", c.id, c.name)).collect();
+        return Err(mismatch(format!("there is no graphics card {id}, but {}", known.join(", "))));
+    }
+    Ok(Some(cards.swap_remove(id)))
 }
 
 /// The checkpoint to go on from, and whether in the same files (`chooseStartingBehavior`).
@@ -836,7 +883,8 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
     let vector_kernel = ["GMX_DISABLE_SIMD_KERNELS", "GMX_NOOPTIMIZEDKERNELS"]
         .iter()
         .all(|name| std::env::var_os(name).is_none());
-    let clusters = clusters(&ir, vector_kernel);
+    let card = wanted_card(&options, &ir)?;
+    let clusters = if card.is_some() { GPU_CLUSTERS } else { clusters(&ir, vector_kernel) };
     let tuning = match (&mut continuation, &input.state.x) {
         (Some(c), _) => c.tune_pair_list(&mtop, interval, clusters)?,
         (None, Some(x)) => {
@@ -882,6 +930,7 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         bonded_tables,
         wall_tables,
         vector_kernel,
+        gpu: card.as_ref().map(|c| c.id),
         dynamic_pruning: std::env::var_os("GMX_DISABLE_DYNAMICPRUNING").is_none(),
         threads,
         ..DynamicsOptions::default()
@@ -998,6 +1047,7 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
     files.log(&title)?;
     say(files.messages, &title)?;
     let kernel = match gmx_simd::Level::widest().width() {
+        _ if card.is_some() => "GPU",
         _ if !uses_vector_kernel(run_input, vector_kernel) => "plain-C",
         16 => "SIMD2xMM",
         _ => "SIMD4xM",
@@ -1006,6 +1056,14 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         "Using {kernel} {}x{} nonbonded short-range kernels\n\n",
         clusters.i, clusters.j
     ))?;
+    if let Some(card) = &card {
+        let on = format!(
+            "Short-range forces are computed on card {}: {} ({})\n\n",
+            card.id, card.name, card.interface
+        );
+        files.log(&on)?;
+        say(files.messages, &on)?;
+    }
     files.log(&format!("Using {threads} thread{}\n\n", if threads == 1 { "" } else { "s" }))?;
     for message in tuning {
         let message = message + "\n\n";

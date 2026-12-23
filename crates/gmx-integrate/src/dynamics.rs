@@ -53,6 +53,7 @@
 
 use std::sync::Arc;
 
+use gmx_accel::Device;
 use gmx_bonded::BondedTables;
 use gmx_bonded::distance_restraints::DistanceRestraints;
 use gmx_bonded::orientation_restraints::OrientationRestraints;
@@ -592,7 +593,10 @@ pub struct DynamicsOptions {
     /// Short-range forces with vector instructions, where there is a kernel for them
     /// ([`ForceCalculator::use_vector_kernel`]).
     pub vector_kernel: bool,
-    /// Shorter pair lists between searches with that kernel ([`crate::list_tuning::list_setup`]).
+    /// The number of the graphics card for short-range forces ([`ForceCalculator::use_gpu`]),
+    /// if they are not to be computed by the processor.
+    pub gpu: Option<usize>,
+    /// Shorter pair lists between searches with these kernels ([`crate::list_tuning::list_setup`]).
     pub dynamic_pruning: bool,
     /// Number of threads, or 0 for as many as the processor has. It does not change results.
     pub threads: usize,
@@ -606,6 +610,7 @@ impl Default for DynamicsOptions {
             bonded_tables: BondedTables::default(),
             wall_tables: Vec::new(),
             vector_kernel: false,
+            gpu: None,
             dynamic_pruning: true,
             threads: 1,
         }
@@ -803,10 +808,17 @@ impl<'a> Dynamics<'a> {
         let team = Arc::new(Team::new(options.threads)?);
         forces.set_team(&team);
         let mut pair_lists = String::new();
-        if forces.use_vector_kernel(options.vector_kernel)? {
+        let clusters = if let Some(id) = options.gpu {
+            forces.use_gpu(&Device::open(id)?)?;
+            Some(list_tuning::GPU_CLUSTERS)
+        } else {
+            let there = forces.use_vector_kernel(options.vector_kernel)?;
+            there.then(|| list_tuning::clusters(ir, true))
+        };
+        if let Some(clusters) = clusters {
             let (x, b) = now.unwrap_or((&x, &start.box_));
             let density = effective_atom_density(x, b, ir.rcoulomb.max(ir.rvdw))?;
-            let (clusters, prune) = (list_tuning::clusters(ir, true), options.dynamic_pruning);
+            let prune = options.dynamic_pruning;
             let pruning;
             (pruning, pair_lists) = list_tuning::list_setup(ir, mtop, density, clusters, prune)?;
             forces.set_pruning(pruning)?;
@@ -1219,8 +1231,8 @@ impl<'a> Dynamics<'a> {
         self.forces.threads()
     }
 
-    /// What the log says about the pair lists of the kernel with vector instructions; empty
-    /// without it.
+    /// What the log says about the pair lists of clusters of atoms; empty with the
+    /// reference kernel.
     #[must_use]
     pub fn pair_lists(&self) -> &str {
         &self.pair_lists
