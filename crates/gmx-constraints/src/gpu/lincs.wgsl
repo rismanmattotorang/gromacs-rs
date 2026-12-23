@@ -46,9 +46,12 @@ fn new_at(i: u32) -> vec3<f32> {
 fn main(@builtin(workgroup_id) at_group: vec3<u32>, @builtin(local_invocation_index) place: u32) {
     let group = at_group.x + at_group.y * p.width;
     let index = group * GROUP + place;
-    let c = constraints[index];
-    let there = c.i != NONE;
-    let range = ranges[index];
+    // The last row can have more groups than there are.
+    let exists = index < p.count;
+    var c = constraints[select(0u, index, exists)];
+    let there = exists && c.i != NONE;
+    var range = vec2(0u);
+    if (exists) { range = ranges[index]; }
     var mass_i = 0.0;
     var mass_j = 0.0;
     var r = vec3(0.0);
@@ -122,7 +125,7 @@ fn main(@builtin(workgroup_id) at_group: vec3<u32>, @builtin(local_invocation_in
             size * r.z * r.z,
         );
         workgroupBarrier();
-        if (place < 6u) {
+        if (place < 6u && exists) {
             var sum = 0.0;
             for (var i = 0u; i < GROUP; i++) { sum += partial[i][place]; }
             virial[6u * group + place] = sum;

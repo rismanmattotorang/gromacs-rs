@@ -562,3 +562,43 @@ fn a_card_gives_the_same_forces() {
     assert!(matches!(without, Err(GmxError::InconsistentInput(_))));
     c.calculate(ALL, 0.0, &s.b, &mut s.x.clone(), None, &mut e, &mut out).unwrap();
 }
+
+/// The inner list is made again when its interval is over: atoms that have come nearer since
+/// the last time interact.
+#[test]
+fn a_card_prunes_again_after_each_interval() {
+    let Some(card) = gmx_accel::devices().first().map(|d| gmx_accel::Device::open(d.id).unwrap())
+    else {
+        assert!(std::env::var_os("GMX_ACCEL_REQUIRED").is_none(), "there is no card");
+        return;
+    };
+    let s = system("spc216-rf");
+    let cutoff = s.ir.rcoulomb.max(s.ir.rvdw);
+    let run = |on_card: bool| {
+        let mut g = Gen::new(0x5702);
+        let mut c = ForceCalculator::new(&s.ir, &s.mtop, &s.x).unwrap();
+        if on_card {
+            c.use_gpu(&card).unwrap();
+        }
+        c.set_list_radius(cutoff + 0.05).unwrap();
+        c.set_pruning(on_card.then_some(Pruning { interval: 2, radius: cutoff + 0.001 })).unwrap();
+        let (mut e, mut out) = (EnergyData::new(c.num_energy_groups(), 0), StepForces::default());
+        let mut x = s.x.clone();
+        let mut all = Vec::new();
+        for step in 0..5 {
+            if step > 0 && step % 2 == 0 {
+                x.iter_mut().flatten().for_each(|x| *x += g.f32(-0.006, 0.006));
+            }
+            let step = ForceStep { search: step == 0, ..ALL };
+            c.calculate(step, 0.0, &s.b, &mut x, None, &mut e, &mut out).unwrap();
+            all.push(out.f.clone());
+        }
+        all
+    };
+    for (step, (got, want)) in run(true).iter().zip(&run(false)).enumerate() {
+        let largest = want.iter().flatten().fold(500.0_f32, |m, v| m.max(v.abs()));
+        for (a, b) in got.iter().flatten().zip(want.iter().flatten()) {
+            assert!((a - b).abs() < 2e-5 * largest, "step {step}: {a} {b} of {largest}");
+        }
+    }
+}

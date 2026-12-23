@@ -64,7 +64,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use gmx_accel::{DeviceInfo, devices};
+use gmx_accel::{Class, DeviceInfo, devices};
 use gmx_bonded::table_files::{TableKind, TableReport, read_bonded_tables};
 use gmx_core::timing::{Counter, performance};
 use gmx_core::{GmxError, GmxResult, RVec};
@@ -1088,6 +1088,12 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         );
         files.log(&on)?;
         say(files.messages, &on)?;
+        if card.class == Class::Software {
+            let slow = "NOTE: This is not a graphics card but a program that runs its kernels on \
+                        the processor.\n      It is for tests, and much slower than -nb cpu.\n\n";
+            files.log(slow)?;
+            say(files.messages, slow)?;
+        }
     }
     files.log(&format!("Using {threads} thread{}\n\n", if threads == 1 { "" } else { "s" }))?;
     for message in tuning {

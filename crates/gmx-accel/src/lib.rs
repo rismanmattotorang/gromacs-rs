@@ -173,6 +173,15 @@ impl Device {
         self.limits.max_compute_workgroups_per_dimension
     }
 
+    /// The same card with no more than `most` groups along each dimension, so that tests can
+    /// see what happens with systems that are too large for them.
+    #[must_use]
+    pub fn with_most_groups(mut self, most: u32) -> Self {
+        let limit = &mut self.limits.max_compute_workgroups_per_dimension;
+        *limit = most.clamp(1, *limit);
+        self
+    }
+
     /// Whether kernels can use `atomic<f32>`, which WGSL has not of its own.
     #[must_use]
     pub fn adds_floats(&self) -> bool {

@@ -285,6 +285,14 @@ fn forces_energies_and_forces_on_images_are_those_of_the_processor() {
                         assert!(e < 3e-6, "{what}: energy {a} {b}");
                         worst[2] = worst[2].max(e);
                     }
+                    if count == 700 {
+                        // In rows of four groups the last one is not full.
+                        let small = device.clone().with_most_groups(4);
+                        let rows = on_card(&small, &s, (*pbc, b), true, native);
+                        assert_eq!(rows.term, got.term, "{what}");
+                        assert_eq!(rows.coulomb_14, got.coulomb_14, "{what}");
+                        assert_eq!(rows.fshift, got.fshift, "{what}");
+                    }
                     // Without sums the forces are the same.
                     let plain = on_card(device, &s, (*pbc, b), false, native);
                     assert!(off(&plain.f, &got.f) <= 1e-6 * rms(&got.f), "{what}");

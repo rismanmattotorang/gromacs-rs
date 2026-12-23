@@ -626,4 +626,17 @@ fn a_card_gives_the_same_run() {
         }
     }
     assert!(trajectories > 0);
+
+    // A run in two parts goes the way of one on the processor.
+    let input = "../tpr/villin-pme";
+    dir.mdrun(input, "-nsteps 40 -nstlist 40 -nb cpu -deffnm cpu").unwrap();
+    let card = "-nb gpu -pme gpu -bonded gpu -update gpu";
+    dir.mdrun(input, &format!("-nsteps 20 -nstlist 40 {card} -deffnm gpu")).unwrap();
+    dir.mdrun(input, &format!("-nsteps 20 -nstlist 40 {card} -deffnm gpu -cpi gpu.cpt")).unwrap();
+    let [a, b] = ["cpu.cpt", "gpu.cpt"].map(|f| Checkpoint::read(&dir.path(f)).unwrap());
+    assert_eq!((a.header.step, b.header.step), (40, 40));
+    let positions = |c: &Checkpoint| c.state.x.clone().unwrap();
+    for (a, b) in positions(&a).iter().flatten().zip(positions(&b).iter().flatten()) {
+        assert!((a - b).abs() < 5e-4, "{a} {b}");
+    }
 }

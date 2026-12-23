@@ -122,7 +122,7 @@ fn main(@builtin(workgroup_id) at: vec3<u32>, @builtin(local_invocation_index) p
     if (VIRIAL) {
         partial[place] = of_water;
         workgroupBarrier();
-        if (place < 6u) {
+        if (place < 6u && group * GROUP < p.count) {
             var sum = 0.0;
             for (var i = 0u; i < GROUP; i++) { sum += partial[i][place]; }
             virial[6u * group + place] = sum;

@@ -309,6 +309,8 @@ fn listed(
     }
     if (!SUMS) { return; }
     workgroupBarrier();
+    // The last row can have more groups than there are.
+    if (group * GROUP >= p.count) { return; }
     var sum = vec4(0.0);
     if (me < IMAGES) {
         for (var k = 0u; k < 4u * GROUP; k++) {

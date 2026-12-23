@@ -792,6 +792,7 @@ impl ForceCalculator {
         self.pairs = None;
         self.vector = None;
         self.gpu = None;
+        self.listed_on_card.clear();
         if wanted && self.perturbation.is_none() {
             let reference = ReferenceKernel::new(&self.constants, &self.tables, &self.lj)?;
             let kinds = (reference.coulomb_kernel(), reference.vdw_kernel());

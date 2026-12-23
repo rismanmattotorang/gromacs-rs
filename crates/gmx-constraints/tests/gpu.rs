@@ -254,6 +254,23 @@ fn the_result_is_that_of_the_processor() {
     });
 }
 
+/// Workgroups come in rows on cards that have too few in one; the last row is not full.
+#[test]
+fn more_groups_than_a_row_has() {
+    on_all(|device| {
+        let mut g = Gen::new(0x4c36);
+        for (kind, count, most) in [(branched(20), 45, 4), (water(), 600, 2)] {
+            let s = system(&mut g, &[(kind, count)], &TRICLINIC, true);
+            let device = device.clone().with_most_groups(most);
+            compare(&device, &mut g, &s, TRICLINIC, PbcType::Xyz, false);
+        }
+        let s = system(&mut g, &[(water(), 600)], &TRICLINIC, true);
+        let refused =
+            GpuConstraints::new(&device.clone().with_most_groups(1), &s.constraints(PbcType::Xyz));
+        assert!(matches!(refused, Err(GmxError::InvalidInput(m)) if m.contains("too many")));
+    });
+}
+
 #[test]
 fn as_many_coupled_constraints_as_a_group_has_invocations() {
     on_all(|device| {
