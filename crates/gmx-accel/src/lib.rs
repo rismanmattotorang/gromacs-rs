@@ -167,6 +167,13 @@ impl Device {
         self.limits.max_buffer_size.min(self.limits.max_storage_buffer_binding_size)
     }
 
+    /// The largest size of constants in bytes ([`Self::constants`]). Some cards allow as much
+    /// as for any buffer.
+    #[must_use]
+    pub fn largest_constants(&self) -> u64 {
+        self.limits.max_buffer_size.min(self.limits.max_uniform_buffer_binding_size)
+    }
+
     /// The largest number of groups of a kernel along each dimension.
     #[must_use]
     pub fn most_groups(&self) -> u32 {
@@ -254,8 +261,7 @@ impl Device {
             return Err(failed("no constants of this size", format!("{label}, {bytes}")));
         }
         let uses = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
-        let largest = self.limits.max_uniform_buffer_binding_size;
-        let buffer = self.memory(label, data.len(), uses, largest)?;
+        let buffer = self.memory(label, data.len(), uses, self.largest_constants())?;
         self.upload(&buffer, data)?;
         Ok(buffer)
     }

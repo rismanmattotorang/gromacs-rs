@@ -105,7 +105,12 @@ fn faults_are_errors_and_the_device_goes_on() {
         internal(device.buffer::<u32>("too large", device.largest_buffer() as usize / 4 + 1));
         internal(device.buffer::<u64>("more than there are numbers", 1 << 61));
         internal(device.buffer::<[u32; 0]>("nothing", 4));
-        internal(device.constants("too many", &vec![0_u32; 1 << 28]));
+        // More constants than the card takes, where that is not more than fits in memory
+        // here: Apple's cards take as much as for any buffer.
+        let most = device.largest_constants();
+        if most < 1 << 31 {
+            internal(device.constants("too many", &vec![0_u32; most as usize / 4 + 4]));
+        }
         internal(device.constants("not 16 bytes", &[1_u32]));
         internal(device.constants::<u32>("none", &[]));
 

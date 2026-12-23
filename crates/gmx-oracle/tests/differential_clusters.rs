@@ -74,15 +74,27 @@ fn pruned_lists_are_those_of_upstream() {
         moved.iter_mut().flatten().for_each(|v| *v += g.f32(-step, step));
 
         for level in [Level::native(), Level::widest(), Level::FOUR] {
-            let kernel = if level.width() >= 8 { Kernel::Simd2xNN } else { Kernel::Plain };
+            // The layout of upstream's kernels depends on the vectors it was built for:
+            // the one that has j-clusters of this level's size is asked for.
+            let size = level.width().min(8);
             let excl = (&exclusions.ranges[..], &exclusions.elements[..]);
             let pruning = Some((inner, &moved[..]));
-            let Some(want) =
-                clusters::pairs(kernel, 0, &b, &x, &vec![3; n], excl, radius, pruning).unwrap()
-            else {
-                continue;
+            let kernels = if size == 8 {
+                vec![Kernel::Simd2xNN, Kernel::Simd4xN]
+            } else {
+                vec![Kernel::Plain]
             };
-            assert_eq!(want.j_size, level.width().min(8));
+            let mut want = None;
+            for kernel in kernels {
+                let flags = vec![3; n];
+                want = clusters::pairs(kernel, 0, &b, &x, &flags, excl, radius, pruning)
+                    .unwrap()
+                    .filter(|w| w.j_size == size);
+                if want.is_some() {
+                    break;
+                }
+            }
+            let Some(want) = want else { continue };
             let vector = kernel_of(level);
             let mut grid = ClusterGrid::new(&x, &b, want.j_size, &yes, &yes).unwrap();
             let mut outer = [ClusterPairList::default()];
