@@ -34,7 +34,7 @@ fn on_all(test: impl Fn(&Device)) {
     }
 }
 
-/// Molecules of three atoms, which exclude each other, in a box of 2.6 by 2.7 by 2.8 nm.
+/// Molecules of six atoms, which exclude each other, in a box of 2.6 by 2.7 by 2.8 nm.
 struct System {
     b: Matrix3,
     shifts: [RVec; NUM_SHIFT_VECTORS],
@@ -70,8 +70,9 @@ impl System {
             }
         }
         let mut ranges = vec![0];
-        ranges.extend((1..=n as i32).map(|i| 3 * i));
-        let elements = (0..n).flat_map(|i| (i / 3 * 3..i / 3 * 3 + 3).map(|j| j as i32));
+        // Two neighbours each, so that some excluded pairs are where forces are switched.
+        ranges.extend((1..=n as i32).map(|i| 6 * i));
+        let elements = (0..n).flat_map(|i| (i / 6 * 6..i / 6 * 6 + 6).map(|j| j as i32));
         Self {
             shifts: calc_shifts(&b),
             b,
@@ -157,8 +158,8 @@ fn exact(s: &System, ic: &InteractionConstants, lj: &LjParameters) -> Exact {
                     continue;
                 }
                 let r = r2.sqrt();
-                let own = i / 3 == j / 3 && shift.iter().all(|&v| v == 0.0);
-                assert!(own || i / 3 != j / 3, "a molecule meets its image");
+                let own = i / 6 == j / 6 && shift.iter().all(|&v| v == 0.0);
+                assert!(own || i / 6 != j / 6, "a molecule meets its image");
                 let on = if own { 0.0 } else { 1.0 };
                 let qq = wide(c.epsfac) * wide(s.charge[i]) * wide(s.charge[j]);
                 let mut force = if ewald {
@@ -182,11 +183,12 @@ fn exact(s: &System, ic: &InteractionConstants, lj: &LjParameters) -> Exact {
                     let t = (r - wide(v.switch_distance)).max(0.0);
                     if v.modifier == Modifier::ForceSwitch {
                         let term = |s: &ShiftConstants| (wide(s.c2) + wide(s.c3) * t) * t * t * r;
-                        fr += on * (c12 * term(rep) - c6 * term(disp));
+                        // Excluded pairs too (F-158).
+                        fr += c12 * term(rep) - c6 * term(disp);
                         let area = |s: &ShiftConstants| {
                             (wide(s.c2) / 3.0 + wide(s.c3) / 4.0 * t) * t.powi(3)
                         };
-                        e -= on * (c12 * area(rep) - c6 * area(disp));
+                        e -= c12 * area(rep) - c6 * area(disp);
                     } else if v.modifier == Modifier::PotentialSwitch {
                         let [a, b, c] = [v.switch.c3, v.switch.c4, v.switch.c5].map(wide);
                         let sw = 1.0 + ((c * t + b) * t + a) * t.powi(3);
@@ -328,7 +330,9 @@ fn all_forms_agree_with_their_formulas() {
 fn shift_forces_agree_with_the_plain_kernel_for_the_same_list() {
     on_all(|device| {
         let mut g = Gen::new(0x5302);
-        for coulomb in [CoulombType::ReactionField, CoulombType::Ewald] {
+        // The approximation of the Ewald correction is off by up to 6e-7 for each pair, which is
+        // more of a shift force: there most of the pairs cancel.
+        for (coulomb, limit) in [(CoulombType::ReactionField, 5e-6), (CoulombType::Ewald, 2e-5)] {
             let s = System::new(&mut g);
             let set = settings(coulomb, (VdwType::Cut, Modifier::PotentialShift), 0.9);
             let ic = InteractionConstants::new(&set).unwrap();
@@ -354,7 +358,7 @@ fn shift_forces_agree_with_the_plain_kernel_for_the_same_list() {
             assert!(off < 5e-6, "forces differ by {off}");
             let half = out.fshift.iter().map(|f| f.map(|v| 0.5 * v));
             let off = difference(half.zip(want.fshift.iter().map(|f| f.map(f64::from))));
-            assert!(off < 1e-5, "shift forces differ by {off}");
+            assert!(off < limit, "shift forces differ by {off}");
             assert!((0.5 * out.coulomb[0] - want.coulomb[0]).abs() < 0.4);
             assert!((0.5 * out.vdw[0] - want.vdw[0]).abs() < 2e-5 * want.vdw[0].abs().max(1000.0));
         }

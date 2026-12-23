@@ -48,7 +48,8 @@
 //!
 //! * One source in WGSL instead of one for each of CUDA, HIP and SYCL (ADR 0012).
 //! * The Ewald correction always comes from the approximation that upstream uses on current
-//!   cards (`pmecorrF`), never from a table, and that of the energy likewise instead of `erfc`.
+//!   cards (`pmecorrF`), never from a table, and that of the energy likewise instead of `erfc`. Both end at `beta r = 4`,
+//!   which small values of `ewald-rtol` reach; beyond, `erf` is 1 in single precision.
 //! * The grid part of Lennard-Jones PME comes from a series at short distances, where the
 //!   difference in upstream's formula loses most of its digits. This matters for excluded
 //!   pairs only.
@@ -255,7 +256,8 @@ impl GpuKernel {
         })
     }
 
-    /// Sends a new list of pairs with the charges and types of its atoms. `atom_type` is that
+    /// Sends a new list of pairs with the types of its atoms. The energy of the charges with
+    /// themselves is that of the grid as it is now; other charges need a new list. `atom_type` is that
     /// of each place of the grid; the last type is that of places without an atom.
     ///
     /// # Errors
@@ -320,6 +322,8 @@ impl GpuKernel {
             shift: list.bins().iter().map(|e| e.shift).collect(),
             self_energy: [self.self_coulomb * charges, grid_part],
         };
+        // Without a list, should the upload fail.
+        self.list = None;
         self.values[NUM_BINS] = bins.len() as u32;
         self.device.upload(&self.parameters, &self.values)?;
         self.list = Some(new);
@@ -447,19 +451,18 @@ impl Running<'_> {
             return bad("there are no kernels with energy groups");
         }
         let f = self.f.wait(&self.event)?;
+        let sums = self.sums.map(|s| s.wait(&self.event)).transpose()?;
         for (out, f) in out.f.iter_mut().zip(f) {
             for d in 0..3 {
                 out[d] += f[d];
             }
         }
-        let Some(sums) = self.sums else {
+        let Some(sums) = sums else {
             return Ok(());
         };
         let mut energy = self.list.self_energy;
         let mut on_shifts = [[0.0_f64; 3]; NUM_SHIFT_VECTORS];
-        for ([coulomb, vdw, x, y, z], &shift) in
-            sums.wait(&self.event)?.into_iter().zip(&self.list.shift)
-        {
+        for ([coulomb, vdw, x, y, z], &shift) in sums.into_iter().zip(&self.list.shift) {
             energy[0] += f64::from(coulomb);
             energy[1] += f64::from(vdw);
             for (sum, f) in on_shifts[shift as usize].iter_mut().zip([x, y, z]) {

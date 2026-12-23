@@ -16,12 +16,13 @@
 #![warn(missing_docs)]
 
 use std::marker::PhantomData;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::channel;
 
 use bytemuck::Pod;
 use gmx_core::{GmxError, GmxResult};
-use wgpu::util::DeviceExt as _;
 
 /// What a device can do (SPECS §7.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +88,12 @@ pub struct Device {
     device: wgpu::Device,
     queue: wgpu::Queue,
     limits: wgpu::Limits,
+    /// Set once the driver has given the card up.
+    lost: Arc<AtomicBool>,
 }
+
+/// The number of the next stream of the program.
+static NEXT_STREAM: AtomicU64 = AtomicU64::new(0);
 
 /// How a kernel uses a buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +127,10 @@ impl Device {
             .map_err(|e| failed("the device refuses", e))?;
         // Without this an error outside of a scope would end the program.
         device.on_uncaptured_error(Arc::new(|_| ()));
-        Ok(Self { info: describe(id, adapter), limits: device.limits(), device, queue })
+        let lost = Arc::new(AtomicBool::new(false));
+        let tell = Arc::clone(&lost);
+        device.set_device_lost_callback(move |_, _| tell.store(true, Ordering::Release));
+        Ok(Self { info: describe(id, adapter), limits: device.limits(), device, queue, lost })
     }
 
     /// What it is.
@@ -150,6 +159,9 @@ impl Device {
 
     /// Runs `work`, and gives the first error that the card has with it.
     fn checked<T>(&self, what: &str, work: impl FnOnce() -> T) -> GmxResult<T> {
+        if self.lost.load(Ordering::Acquire) {
+            return Err(failed(what, "the device is lost"));
+        }
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -166,18 +178,35 @@ impl Device {
     /// # Errors
     /// `Internal` when it is larger than the card allows or has.
     pub fn buffer<T: Pod>(&self, label: &str, len: usize) -> GmxResult<Buffer<T>> {
+        use wgpu::BufferUsages as Use;
+        let uses = Use::STORAGE | Use::COPY_DST | Use::COPY_SRC;
+        self.memory(label, len, uses, self.largest_buffer())
+    }
+
+    /// Memory of at most `largest` bytes.
+    fn memory<T: Pod>(
+        &self,
+        label: &str,
+        len: usize,
+        usage: wgpu::BufferUsages,
+        largest: u64,
+    ) -> GmxResult<Buffer<T>> {
         // No buffer may be empty, and copies are of whole words.
-        let bytes = (len.max(1) as u64) * size_of::<T>() as u64;
-        if bytes > self.largest_buffer() || !bytes.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) {
-            return Err(failed("no buffer of this size", format!("{label}, {bytes} bytes")));
-        }
+        let bytes = (len.max(1) as u64).checked_mul(size_of::<T>() as u64).filter(|&bytes| {
+            bytes > 0 && bytes <= largest && bytes.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+        });
+        let Some(size) = bytes else {
+            let each = size_of::<T>();
+            return Err(failed(
+                "no buffer of this size",
+                format!("{label}, {len} of {each} bytes"),
+            ));
+        };
         let buffer = self.checked(label, || {
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: bytes,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC,
+                size,
+                usage,
                 mapped_at_creation: false,
             })
         })?;
@@ -189,18 +218,15 @@ impl Device {
     /// # Errors
     /// `Internal` for another size, or one that is too large.
     pub fn constants<T: Pod>(&self, label: &str, data: &[T]) -> GmxResult<Buffer<T>> {
-        let bytes: &[u8] = bytemuck::cast_slice(data);
-        if bytes.is_empty() || !bytes.len().is_multiple_of(16) {
-            return Err(failed("no constants of this size", format!("{label}, {}", bytes.len())));
+        let bytes = size_of_val(data);
+        if bytes == 0 || !bytes.is_multiple_of(16) {
+            return Err(failed("no constants of this size", format!("{label}, {bytes}")));
         }
-        let buffer = self.checked(label, || {
-            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            })
-        })?;
-        Ok(Buffer { buffer, len: data.len(), of: PhantomData })
+        let uses = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let largest = self.limits.max_uniform_buffer_binding_size;
+        let buffer = self.memory(label, data.len(), uses, largest)?;
+        self.upload(&buffer, data)?;
+        Ok(buffer)
     }
 
     /// Copies data to the start of a buffer. It is there for all streams submitted later.
@@ -300,15 +326,26 @@ impl Device {
     pub fn stream(&self) -> Stream<'_> {
         Stream {
             device: self,
+            id: NEXT_STREAM.fetch_add(1, Ordering::Relaxed),
             encoder: self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
         }
     }
 
     fn wait(&self, submission: Option<wgpu::SubmissionIndex>) -> GmxResult<()> {
-        self.device
-            .poll(wgpu::PollType::Wait { submission_index: submission, timeout: None })
-            .map(drop)
-            .map_err(|e| failed("waiting for the device", e))
+        let what = "waiting for the device";
+        if self.lost.load(Ordering::Acquire) {
+            return Err(failed(what, "the device is lost"));
+        }
+        // `poll` has no error for a lost device: it panics.
+        let wait = wgpu::PollType::Wait { submission_index: submission, timeout: None };
+        match catch_unwind(AssertUnwindSafe(|| self.device.poll(wait))) {
+            Ok(Ok(_)) if !self.lost.load(Ordering::Acquire) => Ok(()),
+            Ok(Err(e)) => Err(failed(what, e)),
+            Ok(Ok(_)) | Err(_) => {
+                self.lost.store(true, Ordering::Release);
+                Err(failed(what, "the device is lost"))
+            }
+        }
     }
 }
 
@@ -357,6 +394,7 @@ pub struct Kernel {
 #[derive(Debug)]
 pub struct Stream<'a> {
     device: &'a Device,
+    id: u64,
     encoder: wgpu::CommandEncoder,
 }
 
@@ -420,7 +458,7 @@ impl Stream<'_> {
             self.encoder.copy_buffer_to_buffer(&from.buffer, 0, &copy, 0, size);
             copy
         })?;
-        Ok(Readback { copy, len: from.len, of: PhantomData })
+        Ok(Readback { copy, len: from.len, stream: self.id, of: PhantomData })
     }
 
     /// Submits the work.
@@ -432,7 +470,7 @@ impl Stream<'_> {
         let submission = device
             .checked("submitting work", || device.queue.submit([self.encoder.finish()]))?
             .ok_or_else(|| failed("submitting work", "the device is lost"))?;
-        Ok(Event { device: device.clone(), submission })
+        Ok(Event { device: device.clone(), submission, stream: self.id })
     }
 }
 
@@ -441,6 +479,7 @@ impl Stream<'_> {
 pub struct Event {
     device: Device,
     submission: wgpu::SubmissionIndex,
+    stream: u64,
 }
 
 impl Event {
@@ -458,6 +497,7 @@ impl Event {
 pub struct Readback<T> {
     copy: wgpu::Buffer,
     len: usize,
+    stream: u64,
     of: PhantomData<T>,
 }
 
@@ -465,8 +505,11 @@ impl<T: Pod> Readback<T> {
     /// Waits for them. `event` is the end of the stream that they were asked for in.
     ///
     /// # Errors
-    /// `Internal` when the card is lost, or for the event of an earlier stream.
+    /// `InvalidInput` for the event of another stream; `Internal` when the card is lost.
     pub fn wait(self, event: &Event) -> GmxResult<Vec<T>> {
+        if event.stream != self.stream {
+            return Err(GmxError::InvalidInput("the data were asked for in another stream".into()));
+        }
         let (tell, told) = channel();
         self.copy.map_async(wgpu::MapMode::Read, .., move |r| {
             // The other end is there until the answer has come or the wait has failed.
@@ -481,5 +524,40 @@ impl<T: Pod> Readback<T> {
         let wanted = self.len * size_of::<T>();
         bytemuck::cast_slice_mut(&mut out).copy_from_slice(&bytes[..wanted]);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A card that is taken away gives errors from then on, and the program goes on.
+    #[test]
+    fn a_lost_device_is_an_error_everywhere() {
+        fn internal<T>(r: GmxResult<T>) {
+            assert!(matches!(r, Err(GmxError::Internal(_))));
+        }
+        for info in devices() {
+            let device = Device::open(info.id).unwrap();
+            let buffer = device.buffer::<u32>("b", 4).unwrap();
+            let mut early = device.stream();
+            let read = early.read(&buffer).unwrap();
+            let event = early.submit().unwrap();
+            let late = device.stream();
+
+            device.device.destroy();
+            // The callback comes with the next look at the device.
+            let _ = event.wait();
+            internal(event.wait());
+            internal(read.wait(&event));
+            internal(late.submit());
+            internal(device.buffer::<u32>("b", 4));
+            internal(device.constants("c", &[0_u32; 4]));
+            internal(device.upload(&buffer, &[1]));
+            internal(device.kernel("", "main", &[], &[]));
+            // Another one can be opened.
+            Device::open(info.id).unwrap().buffer::<u32>("b", 4).unwrap();
+        }
     }
 }

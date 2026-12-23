@@ -38,6 +38,8 @@ override SUMS: bool;
 
 // The Ewald correction to the force divided by the distance, for beta = 1 (`pmecorrF`).
 fn ewald_force(z2: f32) -> f32 {
+    // The approximation ends at z = 4. Beyond, erf(z) is 1.
+    if (z2 > 16.0) { return (1.128379167 * exp(-z2) - inverseSqrt(z2)) / z2; }
     let z4 = z2 * z2;
     var d0 = 0.0011193462567257629232 * z4 + 0.11583842382862377919;
     let d1 = 0.014866955030185295499 * z4 + 0.50736591960530292870;
@@ -54,6 +56,7 @@ fn ewald_force(z2: f32) -> f32 {
 
 // erf(z) / z.
 fn ewald_potential(z2: f32) -> f32 {
+    if (z2 > 16.0) { return inverseSqrt(z2); }
     let z4 = z2 * z2;
     let d1 = 0.0066752224023576045451 * z4 + 0.43336185284710920150;
     var d0 = 0.078647795836373922256 * z4 + 1.0;
@@ -103,8 +106,9 @@ fn lennard_jones(ti: u32, tj: u32, interact: f32, r2: f32, rinv: f32, rinv2: f32
         if (LJ == FORCE_SWITCH) {
             let d = p.dispersion;
             let e = p.repulsion;
-            f += interact * s * s * r * (c.y * (e.y + e.z * s) - c.x * (d.y + d.z * s));
-            v += interact * s * s * s
+            // Excluded pairs keep these terms, as upstream (F-158).
+            f += s * s * r * (c.y * (e.y + e.z * s) - c.x * (d.y + d.z * s));
+            v += s * s * s
                 * (c.x * (d.y / 3.0 + d.z / 4.0 * s) - c.y * (e.y / 3.0 + e.z / 4.0 * s));
         } else {
             let k = p.potential_switch;

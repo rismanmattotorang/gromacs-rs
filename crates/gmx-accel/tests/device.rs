@@ -103,6 +103,9 @@ fn faults_are_errors_and_the_device_goes_on() {
         invalid(device.upload(&small, &[1, 2, 3]));
         internal(device.buffer::<u8>("not whole words", 3));
         internal(device.buffer::<u32>("too large", device.largest_buffer() as usize / 4 + 1));
+        internal(device.buffer::<u64>("more than there are numbers", 1 << 61));
+        internal(device.buffer::<[u32; 0]>("nothing", 4));
+        internal(device.constants("too many", &vec![0_u32; 1 << 28]));
         internal(device.constants("not 16 bytes", &[1_u32]));
         internal(device.constants::<u32>("none", &[]));
 
@@ -127,5 +130,9 @@ fn faults_are_errors_and_the_device_goes_on() {
         stream.run(&kernel, &args, [1; 3]).unwrap();
         let read = stream.read(&b).unwrap();
         assert_eq!(read.wait(&stream.submit().unwrap()).unwrap(), [7, 7]);
+
+        // Data of a stream that was never submitted.
+        let read = device.stream().read(&b).unwrap();
+        invalid(read.wait(&device.stream().submit().unwrap()));
     });
 }

@@ -28,7 +28,8 @@ have Metal.
 - **Forces are added with atomic operations** on numbers in `f32` where the card has them
   (an extension of Vulkan and Metal), and with compare-and-exchange elsewhere. Both are tested.
 - **All faults are errors.** A driver that reports one gives `GmxError::Internal`, as upstream;
-  nothing ends the program.
+  nothing ends the program. `wgpu` panics when it waits for a card that was lost; that is caught,
+  and the device gives errors from then on.
 - Tests run on every device that they find, and pass with a remark where there is none.
   `GMX_ACCEL_REQUIRED=1` makes that a failure, as in the continuous integration.
 
