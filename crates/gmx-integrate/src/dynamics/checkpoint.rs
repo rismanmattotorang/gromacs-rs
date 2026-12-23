@@ -197,7 +197,7 @@ impl<'a> Dynamics<'a> {
         let state = &continuation.checkpoint.state;
         let now = state.x.as_deref().zip(state.box_.as_ref());
         let first = Some(continuation.first_state);
-        let mut run = Self::prepare(&continuation.ir, mtop, start, options, now, first)?;
+        let mut run = Self::prepare(&continuation.ir, mtop, start, options, now, first, false)?;
         run.resumed = true;
         run.restore(continuation)?;
         run.start(out)?;

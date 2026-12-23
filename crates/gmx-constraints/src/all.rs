@@ -41,8 +41,7 @@
 //! The order is that of upstream: distance constraints, then SETTLE, then the velocities of
 //! frozen dimensions are set to zero. One thread, no domain decomposition.
 //!
-//! Not ported: essential dynamics, `ForceDispl` (energy minimisation)
-//! and the PDB files of a step that failed. What upstream prints as a warning is returned.
+//! Not ported: essential dynamics and the PDB files of a step that failed. What upstream prints as a warning is returned.
 
 use std::cmp::{max, min};
 use std::sync::Arc;
@@ -143,6 +142,9 @@ pub enum ConstraintVariable {
     DerivativeFlexibleOnly,
     /// Forces, with all masses one.
     Force,
+    /// Forces of an energy minimization, where they are displacements: with the masses that
+    /// the atoms have there, one or none for what is frozen (`ForceDispl`).
+    ForceDisplacement,
 }
 
 /// When and how the constraints of a call act.
@@ -564,11 +566,16 @@ impl Constraints {
         self.check(&[x.len(), derivative.len()])?;
         let lincs_variable = match variable {
             V::Positions => return Err(bad("positions are not a derivative")),
-            V::Velocities | V::Derivative => LincsVariable::Derivative,
+            V::Velocities | V::Derivative | V::ForceDisplacement => LincsVariable::Derivative,
             V::DerivativeFlexibleOnly => LincsVariable::DerivativeFlexibleOnly,
             V::Force => LincsVariable::Force,
         };
-        if virial.is_some() && !matches!(variable, V::Velocities | V::Force) {
+        if variable == V::ForceDisplacement && self.settings.dynamics {
+            // Upstream stops: the matrices of LINCS and SETTLE have the masses of dynamics.
+            return Err(bad("forces are displacements in an energy minimization only"));
+        }
+        if virial.is_some() && !matches!(variable, V::Velocities | V::Force | V::ForceDisplacement)
+        {
             return Err(bad("Unsupported constraint quantity for virial"));
         }
         if virial.is_some() && step.step_scaling != 1.0 {
@@ -634,7 +641,8 @@ impl Constraints {
             )?;
         }
         if let Some(virial) = virial {
-            let factor = if variable == V::Force { 0.5 } else { 0.5 / self.settings.delta_t };
+            let force = matches!(variable, V::Force | V::ForceDisplacement);
+            let factor = if force { 0.5 } else { 0.5 / self.settings.delta_t };
             self.scale_virial(factor as f32, virial);
         }
         if variable == V::Velocities {

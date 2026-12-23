@@ -442,4 +442,55 @@ fep fep-tempering-both transformAtoB "$TEMPERING;$EXPANDED;tcoupl=v-rescale;pcou
 fep fep-tempering-chains simtemp "$TEMPERING;tcoupl=nose-hoover;nh-chain-length=3;tau-p=0;pcoupl=no;tau-t=0.05 0.05;init-wl-delta=1;sim-temp-high=330"
 fep fep-tempering-mttk flexible "$TEMPERING;$EXPANDED;constraints=none;dt=0.0005;tc-grps=System;tau-t=0.005;ref-t=300;tcoupl=nose-hoover;nh-chain-length=3;pcoupl=mttk;tau-p=0.2;ref-p=1;compressibility=4.5e-5;ensemble-temperature-setting=constant;ensemble-temperature=300;nsttcouple=1;nstpcouple=1;init-lambda-state=2;simulated-tempering=yes;simulated-tempering-scaling=linear;sim-temp-low=300;sim-temp-high=600;fep-lambdas=0 0 0 0 0;temperature-lambdas=0 0.2 0.5 0.8 1;sc-coul=yes;lmc-stats=weighted-wang-landau;init-wl-delta=3;lmc-move=metropolized-gibbs;separate-dhdl-file=no"
 
+# Energy minimization: the run input, the energies and positions of the accepted steps, the
+# final structure, and what `mdrun -v` says of every step that was tried.
+em() {
+    name=$1; sys=$2; mdp=$3; again=${4:-}
+    case "$ONLY" in "  ") ;; *" $name "*) ;; *) return 0 ;; esac
+    printf '%s\n' "$EM;$mdp" | tr ';' '\n' \
+        | awk -F= '{ if (!($1 in v)) k[++n] = $1; v[$1] = $0 } END { for (i = 1; i <= n; i++) print v[k[i]] }' \
+        > "$name.mdp"
+    ndx=""
+    [ -f "$DB/$sys.ndx" ] && ndx="-n $DB/$sys.ndx"
+    conf="$DB/$sys.gro"
+    [ -f "$conf" ] || conf="$DB/$sys.g96"
+    "$GMX" -quiet editconf -f "$conf" -o restraints.gro -translate 0.003 -0.002 0.005 \
+        > "$name.log" 2>&1
+    "$GMX" -quiet grompp -f "$name.mdp" -c "$conf" -p "$DB/$sys.top" $ndx \
+        -o "$name.tpr" -po "$name.out.mdp" -maxwarn 20 -r restraints.gro > "$name.log" 2>&1 \
+        || { echo "FAIL  $name"; grep -A4 -i ERROR "$name.log" || true; return 0; }
+    "$GMX" -quiet mdrun -s "$name.tpr" -deffnm "$name.run" -ntmpi 1 -ntomp 1 -reprod -v \
+        > /dev/null 2> "$name.err" || { echo "FAIL  $name"; tail -30 "$name.err"; return 0; }
+    if [ -n "$again" ]; then
+        # Once more from where the first run ended, so that few steps are left.
+        mv "$name.run.trr" "$name.first.trr"
+        rm -f "$name.run.gro" "$name.run.edr" "$name.run.log"
+        printf '%s\n' "$EM;$mdp;$again" | tr ';' '\n' \
+            | awk -F= '{ if (!($1 in v)) k[++n] = $1; v[$1] = $0 } END { for (i = 1; i <= n; i++) print v[k[i]] }' \
+            > "$name.mdp"
+        "$GMX" -quiet grompp -f "$name.mdp" -c "$conf" -t "$name.first.trr" -p "$DB/$sys.top" \
+            $ndx -o "$name.tpr" -po "$name.out.mdp" -maxwarn 20 -r restraints.gro \
+            > "$name.log" 2>&1 || { echo "FAIL  $name"; return 0; }
+        "$GMX" -quiet mdrun -s "$name.tpr" -deffnm "$name.run" -ntmpi 1 -ntomp 1 -reprod -v \
+            > /dev/null 2> "$name.err" || { echo "FAIL  $name"; tail -30 "$name.err"; return 0; }
+    fi
+    cp "$name.tpr" "$OUT/$name.tpr"
+    cp "$name.run.edr" "$OUT/$name.edr"
+    cp "$name.run.trr" "$OUT/$name.trr"
+    cp "$name.run.gro" "$OUT/$name.gro"
+    tr '\r' '\n' < "$name.err" | sed -n '/^[A-Za-z-]*[ A-Za-z]*:$/,$p' > "$OUT/$name.txt"
+    echo "ok    $name"
+}
+DB="$ROOT/vendors/gromacs/src/testutils/simulationdatabase"
+cd "$WORK"
+EM="integrator=steep;nsteps=30;emtol=10;emstep=0.01;nstxout=5;nstfout=5;nstenergy=1;nstlog=1;\
+verlet-buffer-tolerance=-1;nstlist=10;rlist=0.9;rcoulomb=0.8;rvdw=0.8;\
+coulombtype=Reaction-Field;epsilon-rf=0"
+em em-steep           spc216 "$PME;define=-DFLEXIBLE"
+em em-steep-settle    spc216 "nsteps=20"
+em em-steep-solute    alanine_vsite_solvated "constraints=h-bonds;define=-DPOSRES_WATER;refcoord-scaling=com;$PME;nstxout=3;nstfout=4"
+em em-steep-frozen    spc-and-methanol "freezegrps=SOL;freezedim=N N Y;$PME;rlist=0.8;nstfout=0"
+em em-steep-done      spc216 "define=-DFLEXIBLE;emtol=1500;nsteps=-1;nstxout=0"
+em em-steep-small     spc-and-methanol "emtol=0.001;nsteps=-1;nstxout=0;nstfout=0;rlist=0.8" "nsteps=500;nstxout=4"
+
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

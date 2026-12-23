@@ -1,0 +1,44 @@
+Steepest Descents:
+   Tolerance (Fmax)   =  1.00000e+01
+   Number of steps    =           30
+Step=    0, Dmax= 1.0e-02 nm, Epot= -8.04494e+03 Fmax= 2.97753e+03, atom= 187
+Step=    1, Dmax= 1.0e-02 nm, Epot= -6.97034e+03 Fmax= 6.06994e+03, atom= 187
+Step=    2, Dmax= 5.0e-03 nm, Epot= -8.32946e+03 Fmax= 2.06011e+03, atom= 189
+Step=    3, Dmax= 6.0e-03 nm, Epot= -8.13057e+03 Fmax= 4.09355e+03, atom= 187
+Step=    4, Dmax= 3.0e-03 nm, Epot= -8.49339e+03 Fmax= 1.34178e+03, atom= 187
+Step=    5, Dmax= 3.6e-03 nm, Epot= -8.53136e+03 Fmax= 1.97975e+03, atom= 189
+Step=    6, Dmax= 4.3e-03 nm, Epot= -8.52977e+03 Fmax= 2.99945e+03, atom= 187
+Step=    7, Dmax= 2.2e-03 nm, Epot= -8.64604e+03 Fmax= 6.73749e+02, atom= 187
+Step=    8, Dmax= 2.6e-03 nm, Epot= -8.71621e+03 Fmax= 1.33687e+03, atom= 550
+Step=    9, Dmax= 3.1e-03 nm, Epot= -8.71121e+03 Fmax= 2.64841e+03, atom= 187
+Step=   10, Dmax= 1.6e-03 nm, Epot= -8.77002e+03 Fmax= 6.75139e+02, atom= 187
+Step=   11, Dmax= 1.9e-03 nm, Epot= -8.81346e+03 Fmax= 9.82183e+02, atom= 187
+Step=   12, Dmax= 2.2e-03 nm, Epot= -8.82932e+03 Fmax= 1.98906e+03, atom= 187
+Step=   13, Dmax= 2.7e-03 nm, Epot= -8.88085e+03 Fmax= 9.67268e+02, atom= 187
+Step=   14, Dmax= 3.2e-03 nm, Epot= -8.84491e+03 Fmax= 3.22190e+03, atom= 187
+Step=   15, Dmax= 1.6e-03 nm, Epot= -8.90951e+03 Fmax= 1.11694e+03, atom= 187
+Step=   16, Dmax= 1.9e-03 nm, Epot= -8.93580e+03 Fmax= 9.51047e+02, atom= 187
+Step=   17, Dmax= 2.3e-03 nm, Epot= -8.94676e+03 Fmax= 2.00062e+03, atom= 187
+Step=   18, Dmax= 2.8e-03 nm, Epot= -8.98690e+03 Fmax= 1.13646e+03, atom= 187
+Step=   19, Dmax= 3.3e-03 nm, Epot= -8.96526e+03 Fmax= 2.99640e+03, atom= 187
+Step=   20, Dmax= 1.7e-03 nm, Epot= -9.01213e+03 Fmax= 9.22064e+02, atom= 187
+Step=   21, Dmax= 2.0e-03 nm, Epot= -9.03097e+03 Fmax= 1.27020e+03, atom= 187
+Step=   22, Dmax= 2.4e-03 nm, Epot= -9.04722e+03 Fmax= 1.64760e+03, atom= 187
+Step=   23, Dmax= 2.9e-03 nm, Epot= -9.06557e+03 Fmax= 1.63249e+03, atom= 187
+Step=   24, Dmax= 3.5e-03 nm, Epot= -9.06540e+03 Fmax= 2.50773e+03, atom= 187
+Step=   25, Dmax= 1.7e-03 nm, Epot= -9.09611e+03 Fmax= 4.31836e+02, atom= 187
+Step=   26, Dmax= 2.1e-03 nm, Epot= -9.12418e+03 Fmax= 1.80091e+03, atom= 187
+Step=   27, Dmax= 2.5e-03 nm, Epot= -9.15088e+03 Fmax= 1.14198e+03, atom= 187
+Step=   28, Dmax= 3.0e-03 nm, Epot= -9.14944e+03 Fmax= 2.29250e+03, atom= 187
+Step=   29, Dmax= 1.5e-03 nm, Epot= -9.16849e+03 Fmax= 5.81720e+02, atom= 187
+Step=   30, Dmax= 1.8e-03 nm, Epot= -9.18334e+03 Fmax= 1.56381e+03, atom= 187
+
+Energy minimization reached the maximum number of steps before the forces
+reached the requested precision Fmax < 10.
+
+writing lowest energy coordinates.
+
+Steepest Descents did not converge to Fmax < 10 in 31 steps.
+Potential Energy  = -9.1833359e+03
+Maximum force     =  1.5638051e+03 on atom 187
+Norm of force     =  2.5212932e+02

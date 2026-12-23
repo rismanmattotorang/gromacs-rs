@@ -120,7 +120,9 @@ use crate::{
 };
 
 mod checkpoint;
+mod minimize;
 pub use checkpoint::Continuation;
+pub use minimize::Minimization;
 
 const MASS: usize = LambdaComponent::Mass as usize;
 const BONDED: usize = LambdaComponent::Bonded as usize;
@@ -227,6 +229,13 @@ pub trait DynamicsOutput: Send {
     }
     /// Something unusual happened in `step`.
     fn notice(&mut self, step: i64, notice: Notice) {}
+    /// Text that upstream prints for the user while it runs, as an energy minimization has it.
+    ///
+    /// # Errors
+    /// Ends the run.
+    fn message(&mut self, text: &str) -> GmxResult<()> {
+        Ok(())
+    }
 }
 
 /// Discards everything.
@@ -411,6 +420,10 @@ impl Atoms {
 
     /// The mass that an atom of mass `m` has for the integrator.
     fn effective_mass(&self, ir: &InputRec, atom: usize, m: f32) -> GmxResult<f32> {
+        if integrator::is_energy_minimization(ir.e_i) {
+            // Displacements are proportional to forces; the masses are for the constraints.
+            return Ok(1.0);
+        }
         if ir.e_i != integrator::BD {
             return Ok(m);
         }
@@ -737,7 +750,7 @@ fn constraint_settings(
             1 => ConstraintAlgorithm::Shake,
             other => return Err(bad(&format!("constraint algorithm {other}"))),
         },
-        dynamics: true,
+        dynamics: integrator::is_dynamics(ir.e_i),
         velocity_verlet: integrator::is_velocity_verlet(ir.e_i),
         state_velocity: ir.e_i != integrator::BD,
         average_kinetic: ir.e_i == integrator::VV_AVEK,
@@ -758,12 +771,21 @@ fn constraint_settings(
     })
 }
 
-fn check_supported(ir: &InputRec) -> GmxResult<()> {
-    if !matches!(
-        ir.e_i,
-        integrator::MD | integrator::SD | integrator::BD | integrator::VV | integrator::VV_AVEK
-    ) {
-        return Err(unsupported("an integrator that is not one of dynamics"));
+fn check_supported(ir: &InputRec, minimization: bool) -> GmxResult<()> {
+    let known = if minimization {
+        ir.e_i == integrator::STEEP
+    } else {
+        matches!(
+            ir.e_i,
+            integrator::MD | integrator::SD | integrator::BD | integrator::VV | integrator::VV_AVEK
+        )
+    };
+    if !known {
+        return Err(unsupported(if minimization {
+            "an energy minimization that is not one of steepest descent"
+        } else {
+            "an integrator that is not one of dynamics"
+        }));
     }
     for (used, what) in [
         // As in grompp: only velocity Verlet moves between the states.
@@ -802,7 +824,7 @@ impl<'a> Dynamics<'a> {
         options: DynamicsOptions,
         out: &mut dyn DynamicsOutput,
     ) -> GmxResult<Self> {
-        let mut run = Self::prepare(ir, mtop, start, options, None, None)?;
+        let mut run = Self::prepare(ir, mtop, start, options, None, None, false)?;
         run.start(out)?;
         Ok(run)
     }
@@ -817,8 +839,9 @@ impl<'a> Dynamics<'a> {
         mut options: DynamicsOptions,
         now: Option<(&[RVec], &Matrix3)>,
         mass_state: Option<i32>,
+        minimization: bool,
     ) -> GmxResult<Self> {
-        check_supported(ir)?;
+        check_supported(ir, minimization)?;
         let Some(x) = start.x.clone() else { return Err(bad("a run needs positions")) };
         let bonded_tables = std::mem::take(&mut options.bonded_tables);
         let wall_tables = std::mem::take(&mut options.wall_tables);

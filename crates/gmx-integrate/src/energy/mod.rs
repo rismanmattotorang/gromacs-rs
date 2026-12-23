@@ -90,6 +90,7 @@ fn has_lambda_moves(ir: &InputRec, awh_has_lambda_dimension: bool) -> bool {
 /// The integrators, by number (`IntegrationAlgorithm`).
 pub(crate) mod integrator {
     pub(crate) const MD: i32 = 0;
+    pub(crate) const STEEP: i32 = 1;
     pub(crate) const BD: i32 = 3;
     pub(crate) const TPI: i32 = 7;
     pub(crate) const TPIC: i32 = 8;

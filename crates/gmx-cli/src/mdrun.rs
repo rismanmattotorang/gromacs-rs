@@ -69,7 +69,7 @@ use gmx_bonded::table_files::{TableKind, TableReport, read_bonded_tables};
 use gmx_core::timing::{Counter, performance};
 use gmx_core::{GmxError, GmxResult, RVec};
 use gmx_integrate::dynamics::{
-    Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Notice,
+    Continuation, Dynamics, DynamicsOptions, DynamicsOutput, DynamicsState, Minimization, Notice,
     TrajectoryFrame, writes_dhdl_file,
 };
 use gmx_integrate::energy::dhdl::dhdl_header;
@@ -586,6 +586,10 @@ impl DynamicsOutput for Files<'_> {
         Ok(())
     }
 
+    fn message(&mut self, text: &str) -> GmxResult<()> {
+        say(self.messages, text)
+    }
+
     fn notice(&mut self, step: i64, notice: Notice) {
         let text = format!("\nStep {step}: {}", describe(&notice));
         // A run does not end because nobody reads its messages.
@@ -877,6 +881,10 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
         return Err(mismatch(format!("{} has no parameters or topology", names.input.display())));
     };
     let start = starting_point(&options, &names, &ir)?;
+    let minimizes = Minimization::is_wanted(&ir);
+    if minimizes && start.is_some() {
+        return Err(invalid("an energy minimization does not go on from a checkpoint"));
+    }
     if steps_wanted > -2 && start.is_some() {
         // The number counts from the checkpoint.
         ir.nsteps = -1;
@@ -917,8 +925,9 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
     let writes = |keys: &[&str]| {
         keys.iter().any(|key| matches!(setting(run_input, key), Some(KvtValue::Int(1..))))
     };
-    let with_trajectory = writes(&["nstxout", "nstvout", "nstfout"]);
-    let with_compressed = writes(&["nstxout-compressed"]);
+    // An energy minimization writes its last point in any case, and nothing compressed.
+    let with_trajectory = minimizes || writes(&["nstxout", "nstvout", "nstfout"]);
+    let with_compressed = !minimizes && writes(&["nstxout-compressed"]);
     let with_extension = |file: &String| match Path::new(file).extension() {
         None => format!("{file}.xvg"),
         Some(_) => file.clone(),
@@ -955,13 +964,23 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
 
     // Everything is tried without output first, so that no file changes for a run that
     // cannot start.
+    let (state, trial_options) = (&input.state, dynamics_options.clone());
     let trial = match &continuation {
-        Some(c) => Dynamics::resume(c, &mtop, &input.state, dynamics_options.clone(), &mut ())?,
-        None => Dynamics::new(&ir, &mtop, &input.state, dynamics_options.clone(), &mut ())?,
+        _ if minimizes => None,
+        Some(c) => Some(Dynamics::resume(c, &mtop, state, trial_options, &mut ())?),
+        None => Some(Dynamics::new(&ir, &mtop, state, trial_options, &mut ())?),
     };
-    let pull_names = names.pull_files(run_input)?;
+    let threads = match &trial {
+        Some(trial) => trial.threads(),
+        None => {
+            let options = dynamics_options.clone();
+            Minimization::new(&ir, &mtop, state, options, false, &mut ())?.threads()
+        }
+    };
+    // Lines for these are written in dynamics only.
+    let pull_names = if minimizes { [None, None] } else { names.pull_files(run_input)? };
 
-    let with_dhdl = writes_dhdl_file(run_input);
+    let with_dhdl = !minimizes && writes_dhdl_file(run_input);
     let (log, trajectory, compressed, energies);
     let (mut free_energy, mut pull);
     if append {
@@ -1008,14 +1027,13 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
     if let Some(out) = free_energy.as_mut().filter(|_| !append) {
         out.write(dhdl_header(run_input, false, &comment, XvgFormat::Xmgrace)?.as_bytes())?;
     }
-    if let Some(pulling) = trial.pull().filter(|_| !append) {
+    if let Some(pulling) = trial.as_ref().and_then(Dynamics::pull).filter(|_| !append) {
         for (out, file) in pull.iter_mut().zip(PULL_FILES) {
             if let Some(out) = out {
                 out.write(pull_header(pulling, file, &comment, XvgFormat::Xmgrace)?.as_bytes())?;
             }
         }
     }
-    let threads = trial.threads();
     drop(trial);
     let compressed_group = AtomGroupType::CompressedPositionOutput;
     let in_group: Vec<usize> = (0..input.state.x.as_ref().map_or(0, Vec::len))
@@ -1113,6 +1131,32 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
     }
     let mut signals = Signals::new(options.switch("reprod"))?;
 
+    if minimizes {
+        let verbose = options.switch("v");
+        let mut run =
+            Minimization::new(&ir, &mtop, &input.state, dynamics_options, verbose, &mut files)?;
+        if !run.pair_lists().is_empty() {
+            files.log(&format!("{}\n", run.pair_lists()))?;
+        }
+        let mut w = XdrWriter::new();
+        edr::write_names(&mut w, run.energy_names())?;
+        files.energies.write(w.as_bytes())?;
+        // A signal ends the search; the lowest point so far is written.
+        while !signals.arrived() && run.step(&mut files)? {}
+        run.finish(&mut files)?;
+        write_structure(&mut files, &ir, &mtop, false)?;
+        run.report(&mut files)?;
+        let steps = run.steps_done();
+        let accounting = run.wall_cycles().table(threads);
+        drop(run);
+        let seconds = files.limits.start.elapsed().as_secs_f64();
+        files.log(&format!(
+            "{accounting}\nFinished mdrun after {steps} steps and {seconds:.1} s, {}\n",
+            date(SystemTime::now())
+        ))?;
+        files.outputs().try_for_each(Output::flush)?;
+        return say(files.messages, &format!("Finished after {steps} steps and {seconds:.1} s\n"));
+    }
     let mut run = match &continuation {
         Some(c) => Dynamics::resume(c, &mtop, &input.state, dynamics_options, &mut files)?,
         None => Dynamics::new(&ir, &mtop, &input.state, dynamics_options, &mut files)?,
@@ -1161,7 +1205,7 @@ pub fn command(args: &[String], messages: &mut (dyn Write + Send)) -> GmxResult<
     let complete = run_input.nsteps >= 0 && last_step == run_input.init_step + run_input.nsteps;
     drop(run);
     if complete && options.switch("confout") {
-        write_structure(&mut files, run_input, &mtop)?;
+        write_structure(&mut files, run_input, &mtop, true)?;
     }
     let seconds = files.limits.start.elapsed().as_secs_f64();
     files.log(&format!(
@@ -1247,10 +1291,16 @@ impl Signals {
 }
 
 /// The structure at the end, with whole molecules unless the box deforms.
-fn write_structure(files: &mut Files<'_>, ir: &InputRec, mtop: &Mtop) -> GmxResult<()> {
+fn write_structure(
+    files: &mut Files<'_>,
+    ir: &InputRec,
+    mtop: &Mtop,
+    dynamics: bool,
+) -> GmxResult<()> {
     let Some(state) = files.last.take() else { return Ok(()) };
     let (mut x, b) = (state.x, state.barostat.box_);
-    if !ir.periodic_mols && ir.deform == [[0.0; 3]; 3] {
+    // An energy minimization writes its positions as they are, and has told about it.
+    if dynamics && !ir.periodic_mols && ir.deform == [[0.0; 3]; 3] {
         make_molecules_whole(mtop, pbc_type(ir)?, &b, &mut x, None)?;
     }
     let atoms: Vec<GroAtom> = mtop
@@ -1263,10 +1313,12 @@ fn write_structure(files: &mut Files<'_>, ir: &InputRec, mtop: &Mtop) -> GmxResu
             name: atom.name.to_owned(),
         })
         .collect();
-    say(files.messages, "\nWriting final coordinates.\n")?;
+    if dynamics {
+        say(files.messages, "\nWriting final coordinates.\n")?;
+    }
     let path = files.names.structure.clone();
     back_up(&path, files.messages)?;
-    gro::write_file(&path, &mtop.name, &atoms, &x, Some(&state.v), &b)
+    gro::write_file(&path, &mtop.name, &atoms, &x, dynamics.then_some(&state.v[..]), &b)
 }
 
 #[cfg(test)]

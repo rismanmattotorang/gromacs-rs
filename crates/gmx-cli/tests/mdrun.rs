@@ -52,8 +52,19 @@ impl Scratch {
     }
 
     fn mdrun_with(&self, system: &str, more: &[String]) -> Result<String, String> {
+        self.mdrun_in(system, more, &[])
+    }
+
+    /// With variables of the environment.
+    fn mdrun_in(
+        &self,
+        system: &str,
+        more: &[String],
+        variables: &[(&str, &str)],
+    ) -> Result<String, String> {
         let out = Command::new(env!("CARGO_BIN_EXE_gmx"))
             .current_dir(&self.0)
+            .envs(variables.iter().copied())
             .args(["mdrun", "-s"])
             .arg(input(&format!("{system}.tpr")))
             .args(more)
@@ -639,4 +650,171 @@ fn a_card_gives_the_same_run() {
     for (a, b) in positions(&a).iter().flatten().zip(positions(&b).iter().flatten()) {
         assert!((a - b).abs() < 5e-4, "{a} {b}");
     }
+}
+
+/// One line of an energy minimization with `-v`: step, step size as printed, potential
+/// energy, largest force and its atom.
+fn minimization_step(line: &str) -> Option<(i64, String, f64, f64, usize)> {
+    let rest = line.strip_prefix("Step=")?;
+    let (step, rest) = rest.split_once(", Dmax= ")?;
+    let (size, rest) = rest.split_once(" nm, Epot= ")?;
+    let (energy, rest) = rest.split_once(" Fmax= ")?;
+    let (force, atom) = rest.split_once(", atom= ")?;
+    let number = |s: &str| s.trim().parse::<f64>().ok();
+    Some((
+        step.trim().parse().ok()?,
+        size.to_owned(),
+        number(energy)?,
+        number(force)?,
+        atom.trim().parse().ok()?,
+    ))
+}
+
+/// What a minimization tells, from its head on, with one line for each step that was tried.
+fn minimization_text(all: &str) -> Vec<String> {
+    let all = all.replace('\r', "\n");
+    let lines = all.lines().skip_while(|l| *l != "Steepest Descents:");
+    lines.take_while(|l| !l.starts_with("Finished after")).map(str::to_owned).collect()
+}
+
+/// Steepest descent goes the way of upstream (`em-steep*` of `tests/refdata/runs`, made by
+/// `generate.sh`): the same steps are accepted with the same step sizes, the texts are the
+/// same, and energies, forces and positions agree in all files.
+///
+/// The inputs have constraints of water and of bonds, virtual sites, position restraints
+/// and frozen dimensions, and searches that end by the forces, by the number of steps and by
+/// the step size. In the last of them the energies of the trials come as close as single
+/// precision allows, so that only its first steps and the way it ends are compared.
+#[test]
+fn energy_minimization_is_that_of_upstream() {
+    // Name, tolerance of energies (kJ/mol), number of steps that are compared.
+    for (name, energy_bound, most) in [
+        ("em-steep", 0.5, usize::MAX),
+        ("em-steep-settle", 0.5, usize::MAX),
+        ("em-steep-solute", 1.0, usize::MAX),
+        ("em-steep-frozen", 1e-3, usize::MAX),
+        ("em-steep-done", 0.5, usize::MAX),
+        ("em-steep-small", 1e-3, 11),
+    ] {
+        let dir = Scratch::new(&format!("minimization-{name}"));
+        // With the kernels that the reference runs had.
+        let options = ["-deffnm", "em", "-v"].map(str::to_owned);
+        let all = dir.mdrun_in(name, &options, &[("GMX_DISABLE_SIMD_KERNELS", "1")]).unwrap();
+        let whole = most == usize::MAX;
+        let ours = minimization_text(&all);
+        let theirs =
+            minimization_text(&std::fs::read_to_string(input(&format!("{name}.txt"))).unwrap());
+        assert!(!theirs.is_empty());
+        if whole {
+            assert_eq!(ours.len(), theirs.len(), "{name}: {all}");
+        }
+        let mut steps = 0;
+        for (a, b) in ours.iter().zip(&theirs) {
+            match (minimization_step(a), minimization_step(b)) {
+                (Some(_), Some(_)) if steps >= most => {}
+                (Some(a), Some(b)) => {
+                    steps += 1;
+                    assert_eq!((a.0, &a.1, a.4), (b.0, &b.1, b.4), "{name}");
+                    assert!((a.2 - b.2).abs() < energy_bound, "{name} step {}: {a:?} {b:?}", a.0);
+                    assert!((a.3 - b.3).abs() < 1e-3 * b.3, "{name} step {}: {a:?} {b:?}", a.0);
+                }
+                _ if !whole => {}
+                _ => match (a.split_once(" = "), b.split_once(" = ")) {
+                    // The lowest energy and the forces there.
+                    (Some((what, a)), Some((same, b)))
+                        if ["Potential Energy", "Maximum force", "Norm of force"]
+                            .contains(&what.trim()) =>
+                    {
+                        assert_eq!(what, same, "{name}");
+                        let number = |s: &str| -> f64 {
+                            s.split_whitespace().next().unwrap().parse().unwrap()
+                        };
+                        let bound = if what.starts_with("Potential") {
+                            energy_bound
+                        } else {
+                            1e-3 * number(b)
+                        };
+                        assert!((number(a) - number(b)).abs() < bound, "{name}: {a} {b}");
+                        let atom = |s: &str| s.split_once(" on ").map(|p| p.1.to_owned());
+                        assert_eq!(atom(a), atom(b), "{name}");
+                    }
+                    _ => assert_eq!(a, b, "{name}"),
+                },
+            }
+        }
+        assert!(steps > 4, "{name}");
+        let said = |text: &str| ours.iter().any(|l| l.contains(text));
+        match name {
+            "em-steep-done" => assert!(said("converged to Fmax < 1500 in 5 steps")),
+            "em-steep-small" => {
+                assert!(said("tried to make a new step whose size was too"), "{all}");
+                assert!(said("Steepest Descents converged to machine precision in"), "{all}");
+                assert!(said("but did not reach the requested Fmax < 0.001."), "{all}");
+            }
+            _ => assert!(said("Steepest Descents did not converge to Fmax < 10 in"), "{name}"),
+        }
+        assert_eq!(dir.names(), ["em.edr", "em.gro", "em.log", "em.trr"], "{name}");
+        if !whole {
+            continue;
+        }
+
+        let near = |a: &[[f32; 3]], b: &[[f32; 3]], bound: f32, what: &str| {
+            assert_eq!(a.len(), b.len());
+            let largest = b.iter().flatten().fold(1.0_f32, |m, v| m.max(v.abs()));
+            let scale = if what == "f" { largest } else { 1.0 };
+            for (a, b) in a.iter().flatten().zip(b.iter().flatten()) {
+                assert!((a - b).abs() < bound * scale, "{name} {what}: {a} {b}");
+            }
+        };
+        let ours = gro::read_file(&dir.path("em.gro")).unwrap();
+        let theirs = gro::read_file(&input(&format!("{name}.gro"))).unwrap();
+        assert_eq!((&ours.title, &ours.atoms), (&theirs.title, &theirs.atoms));
+        // Without velocities.
+        let width = |text: String| text.lines().nth(2).map(str::len);
+        let theirs_text = std::fs::read_to_string(input(&format!("{name}.gro"))).unwrap();
+        assert_eq!(width(dir.log("em.gro")), width(theirs_text), "{name}");
+        // One unit of the format.
+        near(&ours.x, &theirs.x, 1.1e-3, "structure");
+
+        let ours = trr::read_file(&dir.path("em.trr")).unwrap();
+        let theirs = trr::read_file(&input(&format!("{name}.trr"))).unwrap();
+        assert_eq!(ours.len(), theirs.len(), "{name}");
+        for (a, b) in ours.iter().zip(&theirs) {
+            assert_eq!((a.step, a.time, a.lambda, a.natoms), (b.step, b.time, b.lambda, b.natoms));
+            assert_eq!((a.x.is_some(), a.f.is_some()), (b.x.is_some(), b.f.is_some()), "{name}");
+            assert!(a.v.is_none() && b.v.is_none());
+            for (kind, bound, a, b) in [("x", 5e-5, &a.x, &b.x), ("f", 1e-3, &a.f, &b.f)] {
+                if let (Some(a), Some(b)) = (a, b) {
+                    near(&a.to_f32(), &b.to_f32(), bound, kind);
+                }
+            }
+        }
+
+        let ours = edr::EdrFile::read(&dir.path("em.edr")).unwrap();
+        let theirs = edr::EdrFile::read(&input(&format!("{name}.edr"))).unwrap();
+        assert_eq!(ours.names, theirs.names, "{name}");
+        assert_eq!(ours.frames.len(), theirs.frames.len(), "{name}");
+        for (a, b) in ours.frames.iter().zip(&theirs.frames) {
+            assert_eq!((a.step, a.t, a.nsum, a.nsteps), (b.step, b.t, b.nsum, b.nsteps));
+            assert_eq!(a.blocks.len(), b.blocks.len(), "{name}");
+            let scale = b.energies.iter().fold(1.0_f64, |m, e| m.max(e.e.abs()));
+            let step = b.step;
+            for ((a, b), n) in a.energies.iter().zip(&b.energies).zip(&ours.names) {
+                // Pressures are differences of large numbers.
+                // The potential energy is a sum of terms: two with long-range
+                // electrostatics that differ by 5e-6 of the larger each.
+                let bound = if n.unit == "bar" { 2.0 } else { 2e-5 * scale };
+                let what = &n.name;
+                assert!((a.e - b.e).abs() < bound, "{name} step {step} {what}: {a:?} {b:?}");
+            }
+        }
+    }
+
+    // What is not possible is told before any file is written.
+    let dir = Scratch::new("minimization-refused");
+    let error = dir.mdrun("em-steep", "-nb gpu").unwrap_err();
+    assert!(error.contains("energy minimization on a graphics card"), "{error}");
+    let error = dir.mdrun("em-steep", "-nstlist 20").unwrap_err();
+    assert!(error.contains("Can not set nstlist without dynamics"), "{error}");
+    assert!(dir.names().is_empty());
 }

@@ -1,0 +1,34 @@
+Steepest Descents:
+   Tolerance (Fmax)   =  1.00000e+01
+   Number of steps    =           20
+Step=    0, Dmax= 1.0e-02 nm, Epot= -8.13405e+03 Fmax= 9.83248e+02, atom= 388
+Step=    1, Dmax= 1.0e-02 nm, Epot= -8.46976e+03 Fmax= 4.90715e+02, atom= 208
+Step=    2, Dmax= 1.2e-02 nm, Epot= -8.82862e+03 Fmax= 3.27782e+02, atom= 167
+Step=    3, Dmax= 1.4e-02 nm, Epot= -9.11529e+03 Fmax= 2.73450e+02, atom= 388
+Step=    4, Dmax= 1.7e-02 nm, Epot= -9.24855e+03 Fmax= 7.96170e+02, atom= 388
+Step=    5, Dmax= 2.1e-02 nm, Epot= -9.34139e+03 Fmax= 6.22901e+02, atom= 388
+Step=    6, Dmax= 2.5e-02 nm, Epot= -9.30894e+03 Fmax= 9.85544e+02, atom= 388
+Step=    7, Dmax= 1.2e-02 nm, Epot= -9.41863e+03 Fmax= 2.17390e+02, atom= 316
+Step=    8, Dmax= 1.5e-02 nm, Epot= -9.41982e+03 Fmax= 8.29694e+02, atom= 316
+Step=    9, Dmax= 1.8e-02 nm, Epot= -9.52279e+03 Fmax= 4.97312e+02, atom= 316
+Step=   10, Dmax= 2.1e-02 nm, Epot= -9.43418e+03 Fmax= 1.06948e+03, atom= 316
+Step=   11, Dmax= 1.1e-02 nm, Epot= -9.57500e+03 Fmax= 2.59682e+02, atom= 316
+Step=   12, Dmax= 1.3e-02 nm, Epot= -9.55916e+03 Fmax= 7.17210e+02, atom= 316
+Step=   13, Dmax= 6.4e-03 nm, Epot= -9.60553e+03 Fmax= 2.39498e+02, atom= 316
+Step=   14, Dmax= 7.7e-03 nm, Epot= -9.63093e+03 Fmax= 3.16165e+02, atom= 583
+Step=   15, Dmax= 9.3e-03 nm, Epot= -9.65216e+03 Fmax= 3.74878e+02, atom= 583
+Step=   16, Dmax= 1.1e-02 nm, Epot= -9.66859e+03 Fmax= 4.84139e+02, atom= 583
+Step=   17, Dmax= 1.3e-02 nm, Epot= -9.68666e+03 Fmax= 5.26275e+02, atom= 583
+Step=   18, Dmax= 1.6e-02 nm, Epot= -9.68994e+03 Fmax= 6.86484e+02, atom= 583
+Step=   19, Dmax= 1.9e-02 nm, Epot= -9.69800e+03 Fmax= 7.84277e+02, atom= 583
+Step=   20, Dmax= 2.3e-02 nm, Epot= -9.68996e+03 Fmax= 9.37647e+02, atom= 583
+
+Energy minimization reached the maximum number of steps before the forces
+reached the requested precision Fmax < 10.
+
+writing lowest energy coordinates.
+
+Steepest Descents did not converge to Fmax < 10 in 21 steps.
+Potential Energy  = -9.6980039e+03
+Maximum force     =  7.8427740e+02 on atom 583
+Norm of force     =  1.2103667e+02

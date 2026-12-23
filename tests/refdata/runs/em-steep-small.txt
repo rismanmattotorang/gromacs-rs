@@ -1,0 +1,47 @@
+Steepest Descents:
+   Tolerance (Fmax)   =  1.00000e-03
+   Number of steps    =          500
+Step=    0, Dmax= 1.0e-02 nm, Epot= -3.54843e+01 Fmax= 5.23958e+00, atom= 2
+Step=    1, Dmax= 1.0e-02 nm, Epot=  2.61352e+01 Fmax= 7.70575e+03, atom= 2
+Step=    2, Dmax= 5.0e-03 nm, Epot= -2.00240e+01 Fmax= 3.85605e+03, atom= 2
+Step=    3, Dmax= 2.5e-03 nm, Epot= -3.16250e+01 Fmax= 1.92486e+03, atom= 2
+Step=    4, Dmax= 1.2e-03 nm, Epot= -3.45253e+01 Fmax= 9.59489e+02, atom= 2
+Step=    5, Dmax= 6.2e-04 nm, Epot= -3.52478e+01 Fmax= 4.77048e+02, atom= 2
+Step=    6, Dmax= 3.1e-04 nm, Epot= -3.54268e+01 Fmax= 2.35932e+02, atom= 2
+Step=    7, Dmax= 1.6e-04 nm, Epot= -3.54707e+01 Fmax= 1.15398e+02, atom= 2
+Step=    8, Dmax= 7.8e-05 nm, Epot= -3.54814e+01 Fmax= 5.51283e+01, atom= 2
+Step=    9, Dmax= 3.9e-05 nm, Epot= -3.54838e+01 Fmax= 2.50174e+01, atom= 2
+Step=   10, Dmax= 2.0e-05 nm, Epot= -3.54843e+01 Fmax= 1.00112e+01, atom= 2
+Step=   11, Dmax= 9.8e-06 nm, Epot= -3.54844e+01 Fmax= 3.04241e+00, atom= 1
+Step=   12, Dmax= 1.2e-05 nm, Epot= -3.54843e+01 Fmax= 6.26356e+00, atom= 2
+Step=   13, Dmax= 5.9e-06 nm, Epot= -3.54844e+01 Fmax= 2.26356e+00, atom= 1
+Step=   14, Dmax= 7.0e-06 nm, Epot= -3.54844e+01 Fmax= 2.94159e+00, atom= 1
+Step=   15, Dmax= 8.4e-06 nm, Epot= -3.54845e+01 Fmax= 3.94475e+00, atom= 2
+Step=   16, Dmax= 1.0e-05 nm, Epot= -3.54845e+01 Fmax= 3.87962e+00, atom= 2
+Step=   17, Dmax= 1.2e-05 nm, Epot= -3.54845e+01 Fmax= 6.82115e+00, atom= 2
+Step=   18, Dmax= 6.1e-06 nm, Epot= -3.54846e+01 Fmax= 2.09070e+00, atom= 1
+Step=   19, Dmax= 7.3e-06 nm, Epot= -3.54845e+01 Fmax= 2.77443e+00, atom= 1
+Step=   20, Dmax= 3.6e-06 nm, Epot= -3.54846e+01 Fmax= 2.05868e+00, atom= 1
+Step=   21, Dmax= 4.4e-06 nm, Epot= -3.54846e+01 Fmax= 1.94900e+00, atom= 1
+Step=   22, Dmax= 2.2e-06 nm, Epot= -3.54846e+01 Fmax= 1.96984e+00, atom= 1
+Step=   23, Dmax= 1.1e-06 nm, Epot= -3.54846e+01 Fmax= 1.99988e+00, atom= 1
+
+Energy minimization has stopped, but the forces have not converged to the
+requested precision Fmax < 0.001 (which may not be possible for your system).
+It stopped because the algorithm tried to make a new step whose size was too
+small, or there was no change in the energy since last step. Either way, we
+regard the minimization as converged to within the available machine
+precision, given your starting configuration and EM parameters.
+
+Double precision normally gives you higher accuracy, but this is often not
+needed for preparing to run molecular dynamics.
+You might need to increase your constraint accuracy, or turn
+off constraints altogether (set constraints = none in mdp file)
+
+writing lowest energy coordinates.
+
+Steepest Descents converged to machine precision in 24 steps,
+but did not reach the requested Fmax < 0.001.
+Potential Energy  = -3.5484592e+01
+Maximum force     =  2.0586822e+00 on atom 1
+Norm of force     =  1.5625415e+00

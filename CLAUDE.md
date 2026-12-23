@@ -28,7 +28,7 @@ crates/      gmx-* library crates (layers L0–L6, see SPECS §5)
                gmx-fft      L1    Fourier transforms of real grids: `rustfft`, and a reference
                gmx-pme      L1    PME, plain Ewald sum, long-range corrections (Phase 3), also on graphics cards (`mdrun -pme gpu`)
                gmx-constraints L1 SETTLE (scalar path), SHAKE/RATTLE, LINCS, all together, virtual sites; the first and third on graphics cards
-               gmx-integrate L2   leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output; steps on graphics cards (`mdrun -update gpu`)
+               gmx-integrate L2   leap-frog, velocity Verlet, SD, BD, coupling, COM removal, the step loop, energy output; steps on graphics cards (`mdrun -update gpu`); energy minimization by steepest descent
                gmx-prep     L3   preparation of runs: topologies, parameters, `grompp`
                gmx-cli      L6   the program `gmx`: `pdb2gmx`, `editconf`, `solvate`, `insert-molecules`, `grompp`, `genion`, `mdrun`
                gmx-oracle   test  C-ABI shim over the pinned C++ GROMACS (differential tests)

@@ -29,6 +29,12 @@ All can be verified here with the strict oracle on one rank; none needs special 
 | 7-8 | Remaining: computational electrophysiology (swapping), interactive MD, essential dynamics; each decided when reached, since few use them | `swap/`, `imd/`, `essentialdynamics/` | — | — |
 | 7-9 | Workflows W4 to W7 | — | `tests/physval` | T4: free energies and a PMF within the statistical error of GROMACS's own; W7 after 6-11 |
 
+State of 7-1: steepest descent is done (`gmx mdrun` with `integrator = steep`, `-c` with the
+lowest energy, `-v` with a line for each step). In six reference runs it accepts the same steps
+with the same step sizes as GROMACS and tells the same texts; energies agree to 5e-6 of the
+largest term and forces to 1e-3 after 30 steps. Open: conjugate gradients and L-BFGS, which
+need the calibration named under Risks first; minimization with shells; cards.
+
 Order: 7-1 first (every workflow starts with a minimization, and until now inputs had to be
 minimized with GROMACS); then 7-2, 7-3, 7-5, 7-6, 7-7. 7-9 runs long and is started as soon as
 7-1 and 7-3 are done.

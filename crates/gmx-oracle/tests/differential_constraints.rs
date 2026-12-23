@@ -15,12 +15,13 @@ use gmx_oracle::constraints::{ConstrCall, ConstrSettings, ConstrSystem, constrai
 use gmx_testkit::{Gen, refdata};
 use gmx_topology::{IParams, InteractionFunction as F, LocalTopology};
 
-const VARIABLES: [ConstraintVariable; 5] = [
+const VARIABLES: [ConstraintVariable; 6] = [
     ConstraintVariable::Positions,
     ConstraintVariable::Velocities,
     ConstraintVariable::Derivative,
     ConstraintVariable::DerivativeFlexibleOnly,
     ConstraintVariable::Force,
+    ConstraintVariable::ForceDisplacement,
 ];
 
 fn moved(g: &mut Gen, x: &[RVec], by: f32) -> Vec<RVec> {
@@ -81,6 +82,8 @@ fn calls(g: &mut Gen, s: &ConstrSettings, start: &[RVec], lambda: f32) -> Vec<Co
             let what = match i {
                 0 if dynamics => -1,
                 _ if s.algorithm == 1 => g.pick(&[0, 0, 1]),
+                // Forces as displacements, in an energy minimization only.
+                _ if !dynamics => g.pick(&[0, 0, 1, 2, 3, 4, 5, 5, 5]),
                 _ => g.pick(&[0, 0, 1, 2, 3, 4]),
             };
             let step = g.pick(&[1e-4, 1e-3, 4e-3]);
@@ -90,7 +93,9 @@ fn calls(g: &mut Gen, s: &ConstrSettings, start: &[RVec], lambda: f32) -> Vec<Co
                 compute_rmsd: g.chance(0.5),
                 delta_step: g.pick(&[1, 1, 0, -1]),
                 // The virial is that of a whole step.
-                compute_virial: step_scaling == 1.0 && matches!(what, 0 | 1 | 4) && g.chance(0.6),
+                compute_virial: step_scaling == 1.0
+                    && matches!(what, 0 | 1 | 4 | 5)
+                    && g.chance(0.6),
                 with_v: g.chance(0.6),
                 step_scaling,
                 lambda,

@@ -1579,3 +1579,12 @@ tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-bonded/tests/gpu.rs", "crates/gmx-integrate/tests/forces.rs", "crates/gmx-cli/tests/mdrun.rs"]
 note = "kernels in src/gpu/listed.wgsl; checked on a software device, speed on cards not measured"
+
+[[item]]
+rust = "crates/gmx-integrate/src/dynamics/minimize.rs"
+upstream = ["src/gromacs/mdrun/minimize.cpp"]
+symbols = ["LegacySimulator::do_steep", "EnergyEvaluator::run", "do_em_step", "init_em", "get_f_norm_max", "maxCoordinateDifference", "sp_header", "warn_step", "print_converged", "write_em_traj"]
+tolerance = "T1"
+status = "verified"
+tests = ["crates/gmx-cli/tests/mdrun.rs", "crates/gmx-integrate/tests/minimize.rs", "crates/gmx-oracle/tests/differential_constraints.rs"]
+note = "steepest descent; accepted steps, step sizes and texts as upstream in 6 reference runs; cg and l-bfgs, shells, cards and constraint pulling are not ported"
