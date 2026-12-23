@@ -524,8 +524,8 @@ bonded-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;mass-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;sc-a
 sc-power=1;sc-sigma=0.3;sc-coul=yes;nstdhdl=1;calc-lambda-neighbors=-1;couple-moltype=nonanol;\
 couple-lambda0=vdw-q;couple-lambda1=none;separate-dhdl-file=no"
 
-# L-BFGS, which upstream does without constraints only: flexible water, virtual sites with
-# position restraints, frozen dimensions, memories of 10, 3 and 1 steps, and the ends as above.
+# L-BFGS, which upstream does without constraints only: flexible water, virtual sites,
+# frozen dimensions, memories of 10, 3 and 1 steps, and the ends as above.
 LB="integrator=l-bfgs;nsteps=25;define=-DFLEXIBLE"
 em em-lbfgs           spc216 "$LB;$PME"
 em em-lbfgs-vsite     vsite_test "$LB;$PME;nstxout=3;nstfout=4;nstenergy=2;nstlog=3;rlist=1.0;rcoulomb=0.9;rvdw=0.9"
@@ -534,6 +534,35 @@ em em-lbfgs-even      spc216 "$LB;nsteps=24;nstenergy=5;nstlog=3;nbfgscorr=1"
 em em-lbfgs-done      spc216 "$LB;emtol=1500;nsteps=-1;nstxout=0"
 em em-lbfgs-small     spc_and_methane "$LB;emtol=0.001;nsteps=-1;nstxout=0;nstfout=0;rlist=0.8"
 em em-lbfgs-last      spc216 "$LB;emtol=1e6;nsteps=0;nstxout=0;nstfout=0"
+# A line that needs a second point between its ends, for which upstream keeps the slopes of
+# the first two; and a search that finds no lower point, drops its memory and goes on along
+# the whole force, with which the frozen atoms move (twice, after steps 10 and 12; with
+# other settings the builds of GROMACS part ways before they get there).
+em em-lbfgs-between   angles1 "integrator=l-bfgs;nsteps=200;emtol=0.0001;emstep=10"
+em em-lbfgs-reset     spc_and_methane "$LB;nsteps=18;emtol=0.0001;emstep=10;nstxout=0;nstfout=0;nstenergy=1;nstlog=1;rlist=0.8;freezegrps=SOL;freezedim=Y Y N;nbfgscorr=2"
+# Two atoms at one place, with which the energy is not a number: upstream ends with a fatal
+# error, and only the run input is kept.
+for kind in cg lbfgs; do
+    name=em-$kind-overlap
+    case "$ONLY" in "  ") ;; *" $name "*) ;; *) continue ;; esac
+    awk 'NR == 3 { place = substr($0, 21) } NR == 4 { $0 = substr($0, 1, 20) place } { print }' \
+        "$DB/argon12.gro" > overlap.gro
+    printf '%s\n' "$EM;integrator=$kind;nsteps=10;rlist=0.5;rcoulomb=0.4;rvdw=0.4" \
+        | sed 's/=lbfgs/=l-bfgs/' | tr ';' '\n' \
+        | awk -F= '{ if (!($1 in v)) k[++n] = $1; v[$1] = $0 } END { for (i = 1; i <= n; i++) print v[k[i]] }' \
+        > "$name.mdp"
+    "$GMX" -quiet grompp -f "$name.mdp" -c overlap.gro -p "$DB/argon12.top" -o "$name.tpr" \
+        -po "$name.out.mdp" -maxwarn 20 > "$name.log" 2>&1 || { echo "FAIL  $name"; continue; }
+    if "$GMX" -quiet mdrun -s "$name.tpr" -deffnm "$name.run" -ntmpi 1 -ntomp 1 -reprod \
+        > /dev/null 2> "$name.err"; then
+        echo "FAIL  $name (no error)"
+    elif grep -q 'which is not finite' "$name.err"; then
+        cp "$name.tpr" "$OUT/$name.tpr"
+        echo "ok    $name"
+    else
+        echo "FAIL  $name"; tail -30 "$name.err"
+    fi
+done
 em em-lbfgs-fep       nonanol_vacuo "$LB;$PME;nsteps=12;free-energy=yes;\
 init-lambda-state=3;coul-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;vdw-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;\
 bonded-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;mass-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;sc-alpha=0.5;\

@@ -340,3 +340,24 @@ fn l_bfgs_needs_a_memory() {
     assert!(one.messages.contains("\rStep 6, Epot="), "{}", one.messages);
     assert!(!one.messages.contains("\rStep 7, Epot="), "{}", one.messages);
 }
+
+/// A point whose energy is not a number ends a search along lines with upstream's error,
+/// at the step that upstream names, and not as a search that has converged (two atoms of
+/// argon at one place).
+#[test]
+fn an_energy_that_is_not_finite_is_an_error() {
+    for (name, text) in [("em-cg-overlap", "Step -1:"), ("em-lbfgs-overlap", "Step 0:")] {
+        let (ir, mtop, state) = load(name);
+        let mut out = Record::default();
+        let options = DynamicsOptions::default();
+        let error = Minimization::new(&ir, &mtop, &state, options, true, &mut out)
+            .and_then(|mut run| run.run(&mut out))
+            .err();
+        assert!(
+            matches!(&error, Some(GmxError::Internal(m)) if m.starts_with(text)
+                && m.contains("The total potential energy is")
+                && m.contains("which is not finite.")),
+            "{name}: {error:?}"
+        );
+    }
+}

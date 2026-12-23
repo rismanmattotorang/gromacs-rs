@@ -77,8 +77,7 @@ use crate::energy::data::LambdaComponent;
 use crate::energy::{
     ExtendedOutput, OrientationOutput, RestraintOutput, StepOutput, integrator, log_header,
 };
-use crate::forces::ForceStep;
-use crate::forces::unsupported;
+use crate::forces::{ForceStep, check_potential_energy, unsupported};
 use crate::leapfrog::bad;
 use crate::list_tuning::pbc_type;
 use crate::pull::Pull;
@@ -484,7 +483,10 @@ impl<'a> Minimization<'a> {
     }
 
     /// Energies and forces at the point that is tried (`EnergyEvaluator::run`).
-    fn evaluate(&mut self, first: bool) -> GmxResult<()> {
+    ///
+    /// # Errors
+    /// `Internal` for a potential energy that is not finite, told with `count` as the step.
+    fn evaluate(&mut self, first: bool, count: i64) -> GmxResult<()> {
         let run = &mut self.run;
         let ir = run.ir;
         // The run has the point while it is worked on.
@@ -511,6 +513,14 @@ impl<'a> Minimization<'a> {
         // Upstream's minimizers do not ask for dV/dλ (no `GMX_FORCE_DHDL`).
         run.forces.set_lambda_derivatives(false);
         run.forces.calculate(what, ir.init_t, &b, &mut state.x, None, energies, forces)?;
+        // As `do_force` of upstream does for every point. The point goes back first, so
+        // that the run is whole when an error is told.
+        let valid = check_potential_energy(count, false, &run.energies, ir);
+        if valid.is_err() {
+            std::mem::swap(&mut self.trial.x, &mut run.state.x);
+            std::mem::swap(&mut self.trial.f, &mut run.step_forces.f);
+            return valid;
+        }
         self.trial.epot = run.energies.term[F::PotentialEnergy.index()];
         self.virial = run.step_forces.virial;
         if let Some(c) = &mut run.constraints {
@@ -640,7 +650,7 @@ impl<'a> Minimization<'a> {
         let mut end = (steps >= 0 && count == steps).then_some(End::Steps);
         let valid = first || self.move_atoms(None, self.stepsize, count, out)?;
         if valid {
-            team.enter(|| self.evaluate(first))?;
+            team.enter(|| self.evaluate(first, count))?;
         } else {
             // A move that cannot be constrained.
             self.trial.epot = f32::INFINITY;

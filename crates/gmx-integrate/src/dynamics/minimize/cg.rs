@@ -201,11 +201,13 @@ pub(super) enum Taken {
 /// Looks for a point that is no higher than both ends, between the start of a line with the
 /// energy `start` and the slope `gpa`, and the point `c` with `c_epot` and `gpc`. A point
 /// where the energy goes up takes the place of the far end, any other that of the near end,
-/// up to 20 times. Returns the lower end and where it is on the line, or `None` if the
+/// up to 20 times. With `slopes_follow` the slope of an end that is replaced is that of the
+/// new point, as conjugate gradients of upstream have it; without, the slopes stay those of
+/// the first two points for every later choice, as its L-BFGS has it (F-172). Returns the lower end and where it is on the line, or `None` if the
 /// energy of the last point is the `same` as that of the start, or after 20 points.
 pub(super) fn search_between(
     line: &mut dyn Line,
-    same: fn(f32, f32) -> bool,
+    (same, slopes_follow): (fn(f32, f32) -> bool, bool),
     start: f32,
     mut gpa: f64,
     mut c: f32,
@@ -221,11 +223,17 @@ pub(super) fn search_between(
         replaced = epot;
         if gpb > 0.0 {
             line.keep(true);
-            (c, c_epot, gpc) = (b, epot, gpb);
+            (c, c_epot) = (b, epot);
+            if slopes_follow {
+                gpc = gpb;
+            }
         } else {
             line.keep(false);
             near_is_computed = true;
-            (a, a_epot, gpa) = (b, epot, gpb);
+            (a, a_epot) = (b, epot);
+            if slopes_follow {
+                gpa = gpb;
+            }
         }
         tries += 1;
         if !((replaced > a_epot || replaced > c_epot) && tries < 20) {
@@ -308,7 +316,7 @@ impl Minimization<'_> {
         let team = self.run.team.clone();
         {
             let _time = self.run.cycles.start(Counter::Run);
-            team.enter(|| self.evaluate(true))?;
+            team.enter(|| self.evaluate(true, -1))?;
         }
         std::mem::swap(&mut self.min, &mut self.trial);
         self.add_energies()?;
@@ -362,7 +370,7 @@ impl Minimization<'_> {
             return Err(cannot_be_constrained());
         }
         let team = self.run.team.clone();
-        team.enter(|| self.evaluate(false))
+        team.enter(|| self.evaluate(false, -1))
     }
 
     /// One pass of the loop over the steps. Returns `false` when the search has ended.
@@ -446,7 +454,8 @@ impl Minimization<'_> {
         if !lower {
             // There is a lower point between the ends.
             let mut line = Points { search: self, out };
-            let taken = search_between(&mut line, same_energy, a_epot, gpa, c, c_epot, gpc)?;
+            let taken =
+                search_between(&mut line, (same_energy, true), a_epot, gpa, c, c_epot, gpc)?;
             match taken {
                 Some((Taken::Far, _)) => {}
                 Some((Taken::Near, _)) => {
@@ -574,7 +583,8 @@ mod tests {
         // Two points where the energy goes up take the place of the far end; the second is
         // lower than the start.
         let mut line = told(&[(0.2, 1.0), (-0.1, 0.5)]);
-        let taken = search_between(&mut line, same_energy, -0.05, -1.0, 1.0, 5.0, 3.0).unwrap();
+        let taken =
+            search_between(&mut line, (same_energy, true), -0.05, -1.0, 1.0, 5.0, 3.0).unwrap();
         assert_eq!(taken, Some((Taken::Far, 0.125)));
         assert_eq!(line.asked, [0.25, 0.125]);
         assert_eq!(line.kept, [true, true]);
@@ -582,7 +592,8 @@ mod tests {
         // A point where it goes down takes the place of the near end, and the search goes
         // on while it is higher than the far end.
         let mut line = told(&[(6.0, -2.0), (4.0, 0.0)]);
-        let taken = search_between(&mut line, same_energy, 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        let taken =
+            search_between(&mut line, (same_energy, true), 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
         assert_eq!(taken, Some((Taken::Near, 0.55)));
         // The second from the slopes -2 at 0.25 and 3 at 1.
         assert_eq!(line.asked, [0.25, 0.55]);
@@ -590,11 +601,30 @@ mod tests {
 
         // Of ends with the same energy the near one is taken.
         let mut line = told(&[(5.0, -2.0)]);
-        let taken = search_between(&mut line, same_energy, 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        let taken =
+            search_between(&mut line, (same_energy, true), 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
         assert_eq!(taken, Some((Taken::Near, 0.25)));
         let mut line = told(&[(5.5, -2.0), (4.0, 1.0)]);
-        let taken = search_between(&mut line, same_energy, 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        let taken =
+            search_between(&mut line, (same_energy, true), 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
         assert_eq!((taken, &line.kept[..]), (Some((Taken::Far, 0.55)), &[false, true][..]));
+    }
+
+    #[test]
+    fn the_slopes_stay_those_of_the_first_points_where_they_do_not_follow() {
+        // With the slopes -1 and 3 of the ends the second point is at 0.25 + 0.75 / 4;
+        // with the slope -2 of the first point it was at 0.55.
+        let mut line = told(&[(5.5, -2.0), (4.0, 1.0)]);
+        let taken =
+            search_between(&mut line, (same_energy, false), 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        assert_eq!(line.asked, [0.25, 0.4375]);
+        assert_eq!(taken, Some((Taken::Far, 0.4375)));
+        // And a far end that is replaced keeps the slope of the trial: 0.25 again.
+        let mut line = told(&[(8.0, 9.0), (4.0, 1.0)]);
+        let taken =
+            search_between(&mut line, (same_energy, false), 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        assert_eq!(line.asked, [0.25, 0.0625]);
+        assert_eq!(taken, Some((Taken::Far, 0.0625)));
     }
 
     #[test]
@@ -602,23 +632,27 @@ mod tests {
         // The energy of the start, as far as single precision tells.
         let mut line = told(&[(-100.0, 1.0)]);
         assert_eq!(
-            search_between(&mut line, same_energy, -100.0, -1.0, 1.0, 5.0, 3.0).unwrap(),
+            search_between(&mut line, (same_energy, true), -100.0, -1.0, 1.0, 5.0, 3.0).unwrap(),
             None
         );
         assert_eq!(line.asked.len(), 1);
         // Lower by one unit in the last place is the same, by two it is lower.
         let mut line = told(&[(-100.000_01, 1.0)]);
         assert_eq!(
-            search_between(&mut line, same_energy, -100.0, -1.0, 1.0, 5.0, 3.0).unwrap(),
+            search_between(&mut line, (same_energy, true), -100.0, -1.0, 1.0, 5.0, 3.0).unwrap(),
             None
         );
         let mut line = told(&[(-100.000_02, 1.0)]);
-        let taken = search_between(&mut line, same_energy, -100.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        let taken =
+            search_between(&mut line, (same_energy, true), -100.0, -1.0, 1.0, 5.0, 3.0).unwrap();
         assert_eq!(taken, Some((Taken::Far, 0.25)));
 
         // 20 points that are all higher than the start.
         let mut line = told(&[(1.0, 1.0); 25]);
-        assert_eq!(search_between(&mut line, same_energy, 0.5, -1.0, 1.0, 5.0, 3.0).unwrap(), None);
+        assert_eq!(
+            search_between(&mut line, (same_energy, true), 0.5, -1.0, 1.0, 5.0, 3.0).unwrap(),
+            None
+        );
         assert_eq!(line.asked.len(), 20);
         // The far end comes closer each time.
         assert!(line.asked.windows(2).all(|w| w[1] < w[0]));
@@ -626,10 +660,14 @@ mod tests {
         let mut points = vec![(1.0, 1.0); 19];
         points.push((0.0, 1.0));
         let mut line = told(&points);
-        assert_eq!(search_between(&mut line, same_energy, 0.5, -1.0, 1.0, 5.0, 3.0).unwrap(), None);
+        assert_eq!(
+            search_between(&mut line, (same_energy, true), 0.5, -1.0, 1.0, 5.0, 3.0).unwrap(),
+            None
+        );
         points[18] = (0.0, 1.0);
         let mut line = told(&points);
-        let taken = search_between(&mut line, same_energy, 0.5, -1.0, 1.0, 5.0, 3.0).unwrap();
+        let taken =
+            search_between(&mut line, (same_energy, true), 0.5, -1.0, 1.0, 5.0, 3.0).unwrap();
         assert_eq!((taken.map(|t| t.0), line.asked.len()), (Some(Taken::Far), 19));
     }
 

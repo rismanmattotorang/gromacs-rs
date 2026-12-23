@@ -1605,7 +1605,7 @@ symbols = ["LegacySimulator::do_lbfgs"]
 tolerance = "T2"
 status = "verified"
 tests = ["crates/gmx-cli/tests/mdrun.rs", "crates/gmx-integrate/tests/minimize.rs", "crates/gmx-integrate/src/dynamics/minimize/lbfgs.rs"]
-note = "l-bfgs on one rank; the same steps, atoms of the largest force, texts, frames and numbers of evaluations as upstream in 8 reference runs, numbers within what three builds of GROMACS differ by; constraints are refused as upstream, nbfgscorr < 1 is an error (F-172)"
+note = "l-bfgs on one rank; the same steps, atoms of the largest force, texts, frames and numbers of evaluations as upstream in 10 reference runs, numbers within what three builds of GROMACS differ by; an energy that is not finite is upstream's error; constraints are refused as upstream, nbfgscorr < 1 is an error (F-172)"
 
 [[item]]
 rust = "crates/gmx-domdec/src/grid.rs"

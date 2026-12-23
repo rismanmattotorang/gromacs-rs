@@ -58,6 +58,8 @@
 //! - Whether the energy of a point is that of the start is decided by a difference below
 //!   1.2e-7 kJ/mol, which for energies above 2 kJ/mol means equal.
 //! - Sums over all atoms for the corrections are in single precision.
+//! - Between the start and the trial of a line the choice of the next point uses the
+//!   slopes of those two for all points, not those of the ends as they close in.
 //!
 //! Constraints are refused, as upstream; `nbfgscorr` below 1, with which upstream writes
 //! outside of its memory, is an error (docs/findings.md).
@@ -283,7 +285,8 @@ impl Minimization<'_> {
         self.memory()?.evaluations += 1;
         std::mem::swap(&mut self.trial, point);
         let team = self.run.team.clone();
-        let computed = team.enter(|| self.evaluate(false));
+        let count = self.count;
+        let computed = team.enter(|| self.evaluate(false, count));
         std::mem::swap(&mut self.trial, point);
         computed
     }
@@ -293,7 +296,7 @@ impl Minimization<'_> {
         let team = self.run.team.clone();
         {
             let _time = self.run.cycles.start(Counter::Run);
-            team.enter(|| self.evaluate(true))?;
+            team.enter(|| self.evaluate(true, -1))?;
         }
         std::mem::swap(&mut self.min, &mut self.trial);
         self.add_energies()?;
@@ -466,7 +469,7 @@ impl Minimization<'_> {
             (Taken::Far, c)
         } else {
             let mut line = Points { search: self, direction: s };
-            match search_between(&mut line, same_energy, epot0, gpa, c, c_epot, gpc)? {
+            match search_between(&mut line, (same_energy, false), epot0, gpa, c, c_epot, gpc)? {
                 Some(taken) => taken,
                 None => return Ok(LineEnd::NoLower),
             }

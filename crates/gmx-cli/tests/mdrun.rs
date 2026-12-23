@@ -928,6 +928,8 @@ fn l_bfgs_is_that_of_upstream() {
         ("em-lbfgs-small", 1e-4, 0.3, (1e-6, 0.1, 5e-3, 0.01)),
         ("em-lbfgs-last", 0.05, 1e-3, step),
         ("em-lbfgs-fep", 5e-2, 3e-2, (1e-5, 5e-3, 1.0, 1.0)),
+        ("em-lbfgs-between", 1e-7, 1e-4, (1e-6, 1e-4, 1e-6, 1e-4)),
+        ("em-lbfgs-reset", 0.5, 1e-3, (1e-5, 1e-3, 1e-4, 1.0)),
     ] {
         let case = Search { name, energy, force, whole: true, count: true, files };
         let (ours, all) = search_like_upstream(&case);
@@ -937,6 +939,8 @@ fn l_bfgs_is_that_of_upstream() {
             1
         } else if name == "em-lbfgs-frozen" {
             3
+        } else if name == "em-lbfgs-reset" {
+            2
         } else {
             10
         };
@@ -948,6 +952,20 @@ fn l_bfgs_is_that_of_upstream() {
             }
             "em-lbfgs-vsite" | "em-lbfgs-frozen" => {
                 assert!(said("BFGS Minimizer converged to Fmax < 10 in -1 steps"), "{all}");
+            }
+            "em-lbfgs-reset" => {
+                // Twice no lower point is found and the memory dropped: those steps tell
+                // nothing.
+                let told: Vec<i64> =
+                    ours.iter().filter_map(|l| gradient_step(l)).map(|s| s.0).collect();
+                let all_but: Vec<i64> = (0..=18).filter(|s| ![11, 13].contains(s)).collect();
+                assert_eq!(told, all_but, "{all}");
+                assert!(said("BFGS Minimizer converged to machine precision in 0 steps,"), "{all}");
+            }
+            "em-lbfgs-between" => {
+                assert!(said("or there was no change in the energy since last step."), "{all}");
+                assert!(said("Minimizer converged to machine precision in -1 steps,"), "{all}");
+                assert!(said("but did not reach the requested Fmax < 0.0001."), "{all}");
             }
             "em-lbfgs-small" => {
                 assert!(said("or there was no change in the energy since last step."), "{all}");
