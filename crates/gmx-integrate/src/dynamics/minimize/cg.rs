@@ -73,7 +73,7 @@ pub(super) const NOTE: &str = "Note that activating conjugate gradient energy mi
     in a future version of GROMACS, e.g. gmx minimize and an .mdp option.\n\n";
 
 /// `GMX_REAL_EPS` in single precision.
-const EPS: f32 = 1.192_092_9e-7;
+pub(super) const EPS: f32 = 1.192_092_9e-7;
 
 /// What a search by conjugate gradients keeps besides the points of [`Minimization`]: there
 /// `min` is the point of the last step and `trial` the far end of the line (`s_c`).
@@ -124,7 +124,7 @@ impl Search {
 }
 
 /// How one pass of the loop over the steps ends.
-enum Pass {
+pub(super) enum Pass {
     /// The step is done.
     Next,
     /// Once more with the force alone, without counting a step.
@@ -135,7 +135,7 @@ enum Pass {
 
 /// The slope of the energy along `p` where the forces are `f`, summed in double precision
 /// from products in single precision.
-fn slope(p: &[RVec], f: &[RVec]) -> f64 {
+pub(super) fn slope(p: &[RVec], f: &[RVec]) -> f64 {
     let mut g = 0.0_f64;
     for (p, f) in p.iter().zip(f) {
         for m in 0..3 {
@@ -147,7 +147,7 @@ fn slope(p: &[RVec], f: &[RVec]) -> f64 {
 
 /// The smallest step along `p` that single precision resolves in the positions `x`, where
 /// a position below 1 nm counts as 1 nm.
-fn smallest_step(x: &[RVec], p: &[RVec]) -> f64 {
+pub(super) fn smallest_step(x: &[RVec], p: &[RVec]) -> f64 {
     let mut sum = 0.0_f64;
     for (x, p) in x.iter().zip(p) {
         for m in 0..3 {
@@ -161,7 +161,7 @@ fn smallest_step(x: &[RVec], p: &[RVec]) -> f64 {
 /// Whether a trial with the energy `trial` and the slope `slope` is taken after a point
 /// with the energy `from`: if it is lower, or higher by less than single precision resolves
 /// while the slope still goes down.
-fn is_lower(trial: f32, from: f32, slope: f64) -> bool {
+pub(super) fn is_lower(trial: f32, from: f32, slope: f64) -> bool {
     let rise = f64::from(EPS.sqrt() * from.abs());
     trial < from || (slope < 0.0 && f64::from(trial) < f64::from(from) + rise)
 }
@@ -178,8 +178,13 @@ fn between(a: f32, c: f32, gpa: f64, gpc: f64) -> f32 {
     if b <= a || b >= c { 0.5 * (a + c) } else { b }
 }
 
+/// Whether an energy is that of the start as far as single precision tells.
+fn same_energy(energy: f32, start: f32) -> bool {
+    (energy - start).abs() < start.abs() * EPS
+}
+
 /// The points of a line, for [`search_between`].
-trait Line {
+pub(super) trait Line {
     /// Energy and slope at `b` along the line.
     fn compute(&mut self, b: f32) -> GmxResult<(f32, f64)>;
     /// The point that was computed last takes the place of the far end, or of the near one.
@@ -188,7 +193,7 @@ trait Line {
 
 /// The end of a line that is taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Taken {
+pub(super) enum Taken {
     Far,
     Near,
 }
@@ -196,16 +201,17 @@ enum Taken {
 /// Looks for a point that is no higher than both ends, between the start of a line with the
 /// energy `start` and the slope `gpa`, and the point `c` with `c_epot` and `gpc`. A point
 /// where the energy goes up takes the place of the far end, any other that of the near end,
-/// up to 20 times. Returns the lower end, or `None` if the energy of the last point is the
-/// start's as far as single precision tells, or after 20 points.
-fn search_between(
+/// up to 20 times. Returns the lower end and where it is on the line, or `None` if the
+/// energy of the last point is the `same` as that of the start, or after 20 points.
+pub(super) fn search_between(
     line: &mut dyn Line,
+    same: fn(f32, f32) -> bool,
     start: f32,
     mut gpa: f64,
     mut c: f32,
     mut c_epot: f32,
     mut gpc: f64,
-) -> GmxResult<Option<Taken>> {
+) -> GmxResult<Option<(Taken, f32)>> {
     let (mut a, mut a_epot, mut near_is_computed) = (0.0_f32, start, false);
     let mut tries = 0;
     let mut replaced;
@@ -226,18 +232,18 @@ fn search_between(
             break;
         }
     }
-    if (replaced - start).abs() < start.abs() * EPS || tries >= 20 {
+    if same(replaced, start) || tries >= 20 {
         return Ok(None);
     }
     if c_epot < a_epot {
-        return Ok(Some(Taken::Far));
+        return Ok(Some((Taken::Far, c)));
     }
     // A near end that is the start has the energy that the check above has found no lower
     // one than: it is never taken.
     if !near_is_computed {
         return Err(GmxError::Internal("no point of the line is lower".into()));
     }
-    Ok(Some(Taken::Near))
+    Ok(Some((Taken::Near, a)))
 }
 
 /// The points of a search: the far end is its `trial`, the near end `a` and the point that
@@ -292,7 +298,7 @@ impl Minimization<'_> {
         Ok(slope(&search.p, &point.f))
     }
 
-    fn frozen(&self, atom: usize) -> [bool; 3] {
+    pub(super) fn frozen(&self, atom: usize) -> [bool; 3] {
         let atoms = &self.run.atoms;
         atoms.freeze_dims[atoms.freeze.get(atom).map_or(0, |&g| usize::from(g))]
     }
@@ -319,13 +325,13 @@ impl Minimization<'_> {
         out.log(&text)
     }
 
-    fn per_atom(&self) -> f64 {
+    pub(super) fn per_atom(&self) -> f64 {
         f64::from(self.min.fnorm) / (self.min.x.len() as f64).sqrt()
     }
 
     /// The energies that were added last: with `energies` to the energy file, with `log` to
     /// the log.
-    fn cg_write(
+    pub(super) fn cg_write(
         &mut self,
         energies: bool,
         log: bool,
@@ -440,10 +446,10 @@ impl Minimization<'_> {
         if !lower {
             // There is a lower point between the ends.
             let mut line = Points { search: self, out };
-            let taken = search_between(&mut line, a_epot, gpa, c, c_epot, gpc)?;
+            let taken = search_between(&mut line, same_energy, a_epot, gpa, c, c_epot, gpc)?;
             match taken {
-                Some(Taken::Far) => {}
-                Some(Taken::Near) => {
+                Some((Taken::Far, _)) => {}
+                Some((Taken::Near, _)) => {
                     let search = self.cg.as_mut().ok_or_else(missing)?;
                     std::mem::swap(&mut self.trial, &mut search.a);
                 }
@@ -568,45 +574,51 @@ mod tests {
         // Two points where the energy goes up take the place of the far end; the second is
         // lower than the start.
         let mut line = told(&[(0.2, 1.0), (-0.1, 0.5)]);
-        let taken = search_between(&mut line, -0.05, -1.0, 1.0, 5.0, 3.0).unwrap();
-        assert_eq!(taken, Some(Taken::Far));
+        let taken = search_between(&mut line, same_energy, -0.05, -1.0, 1.0, 5.0, 3.0).unwrap();
+        assert_eq!(taken, Some((Taken::Far, 0.125)));
         assert_eq!(line.asked, [0.25, 0.125]);
         assert_eq!(line.kept, [true, true]);
 
         // A point where it goes down takes the place of the near end, and the search goes
         // on while it is higher than the far end.
         let mut line = told(&[(6.0, -2.0), (4.0, 0.0)]);
-        let taken = search_between(&mut line, 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
-        assert_eq!(taken, Some(Taken::Near));
+        let taken = search_between(&mut line, same_energy, 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        assert_eq!(taken, Some((Taken::Near, 0.55)));
         // The second from the slopes -2 at 0.25 and 3 at 1.
         assert_eq!(line.asked, [0.25, 0.55]);
         assert_eq!(line.kept, [false, false]);
 
         // Of ends with the same energy the near one is taken.
         let mut line = told(&[(5.0, -2.0)]);
-        let taken = search_between(&mut line, 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
-        assert_eq!(taken, Some(Taken::Near));
+        let taken = search_between(&mut line, same_energy, 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        assert_eq!(taken, Some((Taken::Near, 0.25)));
         let mut line = told(&[(5.5, -2.0), (4.0, 1.0)]);
-        let taken = search_between(&mut line, 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
-        assert_eq!((taken, &line.kept[..]), (Some(Taken::Far), &[false, true][..]));
+        let taken = search_between(&mut line, same_energy, 7.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        assert_eq!((taken, &line.kept[..]), (Some((Taken::Far, 0.55)), &[false, true][..]));
     }
 
     #[test]
     fn a_line_without_a_lower_point_is_given_up() {
         // The energy of the start, as far as single precision tells.
         let mut line = told(&[(-100.0, 1.0)]);
-        assert_eq!(search_between(&mut line, -100.0, -1.0, 1.0, 5.0, 3.0).unwrap(), None);
+        assert_eq!(
+            search_between(&mut line, same_energy, -100.0, -1.0, 1.0, 5.0, 3.0).unwrap(),
+            None
+        );
         assert_eq!(line.asked.len(), 1);
         // Lower by one unit in the last place is the same, by two it is lower.
         let mut line = told(&[(-100.000_01, 1.0)]);
-        assert_eq!(search_between(&mut line, -100.0, -1.0, 1.0, 5.0, 3.0).unwrap(), None);
+        assert_eq!(
+            search_between(&mut line, same_energy, -100.0, -1.0, 1.0, 5.0, 3.0).unwrap(),
+            None
+        );
         let mut line = told(&[(-100.000_02, 1.0)]);
-        let taken = search_between(&mut line, -100.0, -1.0, 1.0, 5.0, 3.0).unwrap();
-        assert_eq!(taken, Some(Taken::Far));
+        let taken = search_between(&mut line, same_energy, -100.0, -1.0, 1.0, 5.0, 3.0).unwrap();
+        assert_eq!(taken, Some((Taken::Far, 0.25)));
 
         // 20 points that are all higher than the start.
         let mut line = told(&[(1.0, 1.0); 25]);
-        assert_eq!(search_between(&mut line, 0.5, -1.0, 1.0, 5.0, 3.0).unwrap(), None);
+        assert_eq!(search_between(&mut line, same_energy, 0.5, -1.0, 1.0, 5.0, 3.0).unwrap(), None);
         assert_eq!(line.asked.len(), 20);
         // The far end comes closer each time.
         assert!(line.asked.windows(2).all(|w| w[1] < w[0]));
@@ -614,11 +626,11 @@ mod tests {
         let mut points = vec![(1.0, 1.0); 19];
         points.push((0.0, 1.0));
         let mut line = told(&points);
-        assert_eq!(search_between(&mut line, 0.5, -1.0, 1.0, 5.0, 3.0).unwrap(), None);
+        assert_eq!(search_between(&mut line, same_energy, 0.5, -1.0, 1.0, 5.0, 3.0).unwrap(), None);
         points[18] = (0.0, 1.0);
         let mut line = told(&points);
-        let taken = search_between(&mut line, 0.5, -1.0, 1.0, 5.0, 3.0).unwrap();
-        assert_eq!((taken, line.asked.len()), (Some(Taken::Far), 19));
+        let taken = search_between(&mut line, same_energy, 0.5, -1.0, 1.0, 5.0, 3.0).unwrap();
+        assert_eq!((taken.map(|t| t.0), line.asked.len()), (Some(Taken::Far), 19));
     }
 
     #[test]

@@ -269,10 +269,19 @@ fn what_is_refused() {
         matches!(&error, GmxError::InvalidInput(m) if m.contains("Can not do energy minimization with SHAKE, use LINCS")),
         "{error:?}"
     );
-    // L-BFGS.
+    // L-BFGS with constraints, as upstream, and normal modes.
     let mut other = ir.clone();
     other.e_i = 6;
     assert!(Minimization::is_wanted(&other));
+    let error = refused(&other, plain());
+    assert!(
+        matches!(&error, GmxError::InvalidInput(m) if m.starts_with(
+            "The combination of constraints and L-BFGS minimization is not implemented. Either"
+        )),
+        "{error:?}"
+    );
+    other.e_i = 5;
+    assert!(!Minimization::is_wanted(&other));
     assert!(matches!(refused(&other, plain()), GmxError::NotImplemented(_)));
     let card = DynamicsOptions { gpu: Some(0), ..plain() };
     assert!(matches!(refused(&ir, card), GmxError::NotImplemented(_)));
@@ -304,4 +313,30 @@ fn conjugate_gradients_stop_at_a_trial_that_cannot_be_constrained() {
     // The head and the forces of the start were told before.
     assert!(out.messages.contains("Polak-Ribiere Conjugate Gradients:\n"), "{}", out.messages);
     assert!(out.messages.contains("   F-Norm            = "), "{}", out.messages);
+}
+
+/// L-BFGS without a memory, with which upstream writes outside of its own, is refused.
+#[test]
+fn l_bfgs_needs_a_memory() {
+    let (mut ir, mtop, state) = load("em-lbfgs");
+    for corrections in [0, -3] {
+        ir.nbfgscorr = corrections;
+        let error =
+            Minimization::new(&ir, &mtop, &state, DynamicsOptions::default(), false, &mut ())
+                .err()
+                .unwrap();
+        assert!(
+            matches!(&error, GmxError::InvalidInput(m) if m.contains("nbfgscorr")),
+            "{error:?}"
+        );
+    }
+    // Any number of threads gives the same search.
+    ir.nbfgscorr = 2;
+    ir.nsteps = 6;
+    let one = search(&ir, &mtop, &state, 1);
+    let three = search(&ir, &mtop, &state, 3);
+    assert_eq!(one.messages, three.messages);
+    assert!(one.messages.contains("Using 2 BFGS correction steps.\n\n"), "{}", one.messages);
+    assert!(one.messages.contains("\rStep 6, Epot="), "{}", one.messages);
+    assert!(!one.messages.contains("\rStep 7, Epot="), "{}", one.messages);
 }

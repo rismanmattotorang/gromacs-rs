@@ -55,10 +55,9 @@
 //! the search; the pair list is made again when an atom moved by more than half the
 //! buffer since the last search, and after a search that put an atom into the box.
 //!
-//! Conjugate gradients are in [`cg`].
+//! Conjugate gradients are in [`cg`], L-BFGS in [`lbfgs`].
 //!
-//! Not here: graphics cards, pulling with constraints, shells, and the minimizer
-//! `l-bfgs`. One rank, as [`Dynamics`].
+//! Not here: graphics cards, pulling with constraints, and shells. One rank, as [`Dynamics`].
 
 use gmx_constraints::all::{ConstraintStep, ConstraintVariable};
 use gmx_core::{GmxResult, Matrix3, RVec};
@@ -86,6 +85,7 @@ use crate::pull::Pull;
 use gmx_core::timing::{Counter, WallCycles};
 
 mod cg;
+mod lbfgs;
 
 const FEP: usize = LambdaComponent::Fep as usize;
 /// The name that upstream gives the method in its texts.
@@ -144,6 +144,8 @@ pub struct Minimization<'a> {
     pressure: Matrix3,
     /// What conjugate gradients have more.
     cg: Option<cg::Search>,
+    /// What L-BFGS has more.
+    lbfgs: Option<lbfgs::Search>,
 }
 
 /// The norm of the forces and the largest of them with its atom (`get_f_norm_max`). Frozen
@@ -304,6 +306,14 @@ impl<'a> Minimization<'a> {
             return Err(bad("Can not do energy minimization with SHAKE, use LINCS"));
         }
         let n = run.state.x.len();
+        let lbfgs = if ir.e_i == integrator::LBFGS {
+            if run.constraints.is_some() {
+                return Err(bad(lbfgs::WITH_CONSTRAINTS));
+            }
+            Some(lbfgs::Search::new(n, ir.nbfgscorr)?)
+        } else {
+            None
+        };
         // A point that was never evaluated names the first atom, as upstream's does.
         let point = || Point {
             x: vec![[0.0; 3]; n],
@@ -326,6 +336,7 @@ impl<'a> Minimization<'a> {
             virial: ZERO,
             pressure: ZERO,
             cg: (ir.e_i == integrator::CG).then(|| cg::Search::new(n)),
+            lbfgs,
         };
         search.start(out)?;
         Ok(search)
@@ -334,8 +345,13 @@ impl<'a> Minimization<'a> {
     /// What `init_em` and the start of `do_steep` do.
     fn start(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
         let name = self.name();
-        if self.cg.is_some() {
-            let note = wrap_lines(cg::NOTE, LINE_WIDTH);
+        let note = if self.cg.is_some() {
+            Some(cg::NOTE)
+        } else {
+            self.lbfgs.as_ref().map(|_| lbfgs::NOTE)
+        };
+        if let Some(note) = note {
+            let note = wrap_lines(note, LINE_WIDTH);
             out.message(&note)?;
             out.log(&note)?;
         }
@@ -376,7 +392,13 @@ impl<'a> Minimization<'a> {
 
     /// The name of the method as upstream prints it.
     fn name(&self) -> &'static str {
-        if self.cg.is_some() { cg::NAME } else { STEEP }
+        if self.cg.is_some() {
+            cg::NAME
+        } else if self.lbfgs.is_some() {
+            lbfgs::NAME
+        } else {
+            STEEP
+        }
     }
 
     /// The number of threads in use.
@@ -607,6 +629,9 @@ impl<'a> Minimization<'a> {
         if self.cg.is_some() {
             return self.cg_step(out);
         }
+        if self.lbfgs.is_some() {
+            return self.lbfgs_step(out);
+        }
         let ir = self.run.ir;
         let team = self.run.team.clone();
         let _time = self.run.cycles.start(Counter::Run);
@@ -681,6 +706,8 @@ impl<'a> Minimization<'a> {
     pub fn finish(&mut self, out: &mut dyn DynamicsOutput) -> GmxResult<()> {
         if self.cg.is_some() {
             self.cg_finish(out)?;
+        } else if self.lbfgs.is_some() {
+            self.lbfgs_finish(out)?;
         } else {
             out.message("\nwriting lowest energy coordinates.\n")?;
             self.write_trajectory(true, self.run.intervals.f != 0, out)?;
@@ -702,10 +729,13 @@ impl<'a> Minimization<'a> {
         let text = self.summary();
         out.message(&text)?;
         out.log(&text)?;
-        match &self.cg {
-            Some(cg) => out.log(&cg.evaluations()),
-            None => Ok(()),
+        if let Some(cg) = &self.cg {
+            out.log(&cg.evaluations())?;
         }
+        if let Some(lbfgs) = &self.lbfgs {
+            out.log(&lbfgs.evaluations())?;
+        }
+        Ok(())
     }
 
     /// How the search ended (`print_converged`).

@@ -93,6 +93,7 @@ pub(crate) mod integrator {
     pub(crate) const STEEP: i32 = 1;
     pub(crate) const CG: i32 = 2;
     pub(crate) const BD: i32 = 3;
+    pub(crate) const LBFGS: i32 = 6;
     pub(crate) const TPI: i32 = 7;
     pub(crate) const TPIC: i32 = 8;
     pub(crate) const SD: i32 = 9;

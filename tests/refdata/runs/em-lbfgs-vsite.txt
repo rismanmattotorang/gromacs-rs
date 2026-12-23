@@ -1,0 +1,46 @@
+Low-Memory BFGS Minimizer:
+   Tolerance (Fmax)   =  1.00000e+01
+   Number of steps    =           25
+Using 10 BFGS correction steps.
+
+   F-max             =  4.28077e+02 on atom 14
+   F-Norm            =  2.20853e+02
+
+
+Step 0, Epot=-4.713428e+01, Fnorm=8.032e+01, Fmax=2.007e+02 (atom 15)
+
+Step 1, Epot=-4.735942e+01, Fnorm=7.159e+01, Fmax=1.790e+02 (atom 16)
+
+Step 2, Epot=-4.821771e+01, Fnorm=1.202e+02, Fmax=2.234e+02 (atom 16)
+
+Step 3, Epot=-4.954495e+01, Fnorm=1.521e+02, Fmax=2.627e+02 (atom 14)
+
+Step 4, Epot=-5.081659e+01, Fnorm=2.234e+02, Fmax=4.253e+02 (atom 15)
+
+Step 5, Epot=-5.212247e+01, Fnorm=8.273e+01, Fmax=1.740e+02 (atom 13)
+
+Step 6, Epot=-5.275740e+01, Fnorm=8.470e+01, Fmax=1.612e+02 (atom 10)
+
+Step 7, Epot=-5.362971e+01, Fnorm=1.137e+02, Fmax=2.130e+02 (atom 3)
+
+Step 8, Epot=-5.391099e+01, Fnorm=1.049e+02, Fmax=2.047e+02 (atom 5)
+
+Step 9, Epot=-5.417815e+01, Fnorm=5.147e+01, Fmax=1.020e+02 (atom 13)
+
+Step 10, Epot=-5.431738e+01, Fnorm=2.859e+01, Fmax=5.550e+01 (atom 5)
+
+Step 11, Epot=-5.436257e+01, Fnorm=2.865e+01, Fmax=5.383e+01 (atom 6)
+
+Step 12, Epot=-5.438214e+01, Fnorm=2.876e+01, Fmax=6.963e+01 (atom 6)
+
+Step 13, Epot=-5.439828e+01, Fnorm=5.263e+00, Fmax=1.154e+01 (atom 14)
+
+Step 14, Epot=-5.439915e+01, Fnorm=3.735e+00, Fmax=6.745e+00 (atom 5)
+
+writing lowest energy coordinates.
+
+Low-Memory BFGS Minimizer converged to Fmax < 10 in -1 steps
+Potential Energy  = -5.4399155e+01
+Maximum force     =  6.7450285e+00 on atom 5
+Norm of force     =  3.7354878e+00
+Performed 18 energy evaluations in total.

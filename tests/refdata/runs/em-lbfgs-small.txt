@@ -1,0 +1,42 @@
+Low-Memory BFGS Minimizer:
+   Tolerance (Fmax)   =  1.00000e-03
+   Number of steps    =           -1
+Using 10 BFGS correction steps.
+
+   F-max             =  2.75479e+03 on atom 6
+   F-Norm            =  2.01786e+03
+
+
+Step 0, Epot=1.366264e+01, Fnorm=9.537e+02, Fmax=1.309e+03 (atom 8)
+
+Step 1, Epot=8.740240e-01, Fnorm=3.131e+02, Fmax=5.988e+02 (atom 3)
+
+Step 2, Epot=-3.377649e-02, Fnorm=1.506e+02, Fmax=3.148e+02 (atom 1)
+
+Step 3, Epot=-2.130830e-01, Fnorm=7.656e+01, Fmax=1.684e+02 (atom 1)
+
+Step 4, Epot=-3.137792e-01, Fnorm=2.468e+01, Fmax=4.200e+01 (atom 1)
+
+Step 5, Epot=-3.251286e-01, Fnorm=4.522e+00, Fmax=9.257e+00 (atom 1)
+
+Step 6, Epot=-3.252247e-01, Fnorm=1.418e+00, Fmax=2.067e+00 (atom 4)
+
+Step 7, Epot=-3.252387e-01, Fnorm=1.283e-01, Fmax=2.215e-01 (atom 4)
+
+Energy minimization has stopped, but the forces have not converged to the
+requested precision Fmax < 0.001 (which may not be possible for your system).
+It stopped because the algorithm tried to make a new step whose size was too
+small, or there was no change in the energy since last step. Either way, we
+regard the minimization as converged to within the available machine
+precision, given your starting configuration and EM parameters.
+
+Double precision normally gives you higher accuracy, but this is often not
+needed for preparing to run molecular dynamics.
+
+writing lowest energy coordinates.
+
+Low-Memory BFGS Minimizer did not converge to Fmax < 0.001 in -1 steps.
+Potential Energy  = -3.2523870e-01
+Maximum force     =  2.2148207e-01 on atom 4
+Norm of force     =  1.2833859e-01
+Performed 10 energy evaluations in total.

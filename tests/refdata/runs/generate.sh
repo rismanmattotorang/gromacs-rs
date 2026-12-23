@@ -524,4 +524,20 @@ bonded-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;mass-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;sc-a
 sc-power=1;sc-sigma=0.3;sc-coul=yes;nstdhdl=1;calc-lambda-neighbors=-1;couple-moltype=nonanol;\
 couple-lambda0=vdw-q;couple-lambda1=none;separate-dhdl-file=no"
 
+# L-BFGS, which upstream does without constraints only: flexible water, virtual sites with
+# position restraints, frozen dimensions, memories of 10, 3 and 1 steps, and the ends as above.
+LB="integrator=l-bfgs;nsteps=25;define=-DFLEXIBLE"
+em em-lbfgs           spc216 "$LB;$PME"
+em em-lbfgs-vsite     vsite_test "$LB;$PME;nstxout=3;nstfout=4;nstenergy=2;nstlog=3;rlist=1.0;rcoulomb=0.9;rvdw=0.9"
+em em-lbfgs-frozen    spc_and_methane "$LB;freezegrps=SOL;freezedim=N N Y;rlist=0.8;nstfout=0;nbfgscorr=3"
+em em-lbfgs-even      spc216 "$LB;nsteps=24;nstenergy=5;nstlog=3;nbfgscorr=1"
+em em-lbfgs-done      spc216 "$LB;emtol=1500;nsteps=-1;nstxout=0"
+em em-lbfgs-small     spc_and_methane "$LB;emtol=0.001;nsteps=-1;nstxout=0;nstfout=0;rlist=0.8"
+em em-lbfgs-last      spc216 "$LB;emtol=1e6;nsteps=0;nstxout=0;nstfout=0"
+em em-lbfgs-fep       nonanol_vacuo "$LB;$PME;nsteps=12;free-energy=yes;\
+init-lambda-state=3;coul-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;vdw-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;\
+bonded-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;mass-lambdas=0 0.2 0.4 0.5 0.6 0.8 1;sc-alpha=0.5;\
+sc-power=1;sc-sigma=0.3;sc-coul=yes;nstdhdl=1;calc-lambda-neighbors=-1;couple-moltype=nonanol;\
+couple-lambda0=vdw-q;couple-lambda1=none;separate-dhdl-file=no"
+
 ls -la "$OUT" | awk '{s+=$5} END {print s " bytes in all"}'

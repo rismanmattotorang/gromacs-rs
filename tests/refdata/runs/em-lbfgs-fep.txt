@@ -1,0 +1,53 @@
+Low-Memory BFGS Minimizer:
+   Tolerance (Fmax)   =  1.00000e+01
+   Number of steps    =           12
+Using 10 BFGS correction steps.
+
+   F-max             =  4.59225e+03 on atom 5
+   F-Norm            =  1.21238e+03
+
+
+Step 0, Epot=1.011379e+02, Fnorm=5.007e+02, Fmax=1.098e+03 (atom 7)
+
+Step 1, Epot=8.984886e+01, Fnorm=4.279e+02, Fmax=9.240e+02 (atom 7)
+
+Step 2, Epot=6.201889e+01, Fnorm=4.677e+02, Fmax=9.330e+02 (atom 34)
+
+Step 3, Epot=5.615879e+01, Fnorm=2.756e+02, Fmax=5.797e+02 (atom 5)
+
+Step 4, Epot=5.353144e+01, Fnorm=1.852e+02, Fmax=3.685e+02 (atom 4)
+
+Step 5, Epot=5.012483e+01, Fnorm=1.603e+02, Fmax=3.553e+02 (atom 5)
+
+Step 6, Epot=4.765276e+01, Fnorm=1.840e+02, Fmax=4.210e+02 (atom 34)
+
+Step 7, Epot=4.607246e+01, Fnorm=2.005e+02, Fmax=5.246e+02 (atom 34)
+
+Step 8, Epot=4.472768e+01, Fnorm=1.054e+02, Fmax=2.291e+02 (atom 7)
+
+Step 9, Epot=4.350703e+01, Fnorm=1.145e+02, Fmax=1.912e+02 (atom 14)
+
+Step 10, Epot=4.196081e+01, Fnorm=1.367e+02, Fmax=2.951e+02 (atom 34)
+
+Step 11, Epot=3.953153e+01, Fnorm=1.790e+02, Fmax=4.296e+02 (atom 14)
+
+Step 12, Epot=3.860021e+01, Fnorm=2.371e+02, Fmax=5.598e+02 (atom 14)
+
+Energy minimization has stopped, but the forces have not converged to the
+requested precision Fmax < 10 (which may not be possible for your system). It
+stopped because the algorithm tried to make a new step whose size was too
+small, or there was no change in the energy since last step. Either way, we
+regard the minimization as converged to within the available machine
+precision, given your starting configuration and EM parameters.
+
+Double precision normally gives you higher accuracy, but this is often not
+needed for preparing to run molecular dynamics.
+
+writing lowest energy coordinates.
+
+Low-Memory BFGS Minimizer converged to machine precision in 0 steps,
+but did not reach the requested Fmax < 10.
+Potential Energy  =  3.8600212e+01
+Maximum force     =  5.5978088e+02 on atom 14
+Norm of force     =  2.3710331e+02
+Performed 15 energy evaluations in total.

@@ -677,7 +677,8 @@ fn minimization_step(line: &str) -> Option<(i64, String, f64, f64, usize)> {
 /// What a minimization tells, from its head on, with one line for each step that was tried.
 fn minimization_text(all: &str) -> Vec<String> {
     let all = all.replace('\r', "\n");
-    let heads = ["Steepest Descents:", "Polak-Ribiere Conjugate Gradients:"];
+    let heads =
+        ["Steepest Descents:", "Polak-Ribiere Conjugate Gradients:", "Low-Memory BFGS Minimizer:"];
     let lines = all.lines().skip_while(|l| !heads.contains(l));
     lines.take_while(|l| !l.starts_with("Finished after")).map(str::to_owned).collect()
 }
@@ -700,6 +701,157 @@ fn gradient_step(line: &str) -> Option<(i64, f64, f64, f64, usize)> {
     ))
 }
 
+/// A run of a minimizer that tells its steps as conjugate gradients do, with the bounds of
+/// what is compared with the reference run of upstream.
+struct Search {
+    name: &'static str,
+    /// Of energies that are told (kJ/mol), and of forces that are told (of their size).
+    energy: f64,
+    force: f64,
+    /// Whether all steps are compared, and the number of evaluations.
+    whole: bool,
+    count: bool,
+    /// In the files: positions (nm), forces (of the largest), energies (of the largest term;
+    /// in kJ/mol for the one molecule of the runs with free-energy perturbation), and
+    /// pressures (bar).
+    files: (f32, f32, f64, f64),
+}
+
+/// Runs a search and compares what it tells and writes with the reference. Returns what it
+/// told, by lines and whole.
+fn search_like_upstream(case: &Search) -> (Vec<String>, String) {
+    let Search { name, energy: energy_bound, force: told_f, whole, .. } = *case;
+    let (bound_x, bound_f, bound_e, bound_bar) = case.files;
+    let dir = Scratch::new(&format!("gradients-{name}"));
+    let options = ["-deffnm", "em", "-v"].map(str::to_owned);
+    let all = dir.mdrun_in(name, &options, &[("GMX_DISABLE_SIMD_KERNELS", "1")]).unwrap();
+    let mut ours = minimization_text(&all);
+    let mut theirs =
+        minimization_text(&std::fs::read_to_string(input(&format!("{name}.txt"))).unwrap());
+    // A bond that rotates by more than 30 degrees in one trial is told by both, by the
+    // port in its own words (docs/findings.md, F-166).
+    let rotated = |lines: &[String]| lines.iter().filter(|l| l.contains("rotated")).count();
+    assert_eq!(rotated(&ours), rotated(&theirs), "{name}");
+    assert_eq!(rotated(&ours), usize::from(name == "em-cg-solute"), "{name}");
+    let told = |l: &String| {
+        let numbers = l.split_whitespace().all(|w| w.parse::<f64>().is_ok());
+        let heads =
+            ["Step -1", "LINCS", "relative constraint", "rms ", "bonds that", " atom 1 atom"];
+        numbers || heads.iter().any(|h| l.starts_with(h))
+    };
+    ours.retain(|l| !told(l));
+    theirs.retain(|l| !told(l));
+    assert!(theirs.len() > 8, "{name}");
+    assert_eq!(dir.names(), ["em.edr", "em.gro", "em.log", "em.trr"], "{name}");
+    // The count of evaluations is in the log only, and the reference has that line last.
+    let count = theirs.pop().unwrap();
+    assert!(count.starts_with("Performed "), "{name}");
+    let log = dir.log("em.log");
+    assert_eq!(log.matches("energy evaluations in total.").count(), 1, "{name}");
+    // In the last step of `em-cg-fep` the slope along the line changes its sign within
+    // the last digit of the step size, between -151,090 at the start and 356 at 7e-6:
+    // upstream looks for the point between 10 times there, and how often is a matter of
+    // rounding.
+    if whole && case.count {
+        assert!(log.contains(&format!("\n\n{count}\n")), "{name}: {count}");
+    }
+    if !whole {
+        // The head with the forces at the start, and how it ends.
+        for (a, b) in ours.iter().zip(&theirs).take(5) {
+            match (a.split_once(" = "), b.split_once(" = ")) {
+                (Some((what, a)), Some((same, b))) if what.trim().starts_with("F-") => {
+                    assert_eq!(what, same);
+                    let number =
+                        |s: &str| s.split_whitespace().next().unwrap().parse::<f64>().unwrap();
+                    assert!((number(a) - number(b)).abs() < 1e-3 * number(b), "{a} {b}");
+                }
+                _ => assert_eq!(a, b, "{name}"),
+            }
+        }
+        return (ours, all);
+    }
+    assert_eq!(ours.len(), theirs.len(), "{name}: {all}");
+    let mut steps = 0;
+    for (a, b) in ours.iter().zip(&theirs) {
+        match (gradient_step(a), gradient_step(b)) {
+            (Some(a), Some(b)) => {
+                steps += 1;
+                assert_eq!((a.0, a.4), (b.0, b.4), "{name}");
+                assert!((a.1 - b.1).abs() < energy_bound, "{name} step {}: {a:?} {b:?}", a.0);
+                assert!((a.2 - b.2).abs() < told_f * b.2, "{name} step {}: {a:?} {b:?}", a.0);
+                assert!((a.3 - b.3).abs() < told_f * b.3, "{name} step {}: {a:?} {b:?}", a.0);
+            }
+            _ => match (a.split_once(" = "), b.split_once(" = ")) {
+                (Some((what, a)), Some((same, b))) => {
+                    assert_eq!(what, same, "{name}");
+                    let number =
+                        |s: &str| -> f64 { s.split_whitespace().next().unwrap().parse().unwrap() };
+                    let bound = if what.starts_with("Potential") {
+                        energy_bound
+                    } else {
+                        told_f * number(b).abs()
+                    };
+                    assert!((number(a) - number(b)).abs() <= bound, "{name}: {a} {b}");
+                    let atom = |s: &str| s.split_once(" on ").map(|p| p.1.to_owned());
+                    assert_eq!(atom(a), atom(b), "{name}");
+                }
+                _ => assert_eq!(a, b, "{name}"),
+            },
+        }
+    }
+    assert!(steps > 0, "{name}");
+
+    let lines = ours.clone();
+    let near = |a: &[[f32; 3]], b: &[[f32; 3]], bound: f32, what: &str| {
+        assert_eq!(a.len(), b.len());
+        let largest = b.iter().flatten().fold(1.0_f32, |m, v| m.max(v.abs()));
+        let scale = if what == "f" { largest } else { 1.0 };
+        let off = a.iter().flatten().zip(b.iter().flatten()).map(|(a, b)| (a - b).abs());
+        let off = off.fold(0.0_f32, f32::max);
+        assert!(off < bound * scale, "{name} {what}: {off} of {scale}");
+    };
+    let ours = gro::read_file(&dir.path("em.gro")).unwrap();
+    let theirs = gro::read_file(&input(&format!("{name}.gro"))).unwrap();
+    assert_eq!((&ours.title, &ours.atoms), (&theirs.title, &theirs.atoms));
+    near(&ours.x, &theirs.x, bound_x + 1e-3, "structure");
+
+    let ours = trr::read_file(&dir.path("em.trr")).unwrap();
+    let theirs = trr::read_file(&input(&format!("{name}.trr"))).unwrap();
+    assert_eq!(ours.len(), theirs.len(), "{name}");
+    for (a, b) in ours.iter().zip(&theirs) {
+        assert_eq!((a.step, a.time, a.lambda, a.natoms), (b.step, b.time, b.lambda, b.natoms));
+        assert_eq!((a.x.is_some(), a.f.is_some()), (b.x.is_some(), b.f.is_some()), "{name}");
+        assert!(a.v.is_none() && b.v.is_none());
+        for (kind, bound, a, b) in [("x", bound_x, &a.x, &b.x), ("f", bound_f, &a.f, &b.f)] {
+            if let (Some(a), Some(b)) = (a, b) {
+                near(&a.to_f32(), &b.to_f32(), bound, kind);
+            }
+        }
+    }
+
+    let ours = edr::EdrFile::read(&dir.path("em.edr")).unwrap();
+    let theirs = edr::EdrFile::read(&input(&format!("{name}.edr"))).unwrap();
+    assert_eq!(ours.names, theirs.names, "{name}");
+    assert_eq!(ours.frames.len(), theirs.frames.len(), "{name}");
+    for (a, b) in ours.frames.iter().zip(&theirs.frames) {
+        assert_eq!((a.step, a.t, a.nsum, a.nsteps), (b.step, b.t, b.nsum, b.nsteps));
+        assert_eq!(a.blocks.len(), b.blocks.len(), "{name}");
+        let scale = b.energies.iter().fold(1.0_f64, |m, e| m.max(e.e.abs()));
+        let step = b.step;
+        for ((a, b), n) in a.energies.iter().zip(&b.energies).zip(&ours.names) {
+            let what = &n.name;
+            let bound = match (n.unit.as_str(), name) {
+                ("bar", _) => bound_bar,
+                // One small molecule in a large box, as for steepest descent.
+                _ if name.ends_with("-fep") => bound_e,
+                _ => bound_e * scale,
+            };
+            assert!((a.e - b.e).abs() < bound, "{name} step {step} {what}: {a:?} {b:?}");
+        }
+    }
+    (lines, all)
+}
+
 /// Conjugate gradients go the way of upstream (`em-cg*` of `tests/refdata/runs`, made by
 /// `generate.sh`): the same steps with the same atoms of the largest force, the same texts,
 /// and energies, forces and positions that agree in all files.
@@ -713,14 +865,11 @@ fn gradient_step(line: &str) -> Option<(i64, f64, f64, f64, usize)> {
 /// the start and the kind of end are compared.
 #[test]
 fn conjugate_gradients_are_those_of_upstream() {
-    // Name, tolerance of energies that are told (kJ/mol), whether all steps are compared, and
-    // for the files the bounds of positions (nm), forces (of the largest), energies (of the
-    // largest term) and pressures (bar); the bound of forces is also that of the forces that
-    // are told. With flexible water the builds of GROMACS differ by 3.6e-5 nm, 1.9e-2, 1.7e-3
-    // and 99 bar in the files; with constraints by 1e-5 nm, 1.1e-3, 2e-5 and 1.2 bar.
+    // With flexible water the builds of GROMACS differ by 3.6e-5 nm, 1.9e-2, 1.7e-3 and
+    // 99 bar in the files; with constraints by 1e-5 nm, 1.1e-3, 2e-5 and 1.2 bar.
     let stiff = (5e-5_f32, 2e-2_f32, 2e-3, 100.0);
     let soft = (2e-5_f32, 5e-3_f32, 1e-4, 5.0);
-    for (name, energy_bound, whole, (bound_x, bound_f, bound_e, bound_bar)) in [
+    for (name, energy, whole, files) in [
         ("em-cg", 1.0, true, stiff),
         ("em-cg-settle", 0.5, true, soft),
         ("em-cg-solute", 1.0, true, soft),
@@ -729,93 +878,22 @@ fn conjugate_gradients_are_those_of_upstream() {
         ("em-cg-done", 0.5, true, soft),
         ("em-cg-small", 1e-3, false, soft),
         ("em-cg-last", 0.5, true, soft),
-        ("em-cg-fep", 2e-2, true, soft),
+        ("em-cg-fep", 2e-2, true, (2e-5, 5e-3, 0.2, 5.0)),
     ] {
-        let told_f = f64::from(bound_f);
-        let dir = Scratch::new(&format!("gradients-{name}"));
-        let options = ["-deffnm", "em", "-v"].map(str::to_owned);
-        let all = dir.mdrun_in(name, &options, &[("GMX_DISABLE_SIMD_KERNELS", "1")]).unwrap();
-        let mut ours = minimization_text(&all);
-        let mut theirs =
-            minimization_text(&std::fs::read_to_string(input(&format!("{name}.txt"))).unwrap());
-        // A bond that rotates by more than 30 degrees in one trial is told by both, by the
-        // port in its own words (docs/findings.md, F-166).
-        let rotated = |lines: &[String]| lines.iter().filter(|l| l.contains("rotated")).count();
-        assert_eq!(rotated(&ours), rotated(&theirs), "{name}");
-        assert_eq!(rotated(&ours), usize::from(name == "em-cg-solute"), "{name}");
-        let told = |l: &String| {
-            let numbers = l.split_whitespace().all(|w| w.parse::<f64>().is_ok());
-            let heads =
-                ["Step -1", "LINCS", "relative constraint", "rms ", "bonds that", " atom 1 atom"];
-            numbers || heads.iter().any(|h| l.starts_with(h))
-        };
-        ours.retain(|l| !told(l));
-        theirs.retain(|l| !told(l));
-        assert!(theirs.len() > 8, "{name}");
-        let said = |text: &str| ours.iter().any(|l| l.contains(text));
-        assert_eq!(dir.names(), ["em.edr", "em.gro", "em.log", "em.trr"], "{name}");
-        // The count of evaluations is in the log only, and the reference has that line last.
-        let count = theirs.pop().unwrap();
-        assert!(count.starts_with("Performed "), "{name}");
-        let log = dir.log("em.log");
-        assert_eq!(log.matches("energy evaluations in total.").count(), 1, "{name}");
         // In the last step of `em-cg-fep` the slope along the line changes its sign within
         // the last digit of the step size, between -151,090 at the start and 356 at 7e-6:
         // upstream looks for the point between 10 times there, and how often is a matter of
         // rounding.
-        if whole && name != "em-cg-fep" {
-            assert!(log.contains(&format!("\n\n{count}\n")), "{name}: {count}");
-        }
-        if !whole {
-            // The head with the forces at the start, and how it ends.
-            for (a, b) in ours.iter().zip(&theirs).take(5) {
-                match (a.split_once(" = "), b.split_once(" = ")) {
-                    (Some((what, a)), Some((same, b))) if what.trim().starts_with("F-") => {
-                        assert_eq!(what, same);
-                        let number =
-                            |s: &str| s.split_whitespace().next().unwrap().parse::<f64>().unwrap();
-                        assert!((number(a) - number(b)).abs() < 1e-3 * number(b), "{a} {b}");
-                    }
-                    _ => assert_eq!(a, b, "{name}"),
-                }
-            }
-            assert!(said("or there was no change in the energy since last step."), "{all}");
-            assert!(said("Conjugate Gradients converged to machine precision in"), "{all}");
-            assert!(said("but did not reach the requested Fmax < 0.001."), "{all}");
-            continue;
-        }
-        assert_eq!(ours.len(), theirs.len(), "{name}: {all}");
-        let mut steps = 0;
-        for (a, b) in ours.iter().zip(&theirs) {
-            match (gradient_step(a), gradient_step(b)) {
-                (Some(a), Some(b)) => {
-                    steps += 1;
-                    assert_eq!((a.0, a.4), (b.0, b.4), "{name}");
-                    assert!((a.1 - b.1).abs() < energy_bound, "{name} step {}: {a:?} {b:?}", a.0);
-                    assert!((a.2 - b.2).abs() < told_f * b.2, "{name} step {}: {a:?} {b:?}", a.0);
-                    assert!((a.3 - b.3).abs() < told_f * b.3, "{name} step {}: {a:?} {b:?}", a.0);
-                }
-                _ => match (a.split_once(" = "), b.split_once(" = ")) {
-                    (Some((what, a)), Some((same, b))) => {
-                        assert_eq!(what, same, "{name}");
-                        let number = |s: &str| -> f64 {
-                            s.split_whitespace().next().unwrap().parse().unwrap()
-                        };
-                        let bound = if what.starts_with("Potential") {
-                            energy_bound
-                        } else {
-                            told_f * number(b).abs()
-                        };
-                        assert!((number(a) - number(b)).abs() <= bound, "{name}: {a} {b}");
-                        let atom = |s: &str| s.split_once(" on ").map(|p| p.1.to_owned());
-                        assert_eq!(atom(a), atom(b), "{name}");
-                    }
-                    _ => assert_eq!(a, b, "{name}"),
-                },
-            }
-        }
-        assert!(steps > 0, "{name}");
+        let count = name != "em-cg-fep";
+        let case = Search { name, energy, force: f64::from(files.1), whole, count, files };
+        let (ours, all) = search_like_upstream(&case);
+        let said = |text: &str| ours.iter().any(|l| l.contains(text));
         match name {
+            "em-cg-small" => {
+                assert!(said("or there was no change in the energy since last step."), "{all}");
+                assert!(said("Conjugate Gradients converged to machine precision in"), "{all}");
+                assert!(said("but did not reach the requested Fmax < 0.001."), "{all}");
+            }
             "em-cg-done" => assert!(said("Gradients converged to Fmax < 1500 in 1 steps")),
             "em-cg-last" => assert!(said("Gradients converged to Fmax < 1e+06 in 0 steps")),
             _ => {
@@ -823,52 +901,63 @@ fn conjugate_gradients_are_those_of_upstream() {
                 assert!(said("Gradients did not converge to Fmax < 10 in"), "{name}");
             }
         }
+    }
+}
 
-        let near = |a: &[[f32; 3]], b: &[[f32; 3]], bound: f32, what: &str| {
-            assert_eq!(a.len(), b.len());
-            let largest = b.iter().flatten().fold(1.0_f32, |m, v| m.max(v.abs()));
-            let scale = if what == "f" { largest } else { 1.0 };
-            let off = a.iter().flatten().zip(b.iter().flatten()).map(|(a, b)| (a - b).abs());
-            let off = off.fold(0.0_f32, f32::max);
-            assert!(off < bound * scale, "{name} {what}: {off} of {scale}");
+/// L-BFGS goes the way of upstream (`em-lbfgs*`): the same steps, texts, frames and numbers
+/// of evaluations, with numbers inside what three builds of GROMACS differ by. That is, for
+/// each run in the order of the fields of [`Search`]: flexible water 0.04 kJ/mol and 1.6e-3
+/// told, 3.6e-6 nm, 2.7e-3, 8.7e-5 and 5.2 bar in the files, and with a memory of one step
+/// 0.82, 2e-2, 1.1e-5, 9.8e-3, 5.9e-4 and 54; virtual sites 8e-3, 9.8e-2, 9.4e-5, 3.3e-2,
+/// 1.6e-2 and 0.44; frozen dimensions 1e-4, 2.3e-2, 1e-6, 0.1, 4.4e-2 and 0.04; a search to
+/// the limit of precision 1e-5, 0.19, 2.4e-7, 4.3e-2, 1.6e-3 and 1e-3; one molecule with
+/// free-energy perturbation 0.02, 9e-3, 1e-6, 2.4e-3, 0.55 kJ/mol and 0.54.
+///
+/// Upstream tells the end of every such search with a count of steps that it never
+/// advances (docs/findings.md, F-172), and so does the port.
+#[test]
+fn l_bfgs_is_that_of_upstream() {
+    let water = (2e-5_f32, 1e-2_f32, 2e-4, 10.0);
+    let step = (1e-6_f32, 2e-4_f32, 5e-6, 0.1);
+    for (name, energy, force, files) in [
+        ("em-lbfgs", 1.0, 5e-3, water),
+        ("em-lbfgs-vsite", 1e-2, 0.1, (1e-4, 4e-2, 2e-2, 1.0)),
+        ("em-lbfgs-frozen", 1e-3, 3e-2, (1e-5, 0.1, 5e-2, 0.1)),
+        ("em-lbfgs-even", 1.5, 3e-2, (3e-5, 2e-2, 1e-3, 100.0)),
+        ("em-lbfgs-done", 0.05, 1e-3, step),
+        ("em-lbfgs-small", 1e-4, 0.3, (1e-6, 0.1, 5e-3, 0.01)),
+        ("em-lbfgs-last", 0.05, 1e-3, step),
+        ("em-lbfgs-fep", 5e-2, 3e-2, (1e-5, 5e-3, 1.0, 1.0)),
+    ] {
+        let case = Search { name, energy, force, whole: true, count: true, files };
+        let (ours, all) = search_like_upstream(&case);
+        let said = |text: &str| ours.iter().any(|l| l.contains(text));
+        assert!(said("Using "), "{all}");
+        let head = if name == "em-lbfgs-even" {
+            1
+        } else if name == "em-lbfgs-frozen" {
+            3
+        } else {
+            10
         };
-        let ours = gro::read_file(&dir.path("em.gro")).unwrap();
-        let theirs = gro::read_file(&input(&format!("{name}.gro"))).unwrap();
-        assert_eq!((&ours.title, &ours.atoms), (&theirs.title, &theirs.atoms));
-        near(&ours.x, &theirs.x, bound_x + 1e-3, "structure");
-
-        let ours = trr::read_file(&dir.path("em.trr")).unwrap();
-        let theirs = trr::read_file(&input(&format!("{name}.trr"))).unwrap();
-        assert_eq!(ours.len(), theirs.len(), "{name}");
-        for (a, b) in ours.iter().zip(&theirs) {
-            assert_eq!((a.step, a.time, a.lambda, a.natoms), (b.step, b.time, b.lambda, b.natoms));
-            assert_eq!((a.x.is_some(), a.f.is_some()), (b.x.is_some(), b.f.is_some()), "{name}");
-            assert!(a.v.is_none() && b.v.is_none());
-            for (kind, bound, a, b) in [("x", bound_x, &a.x, &b.x), ("f", bound_f, &a.f, &b.f)] {
-                if let (Some(a), Some(b)) = (a, b) {
-                    near(&a.to_f32(), &b.to_f32(), bound, kind);
-                }
+        assert!(said(&format!("Using {head} BFGS correction steps.")), "{all}");
+        match name {
+            "em-lbfgs-done" => assert!(said("BFGS Minimizer converged to Fmax < 1500 in -1 steps")),
+            "em-lbfgs-last" => {
+                assert!(said("BFGS Minimizer converged to Fmax < 1e+06 in -1 steps"))
             }
-        }
-
-        let ours = edr::EdrFile::read(&dir.path("em.edr")).unwrap();
-        let theirs = edr::EdrFile::read(&input(&format!("{name}.edr"))).unwrap();
-        assert_eq!(ours.names, theirs.names, "{name}");
-        assert_eq!(ours.frames.len(), theirs.frames.len(), "{name}");
-        for (a, b) in ours.frames.iter().zip(&theirs.frames) {
-            assert_eq!((a.step, a.t, a.nsum, a.nsteps), (b.step, b.t, b.nsum, b.nsteps));
-            assert_eq!(a.blocks.len(), b.blocks.len(), "{name}");
-            let scale = b.energies.iter().fold(1.0_f64, |m, e| m.max(e.e.abs()));
-            let step = b.step;
-            for ((a, b), n) in a.energies.iter().zip(&b.energies).zip(&ours.names) {
-                let what = &n.name;
-                let bound = match (n.unit.as_str(), name) {
-                    ("bar", _) => bound_bar,
-                    // One small molecule in a large box, as for steepest descent.
-                    (_, "em-cg-fep") => 0.2,
-                    _ => bound_e * scale,
-                };
-                assert!((a.e - b.e).abs() < bound, "{name} step {step} {what}: {a:?} {b:?}");
+            "em-lbfgs-vsite" | "em-lbfgs-frozen" => {
+                assert!(said("BFGS Minimizer converged to Fmax < 10 in -1 steps"), "{all}");
+            }
+            "em-lbfgs-small" => {
+                assert!(said("or there was no change in the energy since last step."), "{all}");
+                assert!(said("Minimizer did not converge to Fmax < 0.001 in -1 steps."), "{all}");
+            }
+            _ => {
+                // After the last step that was allowed.
+                assert!(said("or there was no change in the energy since last step."), "{all}");
+                assert!(said("BFGS Minimizer converged to machine precision in 0 steps,"), "{all}");
+                assert!(!said("reached the maximum number of steps"), "{all}");
             }
         }
     }

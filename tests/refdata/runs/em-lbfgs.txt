@@ -1,0 +1,79 @@
+Low-Memory BFGS Minimizer:
+   Tolerance (Fmax)   =  1.00000e+01
+   Number of steps    =           25
+Using 10 BFGS correction steps.
+
+   F-max             =  2.97753e+03 on atom 187
+   F-Norm            =  1.00229e+03
+
+
+Step 0, Epot=-8.415230e+03, Fnorm=3.119e+02, Fmax=8.927e+02 (atom 189)
+
+Step 1, Epot=-8.477536e+03, Fnorm=2.797e+02, Fmax=7.445e+02 (atom 613)
+
+Step 2, Epot=-8.763005e+03, Fnorm=3.910e+02, Fmax=1.209e+03 (atom 229)
+
+Step 3, Epot=-8.874649e+03, Fnorm=6.580e+02, Fmax=2.223e+03 (atom 550)
+
+Step 4, Epot=-9.012464e+03, Fnorm=3.729e+02, Fmax=1.227e+03 (atom 550)
+
+Step 5, Epot=-9.187807e+03, Fnorm=2.023e+02, Fmax=1.055e+03 (atom 613)
+
+Step 6, Epot=-9.245646e+03, Fnorm=1.920e+02, Fmax=7.030e+02 (atom 550)
+
+Step 7, Epot=-9.297885e+03, Fnorm=2.698e+02, Fmax=1.283e+03 (atom 613)
+
+Step 8, Epot=-9.389293e+03, Fnorm=1.892e+02, Fmax=6.556e+02 (atom 613)
+
+Step 9, Epot=-9.481527e+03, Fnorm=2.165e+02, Fmax=1.338e+03 (atom 613)
+
+Step 10, Epot=-9.519959e+03, Fnorm=4.984e+02, Fmax=2.898e+03 (atom 484)
+
+Step 11, Epot=-9.597261e+03, Fnorm=1.428e+02, Fmax=4.472e+02 (atom 388)
+
+Step 12, Epot=-9.615735e+03, Fnorm=1.681e+02, Fmax=7.451e+02 (atom 463)
+
+Step 13, Epot=-9.645910e+03, Fnorm=1.554e+02, Fmax=5.859e+02 (atom 484)
+
+Step 14, Epot=-9.676867e+03, Fnorm=1.721e+02, Fmax=8.116e+02 (atom 613)
+
+Step 15, Epot=-9.723913e+03, Fnorm=2.492e+02, Fmax=1.110e+03 (atom 355)
+
+Step 16, Epot=-9.778205e+03, Fnorm=2.420e+02, Fmax=1.265e+03 (atom 613)
+
+Step 17, Epot=-9.830020e+03, Fnorm=1.696e+02, Fmax=7.482e+02 (atom 552)
+
+Step 18, Epot=-9.862341e+03, Fnorm=1.419e+02, Fmax=7.795e+02 (atom 613)
+
+Step 19, Epot=-9.881054e+03, Fnorm=1.211e+02, Fmax=3.658e+02 (atom 36)
+
+Step 20, Epot=-9.910493e+03, Fnorm=1.363e+02, Fmax=5.037e+02 (atom 388)
+
+Step 21, Epot=-9.939696e+03, Fnorm=2.141e+02, Fmax=1.102e+03 (atom 390)
+
+Step 22, Epot=-9.968528e+03, Fnorm=1.536e+02, Fmax=8.935e+02 (atom 613)
+
+Step 23, Epot=-9.991672e+03, Fnorm=1.261e+02, Fmax=4.418e+02 (atom 229)
+
+Step 24, Epot=-1.001188e+04, Fnorm=1.267e+02, Fmax=4.044e+02 (atom 601)
+
+Step 25, Epot=-1.003053e+04, Fnorm=1.177e+02, Fmax=5.494e+02 (atom 484)
+
+Energy minimization has stopped, but the forces have not converged to the
+requested precision Fmax < 10 (which may not be possible for your system). It
+stopped because the algorithm tried to make a new step whose size was too
+small, or there was no change in the energy since last step. Either way, we
+regard the minimization as converged to within the available machine
+precision, given your starting configuration and EM parameters.
+
+Double precision normally gives you higher accuracy, but this is often not
+needed for preparing to run molecular dynamics.
+
+writing lowest energy coordinates.
+
+Low-Memory BFGS Minimizer converged to machine precision in 0 steps,
+but did not reach the requested Fmax < 10.
+Potential Energy  = -1.0030529e+04
+Maximum force     =  5.4943237e+02 on atom 484
+Norm of force     =  1.1766660e+02
+Performed 28 energy evaluations in total.

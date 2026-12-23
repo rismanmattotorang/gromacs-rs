@@ -773,7 +773,7 @@ fn constraint_settings(
 
 fn check_supported(ir: &InputRec, minimization: bool) -> GmxResult<()> {
     let known = if minimization {
-        matches!(ir.e_i, integrator::STEEP | integrator::CG)
+        matches!(ir.e_i, integrator::STEEP | integrator::CG | integrator::LBFGS)
     } else {
         matches!(
             ir.e_i,
@@ -782,7 +782,7 @@ fn check_supported(ir: &InputRec, minimization: bool) -> GmxResult<()> {
     };
     if !known {
         return Err(unsupported(if minimization {
-            "an energy minimization by L-BFGS"
+            "an energy minimization of this kind"
         } else {
             "an integrator that is not one of dynamics"
         }));
