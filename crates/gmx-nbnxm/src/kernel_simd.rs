@@ -490,6 +490,7 @@ fn run_at(level: Level, kernel: impl Kernel) {
         #[inline(always)]
         fn with_simd<S: Simd>(self, simd: S) {
             // The wide vectors have their own layout below.
+            debug_assert!(S::F32_LANES <= 8, "no layout for these vectors");
             if S::F32_LANES <= 8 {
                 self.0.run::<S, OneAtom>(simd);
             }

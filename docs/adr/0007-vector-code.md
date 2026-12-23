@@ -4,7 +4,7 @@ Status: accepted (Phase 2) · Date: 2026-12-22 · Rules: CLAUDE.md 2, 3 and 8
 
 | Crate | Version | Licence | Used by | Why |
 |---|---|---|---|---|
-| `pulp` | 0.22 (`std`, `x86-v3`) | MIT | `gmx-simd` | vector types and operations of any width, and the choice of instructions at run time |
+| `pulp` | 0.22 (`std`, `x86-v3`, `x86-v4`) | MIT | `gmx-simd` | vector types and operations of any width, and the choice of instructions at run time |
 
 ## Context
 - SPECS D6 names `pulp` with `core::arch`; `std::simd` needs a nightly compiler.
@@ -17,7 +17,7 @@ Status: accepted (Phase 2) · Date: 2026-12-22 · Rules: CLAUDE.md 2, 3 and 8
 `gmx-simd` is the only crate that depends on `pulp`, and re-exports what kernels need. A
 kernel is written once for any width and runs at a `Level`: scalar, which is the reference, or
 that of the processor. Each kernel states how its levels compare; the first ones are bit for
-bit the same. The features for AVX-512 (`x86-v4`), wasm and macros stay off until something
+bit the same. The features for AVX-512 (`x86-v4`, on since the addition below), wasm and macros stay off until something
 needs them.
 
 ## Consequences

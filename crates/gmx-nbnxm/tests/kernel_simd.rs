@@ -132,7 +132,7 @@ fn forces_and_energies_are_those_of_the_reference_kernel() {
     let mut g = Gen::new(0x4201);
     let mut rules = [0; 3];
     let mut half = 0;
-    for round in 0..24 {
+    for round in 0..32 {
         let level = [Level::native(), Level::widest(), Level::widest(), Level::FOUR][round % 4];
         let b = match round % 3 {
             0 => boxes::rectangular(2.4, 2.6, 2.3),
@@ -198,7 +198,7 @@ fn forces_and_energies_are_those_of_the_reference_kernel() {
                     epsilon_r: 1.0,
                     epsilon_rf: 78.0,
                     // With the larger one the shift of excluded pairs is seen.
-                    ewald_rtol: if round % 2 == 0 { 1e-5 } else { 1e-3 },
+                    ewald_rtol: if round / 4 % 2 == 0 { 1e-5 } else { 1e-3 },
                     vdw_type,
                     vdw_modifier,
                     rvdw: 0.9,
@@ -212,7 +212,7 @@ fn forces_and_energies_are_those_of_the_reference_kernel() {
                 let reference = ReferenceKernel::new(&ic, &tables, &lj).unwrap();
                 let kinds = (reference.coulomb_kernel(), reference.vdw_kernel());
                 let kernel = VectorKernel::new(level, &ic, kinds, &lj)
-                    .expect("this test needs vectors of 4 or 8 numbers");
+                    .expect("this test needs vectors of 4, 8 or 16 numbers");
                 if vdw_type == VdwType::Cut
                     && matches!(vdw_modifier, Modifier::None | Modifier::PotentialShift)
                 {
@@ -382,31 +382,33 @@ fn negative_parameters_keep_their_sign() {
         let mut want = KernelOutput::new(2, 1);
         reference.run(&pairs, &atoms, &shifts, true, &mut want).unwrap();
 
-        let kernel = VectorKernel::new(Level::native(), &ic, kinds, &lj).unwrap();
-        assert_eq!(kernel.combination_rule(), CombinationRule::None);
-        let grid =
-            ClusterGrid::new(&x, &b, kernel.j_cluster_size(), &[true; 2], &[false; 2]).unwrap();
-        let mut list = Vec::new();
-        cluster_pair_lists(&grid, PbcType::Xyz, &b, 1.0, &none, &Team::default(), &mut list)
-            .unwrap();
-        let atoms = kernel.atoms(&grid, &[0.0; 2], &[0, 1], &[]).unwrap();
-        let mut got = KernelOutput::new(2, 1);
-        kernel
-            .run(
-                &list,
-                &grid,
-                &atoms,
-                &shifts,
-                true,
-                &Team::default(),
-                &mut KernelBuffers::default(),
-                &mut got,
-            )
-            .unwrap();
-        assert!((got.f[0][0] - want.f[0][0]).abs() < 1e-5 * want.f[0][0].abs());
-        assert!((got.vdw[0] - want.vdw[0]).abs() < 1e-5 * want.vdw[0].abs());
-        // The repulsive pair: more than 100 kJ/mol/nm, away from the other atom.
-        assert_eq!(cross < 0.0, want.f[0][0] < -100.0);
+        for level in [Level::native(), Level::widest(), Level::FOUR] {
+            let kernel = VectorKernel::new(level, &ic, kinds, &lj).unwrap();
+            assert_eq!(kernel.combination_rule(), CombinationRule::None);
+            let grid =
+                ClusterGrid::new(&x, &b, kernel.j_cluster_size(), &[true; 2], &[false; 2]).unwrap();
+            let mut list = Vec::new();
+            cluster_pair_lists(&grid, PbcType::Xyz, &b, 1.0, &none, &Team::default(), &mut list)
+                .unwrap();
+            let atoms = kernel.atoms(&grid, &[0.0; 2], &[0, 1], &[]).unwrap();
+            let mut got = KernelOutput::new(2, 1);
+            kernel
+                .run(
+                    &list,
+                    &grid,
+                    &atoms,
+                    &shifts,
+                    true,
+                    &Team::default(),
+                    &mut KernelBuffers::default(),
+                    &mut got,
+                )
+                .unwrap();
+            assert!((got.f[0][0] - want.f[0][0]).abs() < 1e-5 * want.f[0][0].abs());
+            assert!((got.vdw[0] - want.vdw[0]).abs() < 1e-5 * want.vdw[0].abs());
+            // The repulsive pair: more than 100 kJ/mol/nm, away from the other atom.
+            assert_eq!(cross < 0.0, want.f[0][0] < -100.0);
+        }
     }
 }
 

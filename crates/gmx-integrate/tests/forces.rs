@@ -105,7 +105,7 @@ fn the_vector_kernel_gives_the_same_forces() {
             }
         }
     }
-    assert_eq!(used, 13, "this test needs vectors of 4 or 8 numbers");
+    assert_eq!(used, 13, "this test needs vectors of 4, 8 or 16 numbers");
     // There is none for these.
     for name in ["spc216-ljpme-lb", "runs/fep-coul"] {
         let s = system(name);
