@@ -1588,3 +1588,21 @@ tolerance = "T1"
 status = "verified"
 tests = ["crates/gmx-cli/tests/mdrun.rs", "crates/gmx-integrate/tests/minimize.rs", "crates/gmx-oracle/tests/differential_constraints.rs"]
 note = "steepest descent; accepted steps, step sizes and texts as upstream in 6 reference runs; cg and l-bfgs, shells, cards and constraint pulling are not ported"
+
+[[item]]
+rust = "crates/gmx-domdec/src/grid.rs"
+upstream = ["src/gromacs/domdec/domdec_setup.cpp", "src/gromacs/mdlib/perf_est.cpp", "src/gromacs/ewald/pme.cpp"]
+symbols = ["factorize", "comm_box_frac", "inhomogeneous_z", "comm_pme_cost_vol", "comm_cost_est", "assign_factors", "optimizeDDCells", "getDDGridSetupCellSizeLimit", "set_dd_dim", "count_bonded_distances", "gmx_pme_check_restrictions", "minimalPmeGridSize"]
+tolerance = "T0"
+status = "verified"
+tests = ["crates/gmx-domdec/tests/grid.rs"]
+note = "the grid for a given smallest cell and cut-off; these two are read from upstream's log in the test until DDSystemInfo is ported; guess_npme is not ported"
+
+[[item]]
+rust = "crates/gmx-domdec/src/unit_cell.rs"
+upstream = ["src/gromacs/domdec/box.cpp"]
+symbols = ["set_tric_dir", "low_set_ddbox", "calc_pos_av_stddev", "set_ddbox_MpiComm", "get_ddbox"]
+tolerance = "T1"
+status = "verified"
+tests = ["crates/gmx-domdec/tests/unit_cell.rs", "crates/gmx-domdec/tests/grid.rs"]
+note = "on one rank; checked against geometry, and through the grids that upstream chooses"

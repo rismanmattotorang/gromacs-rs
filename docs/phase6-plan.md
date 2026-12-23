@@ -73,6 +73,14 @@ messages that nobody received are an error of the run (both found by the indepen
 Tests with a time limit: order of messages, sums that give the same bits whichever rank is
 first, errors of every function, a ring of 7 ranks over 200 steps.
 
+State of 6-2 (first part done, 2026-12-23): new crate `gmx-domdec` with the unit cell
+(`box.cpp`) and the choice of the grid (`domdec_setup.cpp`): for a smallest cell and a cut-off
+it finds the grid that GROMACS chooses for all reference cases (`tests/refdata/ranks/grids.txt`).
+Open: the smallest cell and the cut-off themselves (`DDSystemInfo`: update groups from
+`mdlib/updategroups.cpp`, the largest distances in bonded interactions, constraints), the
+number of ranks for PME when it is not given (`guess_npme`), and the sizes of the cells with
+the number of pulses (`cellsizes.cpp`).
+
 Order: 6-0, 6-1, 6-2, 6-3, 6-4 with 6-5, 6-6, 6-8 for systems without constraints, 6-7, 6-9,
 6-11, 6-10. 6-11 depends only on 6-1 and can be done at any time.
 

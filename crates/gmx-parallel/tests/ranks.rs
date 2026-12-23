@@ -346,3 +346,17 @@ fn ranks_that_do_not_agree_are_told() {
         }
     });
 }
+
+/// A reduction takes what the ranks so far have as its first argument and the next rank's
+/// value as its second.
+#[test]
+fn a_reduction_goes_through_the_ranks_in_order() {
+    let got = in_time(|| {
+        run(4, |rank: &Rank| {
+            let mut digits = [rank.id() as u64 + 1, 9 - rank.id() as u64];
+            rank.reduce(&mut digits, |so_far, next| so_far * 10 + next)?;
+            Ok(digits)
+        })
+    });
+    assert_eq!(got.unwrap(), [[1234, 9876]; 4]);
+}

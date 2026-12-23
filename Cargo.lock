@@ -616,6 +616,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gmx-domdec"
+version = "0.1.0"
+dependencies = [
+ "gmx-core",
+ "gmx-io",
+ "gmx-testkit",
+ "gmx-topology",
+]
+
+[[package]]
 name = "gmx-fft"
 version = "0.1.0"
 dependencies = [
