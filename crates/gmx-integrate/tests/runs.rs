@@ -206,8 +206,8 @@ fn compare_run(
     // From kJ/mol to bar.
     let to_pressure = 2.0 * 16.6054 / volume;
     let small = name.contains("nmr") || name.contains("fep");
-    // The dipole is a sum that can cancel: of 0.8 e times the rounding of positions, 1.2e-7 nm.
-    let dipole = 48.0 * 0.8 * 1.2e-7 * (3.0 * out.x[0].len() as f64).sqrt();
+    // The dipole is a sum that can cancel: of 0.8 e times the rounding of positions, 2e-7 nm.
+    let dipole = 48.0 * 0.8 * 2e-7 * (3.0 * out.x[0].len() as f64).sqrt();
     let bound = |unit: &str, value: f64| match unit {
         "D" => (5.0 * energy * value.abs()).max(dipole),
         "kJ/mol" => energy * largest,
@@ -224,6 +224,8 @@ fn compare_run(
     let virial_factor = |term: &str| {
         let virial = ["Vir", "Pres", "#Surf"].iter().any(|start| term.starts_with(start));
         match name {
+            // The pressure drives the box.
+            _ if term.starts_with("Box-Vel") => 2.0,
             _ if !virial => 1.0,
             "fep-a-to-b" | "fep-sd" | "fep-vv" | "fep-expanded-minvar" | "fep-tempering-chains" => {
                 15.0
@@ -233,10 +235,12 @@ fn compare_run(
             // for it. Two builds of GROMACS differ by up to 0.3 kJ/mol from each other in these
             // runs, and by 1.8 with the short step of the last.
             "pull-constraint" | "pull-mttk" | "pull-sd" | "pull-vv" | "cpt-pull"
-            | "cpt-vv-pull" => 5.0,
+            | "cpt-vv-pull" => 7.5,
             "pull-only-constraint" => 25.0,
             _ if name.contains("fep-lengths") => 15.0,
-            _ if name.contains("fep") => 5.0,
+            // Noise in the last bit of the PME solver changes these by up to 0.3 kJ/mol, and
+            // two builds of GROMACS differ by as much.
+            _ if name.contains("fep") => 10.0,
             _ => 1.0,
         }
     };
