@@ -23,11 +23,13 @@ built for GPUs, AI potentials and autonomous agents.
 ---
 
 > [!IMPORTANT]
-> **This is an engine under construction, not a simulation package yet.** Today the
-> repository contains the verified numerical substrate (random streams, periodic
-> boundaries, units) and the machinery that makes the rest of the port fast and safe.
-> It cannot run a simulation. Every number on this page was measured; where something
-> is planned, it says so.
+> **This is an engine under construction, not a replacement for GROMACS yet.** Today it
+> prepares and runs simulations on one rank, on processors and on graphics cards, and
+> every ported unit is checked against the C++ original (`PORTING.toml`,
+> `docs/parity.md`). Runs on several ranks and several of the special methods are not
+> ported yet (`docs/phase6-plan.md`, `docs/phase7-plan.md`), and speed is behind GROMACS
+> (`docs/phase4-plan.md`). Every number on this page was measured; where something is
+> planned, it says so.
 
 ## Why
 

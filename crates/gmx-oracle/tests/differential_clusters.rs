@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Clusters of atoms and the list of their pairs against upstream (T0).
+#![cfg(gmx_oracle)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use gmx_core::pbc::{PbcType, calc_shifts, max_cutoff2, put_atoms_in_box};

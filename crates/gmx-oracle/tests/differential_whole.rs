@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! T0 test of making molecules whole against `do_pbc_first_mtop` and `gmx_rmpbc`.
+#![cfg(gmx_oracle)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;

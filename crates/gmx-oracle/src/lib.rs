@@ -116,6 +116,7 @@ pub mod lincs;
 pub mod listed;
 #[cfg(gmx_oracle)]
 pub mod nmr;
+#[cfg(gmx_oracle)]
 pub mod nonbonded;
 #[cfg(gmx_oracle)]
 pub mod oracle;
@@ -129,7 +130,9 @@ pub mod pull;
 pub mod random;
 #[cfg(gmx_oracle)]
 pub mod super_clusters;
+#[cfg(gmx_oracle)]
 pub mod table;
+#[cfg(gmx_oracle)]
 pub mod text;
 #[cfg(gmx_oracle)]
 pub mod tuning;
@@ -139,4 +142,5 @@ pub mod update;
 pub mod vsite;
 #[cfg(gmx_oracle)]
 pub mod walls;
+#[cfg(gmx_oracle)]
 pub mod whole;
