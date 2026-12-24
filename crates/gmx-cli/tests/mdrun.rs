@@ -721,19 +721,22 @@ struct Search {
     files: (f32, f32, f64, f64),
 }
 
-/// By how much the bounds of [`Search`] are wider where the mathematical library is not the
-/// one of the reference runs.
+/// Whether the whole path of a search is compared: only on the system the reference runs
+/// were written on.
 ///
-/// The bounds are about twice what three builds of GROMACS differ by among themselves on
-/// Linux, where the reference was written, and the methods amplify every rounding over
-/// their steps. On macOS (Intel, Apple's library for `acos`, `exp` and the like, which the
-/// forces of angles and of the Ewald sum go through) the port, which passes on Linux, was
-/// measured just outside of them in the first run of each method, the only ones that were
-/// looked at there: 5.08e-5 nm for 5e-5 in the positions of `em-cg`, and 1.33e-2 for 1e-2
-/// of the largest force in `em-lbfgs`. Steps, atoms, texts, frames and the numbers of
-/// evaluations are compared as on Linux. The factor is a guess from those two numbers, not
-/// a calibration: upstream's own difference between the two systems is not measured yet.
-const OTHER_LIBRARY: f64 = if cfg!(target_os = "linux") { 1.0 } else { 4.0 };
+/// The methods amplify every rounding over their steps, and another system has another
+/// mathematical library (`acos`, `exp` and the like, which the forces of angles and of the
+/// Ewald sum go through). On macOS (Intel) GROMACS itself, built there with the strict
+/// settings of the reference, does not reproduce the reference of Linux: `em-cg-frozen`
+/// takes 34 energy evaluations there for 35, `em-lbfgs-reset` 70 for 58 and ends at
+/// -0.307 kJ/mol where the reference ends at 35,756, and the first energy of
+/// `em-lbfgs-between` is 2.616061 for 2.616060. The port on macOS differs from both in the
+/// same way (37 and 56 evaluations, 2.616061; and 9 evaluations for 10 in `em-lbfgs-small`,
+/// which ends by an energy difference below 1.2e-7 kJ/mol, where the port and GROMACS,
+/// alike to rounding only, are 2e-7 apart). So elsewhere than on Linux only the head and
+/// the first lines are compared, and that the run ends and writes its files. References
+/// made by GROMACS on each system would allow more.
+const WHOLE_PATH: bool = cfg!(target_os = "linux");
 
 /// [`search_like_upstream`], with a run that fails noted by its name, so that one test
 /// tells of every such run and not only of the first.
@@ -748,11 +751,9 @@ fn checked(case: &Search, failed: &mut Vec<&'static str>) -> Option<(Vec<String>
 /// Runs a search and compares what it tells and writes with the reference. Returns what it
 /// told, by lines and whole.
 fn search_like_upstream(case: &Search) -> (Vec<String>, String) {
-    let Search { name, energy, force, whole, .. } = *case;
-    let (energy_bound, told_f) = (energy * OTHER_LIBRARY, force * OTHER_LIBRARY);
+    let Search { name, energy: energy_bound, force: told_f, .. } = *case;
+    let whole = case.whole && WHOLE_PATH;
     let (bound_x, bound_f, bound_e, bound_bar) = case.files;
-    let (bound_x, bound_f) = (bound_x * OTHER_LIBRARY as f32, bound_f * OTHER_LIBRARY as f32);
-    let (bound_e, bound_bar) = (bound_e * OTHER_LIBRARY, bound_bar * OTHER_LIBRARY);
     let dir = Scratch::new(&format!("gradients-{name}"));
     let options = ["-deffnm", "em", "-v"].map(str::to_owned);
     let all = dir.mdrun_in(name, &options, &[("GMX_DISABLE_SIMD_KERNELS", "1")]).unwrap();
@@ -796,7 +797,16 @@ fn search_like_upstream(case: &Search) -> (Vec<String>, String) {
                         |s: &str| s.split_whitespace().next().unwrap().parse::<f64>().unwrap();
                     assert!((number(a) - number(b)).abs() < 1e-3 * number(b), "{a} {b}");
                 }
-                _ => assert_eq!(a, b, "{name}"),
+                _ => match (gradient_step(a), gradient_step(b)) {
+                    // The first step, where L-BFGS tells no forces before it.
+                    (Some(a), Some(b)) => {
+                        assert_eq!((a.0, a.4), (b.0, b.4), "{name}");
+                        assert!((a.1 - b.1).abs() < energy_bound.max(1e-5 * b.1.abs()), "{name}");
+                        assert!((a.2 - b.2).abs() < told_f.max(1e-3) * b.2, "{name}: {a:?} {b:?}");
+                        assert!((a.3 - b.3).abs() < told_f.max(1e-3) * b.3, "{name}: {a:?} {b:?}");
+                    }
+                    _ => assert_eq!(a, b, "{name}"),
+                },
             }
         }
         return (ours, all);
@@ -919,6 +929,9 @@ fn conjugate_gradients_are_those_of_upstream() {
         let count = name != "em-cg-fep";
         let case = Search { name, energy, force: f64::from(files.1), whole, count, files };
         let Some((ours, all)) = checked(&case, &mut failed) else { continue };
+        if !WHOLE_PATH {
+            continue;
+        }
         let said = |text: &str| ours.iter().any(|l| l.contains(text));
         match name {
             "em-cg-small" => {
@@ -967,6 +980,9 @@ fn l_bfgs_is_that_of_upstream() {
     ] {
         let case = Search { name, energy, force, whole: true, count: true, files };
         let Some((ours, all)) = checked(&case, &mut failed) else { continue };
+        if !WHOLE_PATH {
+            continue;
+        }
         let said = |text: &str| ours.iter().any(|l| l.contains(text));
         assert!(said("Using "), "{all}");
         let head = if name == "em-lbfgs-even" {
