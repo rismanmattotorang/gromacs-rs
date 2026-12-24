@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn a_step_this_build_cannot_run_is_skipped_from_the_start_and_so_is_what_follows_it() {
         let progress = Progress::of(plan(vec![
-            step("prepare", &[], Some("this build has no `grompp`")),
+            step("prepare", &[], Some("the control plane does not make run input files")),
             step("run", &["prepare"], None),
         ]));
         assert!(matches!(progress.state("prepare"), Some(State::Skipped { .. })));

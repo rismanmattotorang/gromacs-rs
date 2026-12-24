@@ -79,6 +79,17 @@ export function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => v
   );
 }
 
+/**
+ * What went wrong, in the words the server or the browser used.
+ *
+ * An `Error` carries its class name when it is turned into a string, so a person reading
+ * the page is told `ApiError: job 4 has no compressed trajectory to measure`. The class
+ * name is for us, not for them.
+ */
+export function said(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** A byte count a person can read. Powers of ten, as disks are sold. */
 export function bytes(size: number): string {
   const units = ["B", "kB", "MB", "GB", "TB"];

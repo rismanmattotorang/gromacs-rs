@@ -121,7 +121,7 @@ const planned = await page.locator("table tbody tr").count();
 check(`the plan has its steps (${planned} rows)`, planned >= 8);
 check(
   "the plan says which steps this build cannot run",
-  (await page.getByText(/this build has no/).count()) > 0,
+  (await page.getByText(/This build has no|control plane does not/).count()) > 0,
 );
 
 // Starting it: the files for the steps that can be run, and the -maxwarn rule.
@@ -153,7 +153,9 @@ check(
 );
 
 // The analyses: what the server offers, an answer over real frames, and its notes.
-await page.getByRole("link", { name: "Analyses" }).click();
+// The run is named, not clicked: the newest run in a store is whatever ran last, and an
+// analysis needs a run that wrote a trajectory.
+await page.goto(`http://${address}/#/analyses${viewerJob ? `/${viewerJob}` : ""}`);
 await page.waitForTimeout(1200);
 const offered = await page.locator("#analysis-kind option").count();
 check(`the analyses the server offers are listed (${offered})`, offered >= 8);

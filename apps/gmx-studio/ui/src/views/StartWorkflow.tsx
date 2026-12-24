@@ -7,7 +7,7 @@ import { useCallback, useMemo, useState } from "react";
 import type { MaxwarnOverride, PlannedStep, WorkflowPlan } from "../api/types";
 import { href } from "../app/router";
 import { useSession } from "../app/session";
-import { Notice, Panel, Spinner } from "../components/ui";
+import { Notice, Panel, Spinner, said } from "../components/ui";
 
 /** The steps a file can be given for: the ones that are a run and are not blocked. */
 export function runnableSteps(plan: WorkflowPlan): PlannedStep[] {
@@ -45,7 +45,7 @@ export function StartWorkflow({ plan }: { plan: WorkflowPlan }) {
         const artefact = await client.upload(file);
         setFiles((old) => ({ ...old, [step]: artefact.hash }));
       } catch (cause) {
-        setError(String(cause));
+        setError(said(cause));
       } finally {
         setUploading(null);
       }
@@ -70,7 +70,7 @@ export function StartWorkflow({ plan }: { plan: WorkflowPlan }) {
       });
       window.location.hash = href({ view: "workflow", id: made.workflow.id });
     } catch (cause) {
-      setError(String(cause));
+      setError(said(cause));
     } finally {
       setBusy(false);
     }

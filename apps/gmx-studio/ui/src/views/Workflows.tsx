@@ -9,7 +9,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { WorkflowDetail, WorkflowStep, WorkflowSummary } from "../api/types";
 import { href } from "../app/router";
 import { useSession } from "../app/session";
-import { Notice, Panel, Spinner, when } from "../components/ui";
+import { Notice, Panel, Spinner, said, when } from "../components/ui";
 
 /** How often a running workflow is asked again, in milliseconds. */
 const AGAIN = 2000;
@@ -28,7 +28,7 @@ export function Workflows() {
           if (alive) setList(found);
         })
         .catch((cause: unknown) => {
-          if (alive) setError(String(cause));
+          if (alive) setError(said(cause));
         });
     };
     look();
@@ -95,7 +95,7 @@ export function WorkflowPage({ id }: { id: number }) {
     client
       .workflow(id)
       .then(setDetail)
-      .catch((cause: unknown) => setError(String(cause)));
+      .catch((cause: unknown) => setError(said(cause)));
   }, [client, id]);
 
   useEffect(() => {

@@ -8,8 +8,9 @@
 //! files the person gave for them, and says in the open why each of the others was not
 //! run. Nothing is substituted, nothing is guessed at.
 //!
-//! This build makes no run input files — it has no `grompp` — so a step it is to run must
-//! be given one by hash. That is a real limit and it is reported as one: a step with no
+//! The control plane makes no run input files: `gmx grompp` is a command-line program of
+//! this repository, not something the server runs. So a step it is to run must be given
+//! one by hash. That is a real limit and it is reported as one: a step with no
 //! file is skipped with that reason, and the steps after it say that they waited for a
 //! step that would never finish.
 //!
@@ -265,7 +266,8 @@ impl Conductor {
         }
         let Some(tpr) = workflow.inputs.get(&step.id) else {
             return Err(format!(
-                "no run input file was given for `{}`, and this build makes none",
+                "No run input file was given for `{}`, and the control plane makes none: \
+                 prepare one with `gmx grompp` and give it to this step.",
                 step.id
             ));
         };
@@ -295,7 +297,8 @@ impl Conductor {
 /// one.
 ///
 /// This is the usual way a workflow is run here: the preparation was done elsewhere —
-/// this build has no `grompp` — and what is handed over is the run input file. Pretending
+/// the control plane does not run `gmx grompp` — and what is handed over is the run input
+/// file. Pretending
 /// that such a step still waits for a preparation that will never happen would skip the
 /// very steps the person asked for. The reason is written into the step, so that the plan
 /// on screen says why it does not wait.

@@ -7,7 +7,7 @@ import type { Frame } from "../api/frames";
 import { useI18n } from "../app/i18n";
 import { href } from "../app/router";
 import { useSession } from "../app/session";
-import { Notice, Panel, Spinner } from "../components/ui";
+import { Notice, Panel, Spinner, said } from "../components/ui";
 import { parseCommand } from "../viewer/commands";
 import { Viewer as MolViewer } from "../viewer/plugin";
 import { presets, representations } from "../viewer/representations";
@@ -150,7 +150,7 @@ export function Viewer({ job }: { job: number | null }) {
         </div>
       </div>
 
-      {error ? <Notice kind="error">{String(error)}</Notice> : null}
+      {error ? <Notice kind="error">{said(error)}</Notice> : null}
 
       <Panel>
         <div className="row" style={{ marginBottom: 10 }}>

@@ -42,7 +42,7 @@ const detail: WorkflowDetail = {
       id: "prepare",
       kind: "build",
       state: "skipped",
-      why: "this build has no build",
+      why: "The control plane does not build systems.",
     }),
     step({
       id: "rank",
@@ -96,7 +96,7 @@ describe("workflow runs", () => {
     show("one");
     expect(await screen.findByText("What did not run, and why")).toBeVisible();
     // Twice on purpose: beside the step, and again in the list of what did not run.
-    expect(screen.getAllByText(/this build has no build/)).toHaveLength(2);
+    expect(screen.getAllByText(/does not build systems/)).toHaveLength(2);
     expect(screen.getAllByText(/will not finish/)).toHaveLength(2);
   });
 
@@ -130,7 +130,7 @@ describe("starting a workflow", () => {
         {
           ...step({ id: "rank", kind: "run" }),
           step: "rank",
-          blocked: "this build has no mmpbsa",
+          blocked: "This build has no mmpbsa.",
           needs: ["mmpbsa"],
         },
       ],

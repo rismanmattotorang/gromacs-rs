@@ -97,8 +97,9 @@ fn checks_of(job: &Job) -> ManifestChecks {
         Some(error) => format!("the program failed: {error}"),
     };
     ManifestChecks {
-        mdp_validation: "not run here: this build is given a run input file, not the \
-                         settings that made it"
+        mdp_validation: "not run here: the control plane is given a run input file, not \
+                         the settings that made it. `gmx grompp` checked them when it \
+                         made the file"
             .to_owned(),
         structure: "not run here: the structure is inside the run input file".to_owned(),
         post_run,

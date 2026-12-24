@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useI18n } from "../app/i18n";
 import { href } from "../app/router";
 import { useSession } from "../app/session";
-import { bytes, Notice, Panel, Spinner } from "../components/ui";
+import { bytes, Notice, Panel, Spinner, said } from "../components/ui";
 
 export function Submit() {
   const { t } = useI18n();
@@ -47,7 +47,7 @@ export function Submit() {
     <>
       <h1>{t("submit.title")}</h1>
       <Panel>
-        {error ? <Notice kind="error">{String(error)}</Notice> : null}
+        {error ? <Notice kind="error">{said(error)}</Notice> : null}
         <label className="field">
           <span>{t("submit.file")}</span>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: the input inside keeps it reachable */}

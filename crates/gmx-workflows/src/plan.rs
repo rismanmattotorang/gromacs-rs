@@ -250,7 +250,24 @@ fn blocked_by(step: &Step, abilities: &Abilities) -> Option<String> {
     if missing.is_empty() {
         return None;
     }
-    Some(format!("this build has no {}", missing.join(", no ")))
+    Some(missing.iter().map(|name| why_missing(name)).collect::<Vec<_>>().join(" "))
+}
+
+/// Why one missing ability stops a step, in words that say who cannot do it.
+///
+/// "This build has no `grompp`" would be false: `gmx grompp` is in this repository and is
+/// checked against upstream. What has no `grompp` is the *control plane*, which is given
+/// run input files and does not make them. A message that blames the whole build for a
+/// limit of one program sends people looking for something that is already there.
+fn why_missing(name: &str) -> String {
+    match name {
+        "grompp" => "The control plane does not make run input files. Prepare one with                      `gmx grompp` and give it to this step."
+            .to_owned(),
+        "build" => "The control plane does not build systems. Build it with `gmx` or                     another tool and give this step its files."
+            .to_owned(),
+        "mdrun" => "This build cannot run molecular dynamics, which should not happen.".to_owned(),
+        other => format!("This build has no {other}."),
+    }
 }
 
 /// What a kind of step needs of a build, by the name an ability goes by.
@@ -427,10 +444,14 @@ needs = ["mbar"]
     fn a_step_this_build_cannot_run_says_so_and_the_rest_still_can() {
         let plan = plan(&pack(), &Answers::new(), &Abilities::of_this_build()).expect("a plan");
         let last = plan.steps.iter().find(|s| s.step == "free-energy").expect("the analysis");
-        assert_eq!(last.blocked.as_deref(), Some("this build has no mbar"));
+        assert_eq!(last.blocked.as_deref(), Some("This build has no mbar."));
         // Nothing here makes a run input file, which the pack never had to say.
         let prepare = plan.steps.iter().find(|s| s.step == "prepare").expect("the preparation");
-        assert_eq!(prepare.blocked.as_deref(), Some("this build has no grompp"));
+        // Not "this build has no grompp": `gmx grompp` is in this repository. What does
+        // not make run input files is the control plane.
+        let said = prepare.blocked.as_deref().unwrap_or_default();
+        assert!(said.starts_with("The control plane does not make run input files"), "{said}");
+        assert!(said.contains("`gmx grompp`"), "{said}");
         assert_eq!(plan.missing, ["grompp", "mbar"]);
         assert_eq!(plan.runnable(), plan.steps.len() - 2);
     }

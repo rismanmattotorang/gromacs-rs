@@ -11,7 +11,7 @@ import type { Job, ObservedTerm } from "../api/types";
 import { useI18n } from "../app/i18n";
 import { useSession } from "../app/session";
 import { XYChart } from "../charts/XYChart";
-import { Notice, Panel, Spinner } from "../components/ui";
+import { Notice, Panel, Spinner, said } from "../components/ui";
 
 /** What one run brought to the comparison. */
 interface Side {
@@ -100,7 +100,7 @@ export function Compare() {
         )
         .catch((cause: unknown) =>
           setSides((all) =>
-            all.map((side) => (side.job.id === job.id ? { ...side, error: String(cause) } : side)),
+            all.map((side) => (side.job.id === job.id ? { ...side, error: said(cause) } : side)),
           ),
         );
     }
@@ -114,7 +114,7 @@ export function Compare() {
     return (
       <>
         <h1>{t("nav.compare")}</h1>
-        <Notice kind="error">{String(error)}</Notice>
+        <Notice kind="error">{said(error)}</Notice>
       </>
     );
   }

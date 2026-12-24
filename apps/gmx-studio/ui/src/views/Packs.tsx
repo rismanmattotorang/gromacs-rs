@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PackParameter, WorkflowPack, WorkflowPlan } from "../api/types";
 import { useI18n } from "../app/i18n";
 import { useSession } from "../app/session";
-import { Notice, Panel, Spinner } from "../components/ui";
+import { Notice, Panel, Spinner, said } from "../components/ui";
 import { StartWorkflow } from "./StartWorkflow";
 
 export function Packs() {
@@ -37,7 +37,7 @@ export function Packs() {
     return (
       <>
         <h1>{t("nav.packs")}</h1>
-        <Notice kind="error">{String(error)}</Notice>
+        <Notice kind="error">{said(error)}</Notice>
       </>
     );
   }
@@ -130,7 +130,7 @@ function Wizard({ pack, onBack }: { pack: WorkflowPack; onBack: () => void }) {
         setWorking(false);
       })
       .catch((cause: unknown) => {
-        setProblem(String(cause));
+        setProblem(said(cause));
         setWorking(false);
       });
   }, [client, pack.id, answers]);

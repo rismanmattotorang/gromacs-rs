@@ -135,8 +135,9 @@ scene (§4.4 of the specification).
   `GET /v1/workflows` and `GET /v1/workflows/{id}` read it; both move it along first, so
   what is listed is what is true now. There is no separate event stream for a workflow:
   its steps are jobs, and a job's events are already served.
-* **What a workflow here can actually run.** This build has no `grompp`, so it makes no
-  run input files. A step that is to run must be given one by hash; a step with no file is
+* **What a workflow here can actually run.** The control plane makes no run input files:
+  `gmx grompp` is a command-line program of this repository, checked against upstream, but
+  the server does not run it. A step that is to run must be given one by hash; a step with no file is
   written down as not run, with that reason, and so is everything after it. A step a file
   *was* given for does not wait for the steps that would have made that file, and says so
   on the page — which is the real way this is used: the preparation was done elsewhere and
@@ -145,9 +146,9 @@ scene (§4.4 of the specification).
   steps now say plainly that this build cannot do them, instead of looking runnable.
 * **The manifest** (4-4) is `gmx_control::manifest`, §7.1 of the specification, at
   `GET /v1/jobs/{id}/manifest`. Every file is named by its BLAKE3; the manifest is itself
-  put into the store, so it has a hash like everything else. Fields this build cannot fill
-  say so in words — `mdp_validation` is `"not run here: this build is given a run input
-  file, not the settings that made it"` — because a field left out reads as a check that
+  put into the store, so it has a hash like everything else. Fields that cannot be filled here
+  say so in words — `mdp_validation` says the control plane was given a run input file and
+  not the settings that made it — because a field left out reads as a check that
   passed. `ns_per_day` is `null` unless something measured it. `POST /v1/jobs` with
   `{manifest}` runs it again: the same bytes, or a refusal naming the hash that is
   missing. That is `A4`, reproduction from provenance, and it is tested as a round trip.

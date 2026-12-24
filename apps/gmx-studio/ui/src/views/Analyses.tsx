@@ -12,7 +12,7 @@ import { useI18n } from "../app/i18n";
 import { useSession } from "../app/session";
 import { download, downloadPng, fileName, svgOf, toCsv } from "../charts/export";
 import { XYChart } from "../charts/XYChart";
-import { Notice, Panel, Spinner } from "../components/ui";
+import { Notice, Panel, Spinner, said } from "../components/ui";
 
 /** What the form holds while the person fills it in. */
 interface Ask {
@@ -123,7 +123,7 @@ export function Analyses({ job }: { job?: number | null } = {}) {
     return (
       <>
         <h1>{t("nav.analyses")}</h1>
-        <Notice kind="error">{String(error)}</Notice>
+        <Notice kind="error">{said(error)}</Notice>
       </>
     );
   }
@@ -245,7 +245,7 @@ export function Analyses({ job }: { job?: number | null } = {}) {
             {busy ? t("analyses.measuring") : t("analyses.measure")}
           </button>
         </div>
-        {error ? <Notice kind="error">{String(error)}</Notice> : null}
+        {error ? <Notice kind="error">{said(error)}</Notice> : null}
       </Panel>
 
       {answer && (
