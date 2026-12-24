@@ -14,6 +14,11 @@ fn upstream(path: &str) -> PathBuf {
 
 #[test]
 fn structures_are_changed() {
+    // The force fields and the peptide are files of GROMACS.
+    if !upstream("share/top").is_dir() {
+        assert!(std::env::var_os("GMX_ORACLE_REQUIRED").is_none(), "GROMACS is not fetched");
+        return;
+    }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("editconf");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
