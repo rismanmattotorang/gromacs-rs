@@ -10,7 +10,7 @@
 //! * [`system`] — the per-atom properties a selection is evaluated over.
 //! * [`lex`] — words, numbers and punctuation, each with its position in the text.
 //! * [`ast`] — the shape of a parsed selection.
-//! * [`parse`] — a Pratt parser over the tokens.
+//! * [`mod@parse`] — a Pratt parser over the tokens.
 //! * [`eval`] — the evaluator: an expression and a system give a set of atoms.
 //! * [`vocabulary`] — every keyword, for completion and for documentation.
 //!

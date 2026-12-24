@@ -8,7 +8,8 @@
 //! Nothing here runs anything; `gmx-control` does that.
 //!
 //! * [`pack`] — the format, and its checks.
-//! * [`plan`] — answers, defaults, and the plan.
+//! * [`mod@plan`] — answers, defaults, and the plan.
+//! * [`progress`] — where each step of a plan stands, as plain data.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
