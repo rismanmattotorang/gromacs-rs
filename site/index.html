@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gromacs-rs: molecular dynamics, checked bit for bit</title>
+<meta name="description" content="gromacs-rs is an open-source Rust port of the GROMACS molecular dynamics engine. Every ported part is tested against the original C++ code.">
+<link rel="canonical" href="https://rismanmattotorang.github.io/gromacs-rs/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="gromacs-rs">
+<meta property="og:title" content="gromacs-rs: molecular dynamics, checked bit for bit">
+<meta property="og:description" content="An open-source Rust port of GROMACS. Every ported part is tested against the original C++ code.">
+<meta property="og:url" content="https://rismanmattotorang.github.io/gromacs-rs/">
+<meta property="og:image" content="https://rismanmattotorang.github.io/gromacs-rs/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="gromacs-rs: molecular dynamics, checked bit for bit">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="gromacs-rs: molecular dynamics, checked bit for bit">
+<meta name="twitter:description" content="An open-source Rust port of GROMACS. Every ported part is tested against the original C++ code.">
+<meta name="twitter:image" content="https://rismanmattotorang.github.io/gromacs-rs/img/og.png">
+<meta name="theme-color" content="#f7f9fd" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" href="img/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<link rel="preload" href="fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<script>
+/* Runs before the first paint so that a saved theme does not flash. */
+(function(d){d.classList.add('js');try{var t=localStorage.getItem('theme');if(t==='light'||t==='dark')d.dataset.theme=t}catch(e){}})(document.documentElement);
+</script>
+<link rel="stylesheet" href="css/site.css">
+<script src="js/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header" id="top">
+  <div class="wrap bar">
+    <a class="brand" href="#top"><img src="img/logo.svg" width="32" height="32" alt=""><span>gromacs-rs</span></a>
+    <button class="icon-btn menu-btn" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <nav id="nav" aria-label="Main">
+      <ul>
+        <li><a href="#overview">Overview</a></li>
+        <li><a href="#architecture">Architecture</a></li>
+        <li><a href="#results">Results</a></li>
+        <li><a href="#status">Status</a></li>
+        <li><a href="#resources">Docs</a></li>
+        <li><a href="paper/gromacs-rs.pdf">Paper</a></li>
+        <li><a class="btn btn-small" href="https://github.com/rismanmattotorang/gromacs-rs">GitHub</a></li>
+      </ul>
+    </nav>
+    <button class="icon-btn theme-btn" type="button" aria-label="Switch between light and dark theme">
+      <svg class="i moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>
+      <svg class="i sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <h1 id="hero-title">Molecular dynamics, checked bit for bit.</h1>
+      <p class="lead">gromacs-rs is a Rust port of GROMACS, the program scientists use to simulate how molecules move. Each part we port is tested against the original C++ code.</p>
+      <div class="cta">
+        <a class="btn" href="#quick-start">Get started</a>
+        <a class="btn btn-ghost" href="paper/gromacs-rs.pdf">Read the paper</a>
+      </div>
+      <p class="hero-note"><span class="badge badge-warn">Pre-release</span> Open source, version 0.1.0. Not yet a replacement for GROMACS.</p>
+    </div>
+    <figure class="terminal" aria-labelledby="term-cap">
+      <pre tabindex="0"><code><span class="c"># 5,184 atoms of water: one thread, then four</span>
+<span class="p">$</span> gmx mdrun -s water.tpr -nsteps 200 <span class="nw">-nt 1</span> -deffnm one
+<span class="o">Finished at step 200</span>
+<span class="p">$</span> gmx mdrun -s water.tpr -nsteps 200 <span class="nw">-nt 4</span> -deffnm four
+<span class="o">Finished at step 200</span>
+
+<span class="p">$</span> sha256sum one.trr four.trr
+<mark>c5799f6a313c3c85</mark><span class="o">…75e8c2</span>  one.trr
+<mark>c5799f6a313c3c85</mark><span class="o">…75e8c2</span>  four.trr</code></pre>
+      <figcaption id="term-cap">A real run, output shortened. Four threads write the same trajectory file as one, byte for byte.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="problem" aria-labelledby="problem-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="problem-title">A trusted engine that is hard to change safely</h2>
+      <p>Simulating molecules is routine work in drug discovery and materials design. GROMACS is among the fastest and most widely used programs for it. Three decades of careful work now carry a structural cost.</p>
+    </div>
+    <dl class="facts">
+      <div><dt>868,000 lines</dt><dd>of C, C++, CUDA and OpenCL, tests included. Memory and thread safety depend on review, not on the compiler.</dd></div>
+      <div><dt>Up to 4 copies</dt><dd>of each graphics card kernel: CUDA, HIP, SYCL and OpenCL. A fix in one has to be repeated in the others.</dd></div>
+      <div><dt>Ordered by hand</dt><dd>What runs when, and on which device, is encoded in flags and synchronisers that developers keep consistent themselves.</dd></div>
+      <div><dt>Files as a risk</dt><dd>The GROMACS documentation tells users to treat run input files from outside “with the same caution as an executable”.</dd></div>
+    </dl>
+    <p class="after">Rewriting it is risky too. A new engine can look right and still be subtly wrong. No existing Rust engine approaches the scope of GROMACS, so there was nothing to start from. <span class="src">Source: paper, sections I to III</span></p>
+  </div>
+</section>
+
+<section id="overview" class="alt" aria-labelledby="overview-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="overview-title">Keep the physics. Replace what is underneath.</h2>
+      <p>gromacs-rs keeps the algorithms, file formats and numerical behaviour of GROMACS 2027, and rebuilds the engineering in Rust.</p>
+    </div>
+    <div class="ideas">
+      <article>
+        <svg class="i big" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16M9 4v16M15 4v16M19 4v16"/><path d="M9 9h6M9 15h6" class="accent"/></svg>
+        <h3>The original is the judge</h3>
+        <p>We build the C++ GROMACS from source and call it next to the Rust code, on the same inputs. Where exact agreement is possible, every bit has to match.</p>
+      </article>
+      <article>
+        <svg class="i big" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h10M4 19h7"/><path d="m15 17 2.5 2.5L22 14" class="accent"/></svg>
+        <h3>Design rules come from proofs</h3>
+        <p>The paper proves thirteen propositions and one theorem. They settle what must be exact, what may differ, and by how much. Fourteen design rules follow from them.</p>
+      </article>
+      <article>
+        <svg class="i big" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6Z"/><path d="m8.8 12 2.2 2.2 4.2-4.4" class="accent"/></svg>
+        <h3>The compiler guards the code</h3>
+        <p>Rust rules out whole classes of memory and threading errors before a program runs. Code that steps outside those guarantees is confined to six named crates.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="features" aria-labelledby="features-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="features-title">What works today</h2>
+      <p>Everything here is in the repository now. Planned work is listed separately under <a href="#status">status</a>.</p>
+    </div>
+
+    <h3 class="group">Prepare and run</h3>
+    <div class="cards">
+      <article class="card"><h4>Commands you already know</h4><p>Your GROMACS habits carry over.</p><p class="more">Seven <code>gmx</code> commands with the names and options of the original: <code>pdb2gmx</code>, <code>editconf</code>, <code>solvate</code>, <code>insert-molecules</code>, <code>genion</code>, <code>grompp</code> and <code>mdrun</code>.</p></article>
+      <article class="card"><h4>The same files</h4><p>Move between both programs.</p><p class="more">Reads and writes TPR, XTC, TRR, EDR, CPT, GRO, G96 and PDB files. Written files are compared with those of GROMACS byte for byte.</p></article>
+      <article class="card"><h4>A broad set of methods</h4><p>More than a toy integrator.</p><p class="more">Five integrators, three energy minimisers, PME electrostatics, constraints, temperature and pressure coupling, pulling, and free-energy perturbation.</p></article>
+    </div>
+
+    <h3 class="group">Trust the result</h3>
+    <div class="cards">
+      <article class="card"><h4>Threads do not change the answer</h4><p>Repeat a run on another processor count.</p><p class="more">On the CPU, one thread and many give the same bits. There is no slower “reproducible mode” to remember.</p></article>
+      <article class="card"><h4>A ledger of every ported part</h4><p>See where each file came from.</p><p class="more"><a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/PORTING.toml">PORTING.toml</a> maps 174 items to their C++ source, their tolerance and their tests. All 174 are marked verified.</p></article>
+      <article class="card"><h4>Findings, written down</h4><p>Porting is also an audit.</p><p class="more">172 numbered <a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/docs/findings.md">findings</a> describe odd or undefined behaviour met on the way. The GROMACS developers have not confirmed them.</p></article>
+    </div>
+
+    <h3 class="group">Watch and control</h3>
+    <div class="cards">
+      <article class="card"><h4>Studio, for browser and desktop</h4><p>See a run while it happens.</p><p class="more">Live energies, a 3D molecule viewer built on Mol*, eight trajectory analyses, and a report for every run.</p></article>
+      <article class="card"><h4>One local control server</h4><p>Start, stop and branch runs.</p><p class="more">It accepts connections from your own machine only, and using it needs a token. The terminal console and Studio use the same interface.</p></article>
+      <article class="card"><h4>A record for each run</h4><p>Know exactly what produced a result.</p><p class="more">A manifest names every input and output by its hash. You can submit a run again from the manifest alone.</p></article>
+    </div>
+
+    <div class="shots">
+      <figure>
+        <img src="img/studio-viewer-1400.webp" srcset="img/studio-viewer-700.webp 700w, img/studio-viewer-1400.webp 1400w" sizes="(min-width: 900px) 570px, 92vw" width="1400" height="900" loading="lazy" decoding="async" alt="The Studio viewer: a small peptide drawn as balls and sticks, buttons for other drawing styles, a command line, and a slider for the 48 frames of the run.">
+        <figcaption>The viewer plays the trajectory and takes selections in PyMOL’s language.</figcaption>
+      </figure>
+      <figure>
+        <img src="img/studio-analyses-1400.webp" srcset="img/studio-analyses-700.webp 700w, img/studio-analyses-1400.webp 1400w" sizes="(min-width: 900px) 570px, 92vw" width="1400" height="1126" loading="lazy" decoding="async" alt="The Studio analyses page: a line chart of the radius of gyration over 200 picoseconds, with export buttons and a list of notes on what the number means.">
+        <figcaption>Each analysis states what the number is, and what it is not.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="architecture" class="alt" aria-labelledby="arch-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="arch-title">Seven layers, one direction</h2>
+      <p>The code is split into small packages, called crates. A crate may use its own layer or those below, never those above. An automatic check enforces it.</p>
+    </div>
+    <figure class="diagram">
+      <svg class="arch-wide" viewBox="0 0 1120 532" role="img" aria-label="Seven layers from top to bottom: clients, control, intelligence, preparation, engine, kernels and substrate. All crates are built except gmx-domdec, which is in progress, and gmx-py, gmx-agent, gmx-ml and gmx-smiley, which are planned. GROMACS in C++ checks the three lowest layers."><g class="chip built"><rect x="0" y="4" width="22" height="14" rx="4"/></g><text class="lg" x="29" y="15.5" font-size="13">Built</text><g class="chip part"><rect x="120" y="4" width="22" height="14" rx="4"/></g><text class="lg" x="149" y="15.5" font-size="13">In progress</text><g class="chip plan"><rect x="240" y="4" width="22" height="14" rx="4"/></g><text class="lg" x="269" y="15.5" font-size="13">Planned</text>
+<!-- Clients --><g class="layer"><rect class="band" x="0" y="36" width="960" height="62" rx="10"/><text class="ln" x="18" y="63" font-size="15">Clients</text><text class="lk" x="18" y="81" font-size="12">L6</text><g class="chip built"><rect x="140" y="50" width="150" height="34" rx="6"/><text x="215" y="71.375" font-size="12.5">gmx-cli</text></g><g class="chip built"><rect x="298" y="50" width="150" height="34" rx="6"/><text x="373" y="71.375" font-size="12.5">gmx-tui</text></g><g class="chip built"><rect x="456" y="50" width="150" height="34" rx="6"/><text x="531" y="71.375" font-size="12.5">gmx-studio</text></g><g class="chip plan"><rect x="614" y="50" width="150" height="34" rx="6"/><text x="689" y="71.375" font-size="12.5">gmx-py</text></g></g>
+<!-- Control --><g class="layer"><rect class="band" x="0" y="108" width="960" height="62" rx="10"/><text class="ln" x="18" y="135" font-size="15">Control</text><text class="lk" x="18" y="153" font-size="12">L5</text><g class="chip built"><rect x="140" y="122" width="150" height="34" rx="6"/><text x="215" y="143.375" font-size="12.5">gmx-control</text></g><g class="chip plan"><rect x="298" y="122" width="150" height="34" rx="6"/><text x="373" y="143.375" font-size="12.5">gmx-agent</text></g></g>
+<!-- Intelligence --><g class="layer"><rect class="band" x="0" y="180" width="960" height="62" rx="10"/><text class="ln" x="18" y="207" font-size="15">Intelligence</text><text class="lk" x="18" y="225" font-size="12">L4</text><g class="chip plan"><rect x="140" y="194" width="150" height="34" rx="6"/><text x="215" y="215.375" font-size="12.5">gmx-ml</text></g><g class="chip plan"><rect x="298" y="194" width="150" height="34" rx="6"/><text x="373" y="215.375" font-size="12.5">gmx-smiley</text></g></g>
+<!-- Preparation --><g class="layer"><rect class="band" x="0" y="252" width="960" height="62" rx="10"/><text class="ln" x="18" y="279" font-size="15">Preparation</text><text class="lk" x="18" y="297" font-size="12">L3</text><g class="chip built"><rect x="140" y="266" width="150" height="34" rx="6"/><text x="215" y="287.375" font-size="12.5">gmx-prep</text></g><g class="chip built"><rect x="298" y="266" width="150" height="34" rx="6"/><text x="373" y="287.375" font-size="12.5">gmx-workflows</text></g></g>
+<!-- Engine --><g class="layer"><rect class="band" x="0" y="324" width="960" height="62" rx="10"/><text class="ln" x="18" y="351" font-size="15">Engine</text><text class="lk" x="18" y="369" font-size="12">L2</text><g class="chip built"><rect x="140" y="338" width="150" height="34" rx="6"/><text x="215" y="359.375" font-size="12.5">gmx-integrate</text></g><g class="chip built"><rect x="298" y="338" width="150" height="34" rx="6"/><text x="373" y="359.375" font-size="12.5">gmx-analysis</text></g></g>
+<!-- Kernels --><g class="layer"><rect class="band" x="0" y="396" width="960" height="62" rx="10"/><text class="ln" x="18" y="423" font-size="15">Kernels</text><text class="lk" x="18" y="441" font-size="12">L1</text><g class="chip built"><rect x="140.0" y="410" width="108.3" height="34" rx="6"/><text x="194.15" y="431.025" font-size="11.5">gmx-nbnxm</text></g><g class="chip built"><rect x="256.3" y="410" width="108.3" height="34" rx="6"/><text x="310.45" y="431.025" font-size="11.5">gmx-pme</text></g><g class="chip built"><rect x="372.6" y="410" width="108.3" height="34" rx="6"/><text x="426.75" y="431.025" font-size="11.5">gmx-bonded</text></g><g class="chip built"><rect x="488.9" y="410" width="108.3" height="34" rx="6"/><text x="543.05" y="431.025" font-size="11.5">gmx-constraints</text></g><g class="chip built"><rect x="605.1" y="410" width="108.3" height="34" rx="6"/><text x="659.25" y="431.025" font-size="11.5">gmx-fft</text></g><g class="chip built"><rect x="721.4" y="410" width="108.3" height="34" rx="6"/><text x="775.55" y="431.025" font-size="11.5">gmx-select</text></g><g class="chip part"><rect x="837.7" y="410" width="108.3" height="34" rx="6"/><text x="891.85" y="431.025" font-size="11.5">gmx-domdec</text></g></g>
+<!-- Substrate --><g class="layer"><rect class="band" x="0" y="468" width="960" height="62" rx="10"/><text class="ln" x="18" y="495" font-size="15">Substrate</text><text class="lk" x="18" y="513" font-size="12">L0</text><g class="chip built"><rect x="140.0" y="482" width="127.7" height="34" rx="6"/><text x="203.85" y="503.375" font-size="12.5">gmx-core</text></g><g class="chip built"><rect x="275.7" y="482" width="127.7" height="34" rx="6"/><text x="339.55" y="503.375" font-size="12.5">gmx-topology</text></g><g class="chip built"><rect x="411.3" y="482" width="127.7" height="34" rx="6"/><text x="475.15" y="503.375" font-size="12.5">gmx-io</text></g><g class="chip built"><rect x="547.0" y="482" width="127.7" height="34" rx="6"/><text x="610.85" y="503.375" font-size="12.5">gmx-simd</text></g><g class="chip built"><rect x="682.7" y="482" width="127.7" height="34" rx="6"/><text x="746.55" y="503.375" font-size="12.5">gmx-parallel</text></g><g class="chip built"><rect x="818.3" y="482" width="127.7" height="34" rx="6"/><text x="882.15" y="503.375" font-size="12.5">gmx-accel</text></g></g>
+<!-- GROMACS as judge --><rect class="oracle" x="1000" y="324" width="118" height="206" rx="10"/><text class="ln mid" x="1059" y="405" font-size="15">GROMACS</text><text class="ln mid" x="1059" y="424" font-size="15">in C++</text><text class="lk mid" x="1059" y="449" font-size="12">checks these</text><text class="lk mid" x="1059" y="465" font-size="12">three layers</text><path class="arrow" d="M998 355H966"/><path class="ah" d="M961 355l8-4.5v9z"/><path class="arrow" d="M998 427H966"/><path class="ah" d="M961 427l8-4.5v9z"/><path class="arrow" d="M998 499H966"/><path class="ah" d="M961 499l8-4.5v9z"/></svg>
+      <svg class="arch-narrow" viewBox="0 0 340 870" role="img" aria-label="Seven layers from top to bottom: clients, control, intelligence, preparation, engine, kernels and substrate. All crates are built except gmx-domdec, which is in progress, and gmx-py, gmx-agent, gmx-ml and gmx-smiley, which are planned. GROMACS in C++ checks the three lowest layers."><g class="chip built"><rect x="0" y="2" width="22" height="14" rx="4"/></g><text class="lg" x="29" y="13.5" font-size="12">Built</text><g class="chip part"><rect x="106" y="2" width="22" height="14" rx="4"/></g><text class="lg" x="135" y="13.5" font-size="12">In progress</text><g class="chip plan"><rect x="212" y="2" width="22" height="14" rx="4"/></g><text class="lg" x="241" y="13.5" font-size="12">Planned</text>
+<!-- Clients --><g class="layer"><rect class="band" x="0" y="30" width="340" height="110" rx="10"/><text class="ln" x="12" y="50" font-size="14">Clients</text><text class="lk end" x="328" y="50" font-size="12">L6</text><g class="chip built"><rect x="10" y="60" width="157" height="31" rx="6"/><text x="88.5" y="79.875" font-size="12.5">gmx-cli</text></g><g class="chip built"><rect x="173" y="60" width="157" height="31" rx="6"/><text x="251.5" y="79.875" font-size="12.5">gmx-tui</text></g><g class="chip built"><rect x="10" y="98" width="157" height="31" rx="6"/><text x="88.5" y="117.875" font-size="12.5">gmx-studio</text></g><g class="chip plan"><rect x="173" y="98" width="157" height="31" rx="6"/><text x="251.5" y="117.875" font-size="12.5">gmx-py</text></g></g>
+<!-- Control --><g class="layer"><rect class="band" x="0" y="148" width="340" height="72" rx="10"/><text class="ln" x="12" y="168" font-size="14">Control</text><text class="lk end" x="328" y="168" font-size="12">L5</text><g class="chip built"><rect x="10" y="178" width="157" height="31" rx="6"/><text x="88.5" y="197.875" font-size="12.5">gmx-control</text></g><g class="chip plan"><rect x="173" y="178" width="157" height="31" rx="6"/><text x="251.5" y="197.875" font-size="12.5">gmx-agent</text></g></g>
+<!-- Intelligence --><g class="layer"><rect class="band" x="0" y="228" width="340" height="72" rx="10"/><text class="ln" x="12" y="248" font-size="14">Intelligence</text><text class="lk end" x="328" y="248" font-size="12">L4</text><g class="chip plan"><rect x="10" y="258" width="157" height="31" rx="6"/><text x="88.5" y="277.875" font-size="12.5">gmx-ml</text></g><g class="chip plan"><rect x="173" y="258" width="157" height="31" rx="6"/><text x="251.5" y="277.875" font-size="12.5">gmx-smiley</text></g></g>
+<!-- Preparation --><g class="layer"><rect class="band" x="0" y="308" width="340" height="72" rx="10"/><text class="ln" x="12" y="328" font-size="14">Preparation</text><text class="lk end" x="328" y="328" font-size="12">L3</text><g class="chip built"><rect x="10" y="338" width="157" height="31" rx="6"/><text x="88.5" y="357.875" font-size="12.5">gmx-prep</text></g><g class="chip built"><rect x="173" y="338" width="157" height="31" rx="6"/><text x="251.5" y="357.875" font-size="12.5">gmx-workflows</text></g></g>
+<!-- Engine --><g class="layer"><rect class="band" x="0" y="388" width="340" height="72" rx="10"/><text class="ln" x="12" y="408" font-size="14">Engine</text><text class="lk end" x="328" y="408" font-size="12">L2</text><g class="chip built"><rect x="10" y="418" width="157" height="31" rx="6"/><text x="88.5" y="437.875" font-size="12.5">gmx-integrate</text></g><g class="chip built"><rect x="173" y="418" width="157" height="31" rx="6"/><text x="251.5" y="437.875" font-size="12.5">gmx-analysis</text></g></g>
+<!-- Kernels --><g class="layer"><rect class="band" x="0" y="468" width="340" height="186" rx="10"/><text class="ln" x="12" y="488" font-size="14">Kernels</text><text class="lk end" x="328" y="488" font-size="12">L1</text><g class="chip built"><rect x="10" y="498" width="157" height="31" rx="6"/><text x="88.5" y="517.875" font-size="12.5">gmx-nbnxm</text></g><g class="chip built"><rect x="173" y="498" width="157" height="31" rx="6"/><text x="251.5" y="517.875" font-size="12.5">gmx-pme</text></g><g class="chip built"><rect x="10" y="536" width="157" height="31" rx="6"/><text x="88.5" y="555.875" font-size="12.5">gmx-bonded</text></g><g class="chip built"><rect x="173" y="536" width="157" height="31" rx="6"/><text x="251.5" y="555.875" font-size="12.5">gmx-constraints</text></g><g class="chip built"><rect x="10" y="574" width="157" height="31" rx="6"/><text x="88.5" y="593.875" font-size="12.5">gmx-fft</text></g><g class="chip built"><rect x="173" y="574" width="157" height="31" rx="6"/><text x="251.5" y="593.875" font-size="12.5">gmx-select</text></g><g class="chip part"><rect x="10" y="612" width="157" height="31" rx="6"/><text x="88.5" y="631.875" font-size="12.5">gmx-domdec</text></g></g>
+<!-- Substrate --><g class="layer"><rect class="band" x="0" y="662" width="340" height="148" rx="10"/><text class="ln" x="12" y="682" font-size="14">Substrate</text><text class="lk end" x="328" y="682" font-size="12">L0</text><g class="chip built"><rect x="10" y="692" width="157" height="31" rx="6"/><text x="88.5" y="711.875" font-size="12.5">gmx-core</text></g><g class="chip built"><rect x="173" y="692" width="157" height="31" rx="6"/><text x="251.5" y="711.875" font-size="12.5">gmx-topology</text></g><g class="chip built"><rect x="10" y="730" width="157" height="31" rx="6"/><text x="88.5" y="749.875" font-size="12.5">gmx-io</text></g><g class="chip built"><rect x="173" y="730" width="157" height="31" rx="6"/><text x="251.5" y="749.875" font-size="12.5">gmx-simd</text></g><g class="chip built"><rect x="10" y="768" width="157" height="31" rx="6"/><text x="88.5" y="787.875" font-size="12.5">gmx-parallel</text></g><g class="chip built"><rect x="173" y="768" width="157" height="31" rx="6"/><text x="251.5" y="787.875" font-size="12.5">gmx-accel</text></g></g><g><rect class="oracle" x="0" y="818" width="340" height="50" rx="10"/><text class="ln mid" x="170" y="839" font-size="14">GROMACS in C++</text><text class="lk mid" x="170" y="857" font-size="12">checks Engine, Kernels and Substrate</text></g></svg>
+      <figcaption>Layers and crates. The three lowest layers carry the numerical contract with GROMACS and contain no network or interface code.</figcaption>
+    </figure>
+    <dl class="layers">
+      <div><dt>Clients</dt><dd>What people touch: the <code>gmx</code> command, a terminal console and Studio. Python bindings are planned.</dd></div>
+      <div><dt>Control</dt><dd><code>gmx-control</code> stores jobs, streams events and keeps files by hash. <code>gmx-agent</code>, a tool interface for AI agents with fixed budgets, is planned.</dd></div>
+      <div><dt>Intelligence</dt><dd>Planned. <code>gmx-ml</code> for learned potentials inside the engine, <code>gmx-smiley</code> for language models that run locally.</dd></div>
+      <div><dt>Preparation</dt><dd><code>gmx-prep</code> turns a structure into a run input file. <code>gmx-workflows</code> describes multi-step studies as packs.</dd></div>
+      <div><dt>Engine</dt><dd><code>gmx-integrate</code> holds the step loop, coupling and energy output. <code>gmx-analysis</code> measures trajectories.</dd></div>
+      <div><dt>Kernels</dt><dd>The physics: short-range forces, long-range electrostatics, bonds, constraints and Fourier transforms. <code>gmx-domdec</code>, for runs across several ranks, is in progress.</dd></div>
+      <div><dt>Substrate</dt><dd>Units, random numbers, periodic boxes, topologies, file formats, threads, vector instructions and access to graphics cards.</dd></div>
+    </dl>
+    <p class="after">The diagram follows the repository. The paper also plans separate crates for the task graph, force providers, message passing, GPU kernels and foreign libraries, which do not exist yet.</p>
+  </div>
+</section>
+
+<section id="how" aria-labelledby="how-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="how-title">From a structure to a trajectory</h2>
+      <p>The path is the one GROMACS users know. Each step reads files and writes files, so you can enter or leave at any point.</p>
+    </div>
+    <div class="how-grid">
+      <ol class="steps">
+        <li><h3>Describe the molecule</h3><p><code>gmx pdb2gmx</code> reads a protein structure, adds hydrogens and writes a topology: which atoms exist and how they are bonded.</p></li>
+        <li><h3>Build its surroundings</h3><p><code>editconf</code>, <code>solvate</code> and <code>genion</code> set the box, fill it with water and add ions.</p></li>
+        <li><h3>Combine it with your settings</h3><p><code>gmx grompp</code> checks the parameters and writes one run input file, the TPR.</p></li>
+        <li><h3>Run the simulation</h3><p><code>gmx mdrun</code> computes forces and moves the atoms, step after step. Interrupted runs continue from a checkpoint.</p></li>
+        <li><h3>Read the result</h3><p>Trajectory, energies and log are GROMACS files. Open them in Studio or in the tools you already use.</p></li>
+      </ol>
+      <figure class="diagram step-fig">
+        <svg class="step-svg" viewBox="-14 0 372 424" role="img" aria-label="One simulation step: find neighbours, read positions, compute short-range, long-range, bonded and extra forces side by side, add them up, move the atoms, write output, and repeat."><g class="node "><rect x="80" y="2" width="200" height="50" rx="8"/><text x="180" y="23" font-size="13">Find neighbours</text><text class="lk mid" x="180" y="40" font-size="11.5">every few steps</text></g><path class="arrow" d="M180 52V69"/><path class="ah" d="M180 75l-4.5-8h9z"/><g class="node "><rect x="80" y="76" width="200" height="36" rx="8"/><text x="180" y="98.5" font-size="13">Atom positions</text></g><path class="arrow" d="M180 112V128M44 128H314"/><path class="arrow" d="M44 128V143"/><path class="ah" d="M44 149l-4.5-8h9z"/><g class="node force"><rect x="2" y="150" width="84" height="50" rx="8"/><text x="44" y="171" font-size="13">Short range</text><text class="lk mid" x="44" y="188" font-size="11.5">pair kernel</text></g><path class="arrow" d="M44 200V216"/><path class="arrow" d="M134 128V143"/><path class="ah" d="M134 149l-4.5-8h9z"/><g class="node force"><rect x="92" y="150" width="84" height="50" rx="8"/><text x="134" y="171" font-size="13">Long range</text><text class="lk mid" x="134" y="188" font-size="11.5">PME mesh</text></g><path class="arrow" d="M134 200V216"/><path class="arrow" d="M224 128V143"/><path class="ah" d="M224 149l-4.5-8h9z"/><g class="node force"><rect x="182" y="150" width="84" height="50" rx="8"/><text x="224" y="171" font-size="13">Bonded</text><text class="lk mid" x="224" y="188" font-size="11.5">bonds, angles</text></g><path class="arrow" d="M224 200V216"/><path class="arrow" d="M314 128V143"/><path class="ah" d="M314 149l-4.5-8h9z"/><g class="node force"><rect x="272" y="150" width="84" height="50" rx="8"/><text x="314" y="171" font-size="13">Extra</text><text class="lk mid" x="314" y="188" font-size="11.5">pull, fields</text></g><path class="arrow" d="M314 200V216"/><path class="arrow" d="M44 216H314"/><path class="arrow" d="M180 216V231"/><path class="ah" d="M180 237l-4.5-8h9z"/><g class="node "><rect x="80" y="238" width="200" height="36" rx="8"/><text x="180" y="260.5" font-size="13">Add up the forces</text></g><path class="arrow" d="M180 274V291"/><path class="ah" d="M180 297l-4.5-8h9z"/><g class="node "><rect x="80" y="298" width="200" height="50" rx="8"/><text x="180" y="319" font-size="13">Move the atoms</text><text class="lk mid" x="180" y="336" font-size="11.5">constraints, coupling</text></g><path class="arrow" d="M180 348V365"/><path class="ah" d="M180 371l-4.5-8h9z"/><g class="node "><rect x="80" y="372" width="200" height="50" rx="8"/><text x="180" y="393" font-size="13">Write output</text><text class="lk mid" x="180" y="410" font-size="11.5">energies, trajectory</text></g><path class="arrow dash" d="M80 323H-12V27H71"/><path class="ah" d="M79 27l-8-4.5v9z"/><text class="lk" x="-6" y="292" font-size="11.5">next step</text></svg>
+        <figcaption>Inside one step. The force tasks read the same positions and add up their results at the end.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="deep-dive" class="alt" aria-labelledby="deep-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="deep-title">Technical deep dive</h2>
+      <p>For readers who want the reasoning. The paper has the full statements and proofs.</p>
+    </div>
+    <div class="acc">
+      <details open>
+        <summary>How is a port checked?</summary>
+        <div>
+          <p>A small C interface wraps one GROMACS function at a time. Tests call it and the Rust version with the same random inputs, then compare. Some comparisons can be exact and some cannot, so each has a class.</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Tolerance classes">
+          <table>
+            <thead><tr><th scope="col">Class</th><th scope="col">What is compared</th><th scope="col">Has to be</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">T0</th><td>File contents, random numbers, grid sizes, single functions</td><td>Equal in every bit</td></tr>
+              <tr><th scope="row">T1</th><td>Forces on all atoms, one step</td><td>Within 5&nbsp;×&nbsp;10<sup>−6</sup>, relative RMS</td></tr>
+              <tr><th scope="row">T2</th><td>Energies and virial, whole system</td><td>Within 10<sup>−5</sup> of the largest term; 10<sup>−4</sup> for PME mesh energy</td></tr>
+              <tr><th scope="row">T3</th><td>Positions in a short run</td><td>Within 10<sup>−6</sup>&nbsp;nm up to 20 steps (5&nbsp;×&nbsp;10<sup>−6</sup> with SHAKE)</td></tr>
+              <tr><th scope="row">T4</th><td>Averages over long runs</td><td>Statistically equivalent</td></tr>
+              <tr><th scope="row">T5</th><td>Energy drift</td><td>No worse than GROMACS, within error</td></tr>
+            </tbody>
+          </table>
+          </div>
+          <p>Tests must also be able to fail. Many units are broken on purpose to see whether a test notices. <span class="src">Source: SPECS.md §13.2, docs/tolerance-calibration.md</span></p>
+        </div>
+      </details>
+      <details>
+        <summary>Which algorithms are implemented?</summary>
+        <div>
+          <p>The short-range forces use the cluster pair lists of GROMACS. Long-range forces use particle-mesh Ewald (PME), with plain Ewald sums as an independent check. Bonds are held by SETTLE, LINCS and SHAKE.</p>
+          <p>Motion follows leap-frog, two forms of velocity Verlet, stochastic or Brownian dynamics. Minimisation uses steepest descent, conjugate gradients or L-BFGS.</p>
+          <p>Integrator structure matters. Proposition 2 of the paper shows why the kick and drift parts must stay separate, so the port keeps them where GROMACS has them. <span class="src">Source: docs/parity.md; paper, section IV</span></p>
+        </div>
+      </details>
+      <details>
+        <summary>Why do threads not change the result?</summary>
+        <div>
+          <p>Computers round after each addition, so the order of a sum changes its last digits. The port divides work by the size of the system and never by the number of threads. Partial sums are always added in the same order.</p>
+          <p>Random numbers are keyed by the seed, the step and the atom, so they do not depend on the layout either. Both rules rest on proofs in the paper (Propositions 6 and 7).</p>
+          <p>The limit: results on a graphics card depend on the order in which the card adds, and are not reproducible to the last bit. <span class="src">Source: ADR 0010, ADR 0012</span></p>
+        </div>
+      </details>
+      <details>
+        <summary>What are the trade-offs?</summary>
+        <div>
+          <p><strong>Parity first, repair second.</strong> Where GROMACS has a defined result, the port reproduces it, quirks included. Where the original is undefined, the port defines and documents a result.</p>
+          <p><strong>Correct before fast.</strong> A plain reference path stays in the code as the check for every faster one. That costs code, and the engine is still slower than GROMACS.</p>
+          <p><strong>Some limits are mathematical.</strong> Two programs that differ only in rounding drift apart. In liquid water, GROMACS builds diverge from each other by a factor of <em>e</em> about every 33 steps. Beyond some 200 steps, only statistics can compare them. <span class="src">Source: docs/tolerance-calibration.md; paper, Proposition 11</span></p>
+        </div>
+      </details>
+      <details>
+        <summary>How does it use the processor and graphics cards?</summary>
+        <div>
+          <p>On the CPU, the program picks 256-bit or 512-bit vector kernels when it starts, and shares work among threads.</p>
+          <p>On graphics cards, each kernel is written once in WGSL and reaches the card through Vulkan or Metal. Short-range forces, PME, bonded forces, constraints and the update can all run there.</p>
+          <p><strong>Not tested on a real card.</strong> So far the kernels have run only on a software device, which shows correct numbers and says nothing about speed. The CPU stays the default. <span class="src">Source: docs/gpu-testing.md, ADR 0012</span></p>
+        </div>
+      </details>
+      <details>
+        <summary>What about security?</summary>
+        <div>
+          <p>File readers are written in Rust and exercised with random damaged input by 13 fuzz targets. The 24-hour fuzzing run that the release gate asks for is still open.</p>
+          <p>The control server refuses addresses that other machines can reach, because it has no encryption yet. Clients send files, never paths, so a request cannot reach files outside the server’s store. <span class="src">Source: docs/phase3-plan.md, ADR 0008, ADR 0011</span></p>
+        </div>
+      </details>
+      <details>
+        <summary>Does it scale to several machines?</summary>
+        <div>
+          <p>Not yet. A run uses one machine. Work on splitting a simulation among ranks has started: the grid of cells is chosen as GROMACS chooses it in all 213 reference cases. Moving atoms between ranks comes next. <span class="src">Source: docs/phase6-plan.md</span></p>
+        </div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section id="results" aria-labelledby="results-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="results-title">Results, including the unflattering ones</h2>
+      <p>Agreement with GROMACS is strong. Speed is not there yet.</p>
+    </div>
+
+    <div class="result">
+      <div class="result-text">
+        <h3>Agreement</h3>
+        <p>Builds of GROMACS differ slightly from each other. That spread is the fair yardstick. In 13 of 14 test systems, first-step forces from gromacs-rs are closer to the nearest GROMACS build than the GROMACS builds are to one another.</p>
+        <p>The exception is a protein in vacuum at an energy minimum. Its forces nearly cancel, so relative error loses its meaning there.</p>
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Agreement of forces">
+        <table>
+          <caption>Difference in first-step forces, relative RMS. Smaller is closer.</caption>
+          <thead><tr><th scope="col">System</th><th scope="col" class="n">GROMACS builds, largest difference</th><th scope="col" class="n">gromacs-rs to nearest build</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Water, PME</th><td class="n">1.4 × 10<sup>−6</sup></td><td class="n">4.5 × 10<sup>−7</sup></td></tr>
+            <tr><th scope="row">Peptide in water, SHAKE</th><td class="n">1.0 × 10<sup>−6</sup></td><td class="n">7.0 × 10<sup>−7</sup></td></tr>
+            <tr><th scope="row">Methanol, PME</th><td class="n">7.2 × 10<sup>−7</sup></td><td class="n">1.4 × 10<sup>−7</sup></td></tr>
+            <tr><th scope="row">Protein in vacuum, at minimum</th><td class="n">1.3 × 10<sup>−3</sup></td><td class="n">2.3 × 10<sup>−3</sup></td></tr>
+          </tbody>
+        </table>
+        <p class="src">Four of 14 systems. One thread, Linux x86-64. All rows: <a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/docs/tolerance-calibration.md">docs/tolerance-calibration.md</a></p>
+      </div>
+    </div>
+
+    <div class="result">
+      <div class="result-text">
+        <h3>Speed of a whole simulation</h3>
+        <p>On the CPU, gromacs-rs runs at 0.50 to 0.81 times the speed of GROMACS. The gap grows with more threads. The goal for this phase is 0.97.</p>
+        <p>Between 91% and 93% of GROMACS’s time goes into arithmetic that a port can at best equal. A large speed-up on one CPU is therefore not on offer.</p>
+      </div>
+      <figure class="chart" aria-labelledby="chart-cap">
+        <div class="chart-title" id="chart-cap">Speed relative to GROMACS (higher is faster)</div>
+        <div class="bars" role="list">
+          <div class="row" role="listitem" tabindex="0" data-tip="15.6 ms per step; GROMACS 11.7 ms"><span class="lab">Water, 1 thread</span><span class="track"><span class="fill" style="width:75%">0.75×</span></span></div>
+          <div class="row" role="listitem" tabindex="0" data-tip="9.1 ms per step; GROMACS 6.2 ms"><span class="lab">Water, 2 threads</span><span class="track"><span class="fill" style="width:69%">0.69×</span></span></div>
+          <div class="row" role="listitem" tabindex="0" data-tip="5.2 ms per step; GROMACS 3.1 ms"><span class="lab">Water, 4 threads</span><span class="track"><span class="fill" style="width:60%">0.60×</span></span></div>
+          <div class="row" role="listitem" tabindex="0" data-tip="3.68 ms per step; GROMACS 3.0 ms"><span class="lab">Protein, 1 thread</span><span class="track"><span class="fill" style="width:81%">0.81×</span></span></div>
+          <div class="row" role="listitem" tabindex="0" data-tip="1.93 ms per step; GROMACS 0.97 ms"><span class="lab">Protein, 4 threads</span><span class="track"><span class="fill" style="width:50%">0.50×</span></span></div>
+          <div class="axis" aria-hidden="true"><span style="left:0">0</span><span style="left:50%">0.5</span><span style="left:100%">1.0<br>GROMACS</span></div>
+        </div>
+        <details class="data">
+          <summary>Show the numbers</summary>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Benchmark numbers"><table>
+            <thead><tr><th scope="col">System</th><th scope="col" class="n">Threads</th><th scope="col" class="n">gromacs-rs, ms per step</th><th scope="col" class="n">GROMACS, ms per step</th><th scope="col" class="n">Speed</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Water, 21,087 atoms</th><td class="n">1</td><td class="n">15.6</td><td class="n">11.7</td><td class="n">0.75×</td></tr>
+              <tr><th scope="row">Water, 21,087 atoms</th><td class="n">2</td><td class="n">9.1</td><td class="n">6.2</td><td class="n">0.69×</td></tr>
+              <tr><th scope="row">Water, 21,087 atoms</th><td class="n">4</td><td class="n">5.2</td><td class="n">3.1</td><td class="n">0.60×</td></tr>
+              <tr><th scope="row">Protein in water, 4,684 atoms</th><td class="n">1</td><td class="n">3.68</td><td class="n">3.00</td><td class="n">0.81×</td></tr>
+              <tr><th scope="row">Protein in water, 4,684 atoms</th><td class="n">4</td><td class="n">1.93</td><td class="n">0.97</td><td class="n">0.50×</td></tr>
+            </tbody>
+          </table></div>
+        </details>
+        <p class="src">Fastest of three runs, 23 December 2026, Intel Xeon 2.1 GHz with AVX-512, four cores, against the production build of GROMACS 2027.0. The standard public benchmarks have not been run. <a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/docs/phase4-plan.md">docs/phase4-plan.md</a></p>
+      </figure>
+    </div>
+
+    <div class="result">
+      <div class="result-text">
+        <h3>Building blocks, from the paper</h3>
+        <p>The first small kernels take slightly less time than strictly compiled C++. They show that exact Rust need not be slower. They say nothing about whole simulations.</p>
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Kernel times">
+        <table>
+          <caption>Time per item, Rust divided by C++. Below 1 means Rust is faster.</caption>
+          <thead><tr><th scope="col">Kernel</th><th scope="col" class="n">Ratio</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Random numbers, 13 rounds</th><td class="n">0.92</td></tr>
+            <tr><th scope="row">Random numbers, 20 rounds</th><td class="n">0.88</td></tr>
+            <tr><th scope="row">Nearest image, rectangular box</th><td class="n">0.84</td></tr>
+            <tr><th scope="row">Nearest image, dodecahedron</th><td class="n">0.86</td></tr>
+            <tr><th scope="row">Nearest image, octahedron</th><td class="n">0.88</td></tr>
+          </tbody>
+        </table>
+        <p class="src">Best of nine runs, Intel Core i3-8100, macOS 15, not idle. Ratios ranged from 0.84 to 0.99 over three sessions. Paper, appendix B.</p>
+      </div>
+    </div>
+
+    <div class="result">
+      <div class="result-text">
+        <h3>Physics checks</h3>
+        <p>GROMACS ships systems that test whether a run obeys statistical mechanics. We run them with its own analysis script.</p>
+      </div>
+      <p class="callout"><strong>10 of 15 passed. 5 are still open.</strong> The open ones are long water simulations that have not all finished. <a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/docs/physical-validation.md">docs/physical-validation.md</a></p>
+    </div>
+  </div>
+</section>
+
+<section id="quick-start" class="alt" aria-labelledby="qs-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="qs-title">Quick start</h2>
+      <p>You need Git, a C linker and Rust through <a href="https://rustup.rs">rustup</a>. The right Rust version installs itself. No GROMACS installation is needed for the first run.</p>
+    </div>
+    <div class="tabs">
+      <div role="tablist" aria-label="Quick start paths">
+        <button role="tab" type="button" id="tab-try" aria-controls="panel-try" aria-selected="true">Try it</button>
+        <button role="tab" type="button" id="tab-own" aria-controls="panel-own" aria-selected="false" tabindex="-1">Use your own system</button>
+        <button role="tab" type="button" id="tab-check" aria-controls="panel-check" aria-selected="false" tabindex="-1">Check it against C++</button>
+      </div>
+      <div role="tabpanel" id="panel-try" aria-labelledby="tab-try" tabindex="0">
+        <ol class="qs">
+          <li><h3>Get the code</h3>
+<pre><code>git clone https://github.com/rismanmattotorang/gromacs-rs.git
+cd gromacs-rs</code></pre></li>
+          <li><h3>Build the program</h3><p>This took 3½ minutes on four cores.</p>
+<pre><code>cargo build --release -p gmx-cli</code></pre></li>
+          <li><h3>Run a simulation</h3><p>The repository includes this box of 5,184 water atoms. 2,000 steps took about 5 seconds.</p>
+<pre><code>target/release/gmx mdrun -s tests/refdata/ranks/water.tpr -deffnm target/water -nsteps 2000</code></pre></li>
+          <li><h3>Look at the result</h3><p>The end of the log shows where the time went and the speed in nanoseconds per day.</p>
+<pre><code>tail -n 40 target/water.log</code></pre></li>
+        </ol>
+      </div>
+      <div role="tabpanel" id="panel-own" aria-labelledby="tab-own" tabindex="0">
+        <ol class="qs">
+          <li><h3>Get the force fields</h3><p>They are data files of GROMACS. The first command downloads its source. If you have GROMACS installed, point <code>GMXLIB</code> to its <code>top</code> folder instead.</p>
+<pre><code>cargo xtask vendors fetch gromacs
+export GMXLIB="$PWD/vendors/gromacs/share/top"</code></pre></li>
+          <li><h3>Prepare the run input</h3>
+<pre><code>target/release/gmx grompp -f grompp.mdp -c conf.gro -p topol.top -o topol.tpr</code></pre></li>
+          <li><h3>Run it</h3><p>A TPR file made by GROMACS works as well.</p>
+<pre><code>target/release/gmx mdrun -s topol.tpr -deffnm run</code></pre></li>
+          <li><h3>Continue after an interruption</h3>
+<pre><code>target/release/gmx mdrun -s topol.tpr -deffnm run -cpi</code></pre></li>
+        </ol>
+      </div>
+      <div role="tabpanel" id="panel-check" aria-labelledby="tab-check" tabindex="0">
+        <p>This repeats the comparison with the original. You also need CMake 3.28 or later, Ninja and a C++17 compiler.</p>
+        <ol class="qs">
+          <li><h3>Fetch the pinned GROMACS source</h3>
+<pre><code>cargo xtask vendors fetch</code></pre></li>
+          <li><h3>Build it</h3><p>About 25 minutes, once.</p>
+<pre><code>cargo xtask oracle build</code></pre></li>
+          <li><h3>Run the comparison</h3><p>This can take an hour or more.</p>
+<pre><code>cargo xtask validate F0</code></pre></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="use-cases" aria-labelledby="uc-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="uc-title">Where it fits now</h2>
+      <p>For production science, use GROMACS. gromacs-rs is useful today for work like this.</p>
+    </div>
+    <div class="cases">
+      <article><h3>Cross-check a simulation</h3><p>Run the same TPR file in both programs. Agreement within rounding is evidence that neither implementation is at fault.</p><p class="who">For simulation researchers</p></article>
+      <article><h3>Study an algorithm in readable code</h3><p>Constraints, PME and coupling are separate crates with their own tests. Change one and see what breaks.</p><p class="who">For method developers and teachers</p></article>
+      <article><h3>Keep runs traceable</h3><p>The control server keeps inputs, outputs and hashes for each run. A colleague can repeat it from the manifest.</p><p class="who">For teams with audit needs</p></article>
+      <article><h3>Learn how to port scientific code</h3><p>The repository documents the whole method: contract, wrapper, comparison, deliberate faults and review.</p><p class="who">For engineers with a C++ legacy</p></article>
+    </div>
+    <p class="after">The project also defines eleven workflow packs for healthcare and cosmetics, such as skin permeation and membrane proteins. They plan the steps today. Most need steps this build cannot run yet, and the plan says which.</p>
+  </div>
+</section>
+
+<section id="status" class="alt" aria-labelledby="status-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="status-title">Status and roadmap</h2>
+      <p>Pre-release, version 0.1.0. A phase counts as done only when its test gate passes. Several phases are in progress at once.</p>
+    </div>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Roadmap">
+    <table class="road">
+      <thead><tr><th scope="col">Phase</th><th scope="col">State</th><th scope="col">What is there, and what is missing</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">0 Tooling</th><td><span class="badge badge-ok">Done</span></td><td>Pinned toolchain, C++ comparison build, ledger, automatic checks.</td></tr>
+        <tr><th scope="row">1 Substrate</th><td><span class="badge badge-ok">Done</span></td><td>Random numbers, periodic boxes and units equal to C++ in every bit.</td></tr>
+        <tr><th scope="row">2 Files and topology</th><td><span class="badge badge-part">In progress</span></td><td>Formats and preparation commands work. Open: 24 hours of fuzzing, and settings that <code>grompp</code> still refuses.</td></tr>
+        <tr><th scope="row">3 Reference engine</th><td><span class="badge badge-part">In progress</span></td><td>Whole runs agree with GROMACS to rounding. Open: five physics checks.</td></tr>
+        <tr><th scope="row">4 CPU performance</th><td><span class="badge badge-part">In progress</span></td><td>Vector kernels, threads, control server and terminal console work. Speed is 0.50 to 0.81 of GROMACS; the gate is 0.97.</td></tr>
+        <tr><th scope="row">5 Graphics cards</th><td><span class="badge badge-part">In progress</span></td><td>Kernels and Studio are written. Needs testing on NVIDIA and AMD cards.</td></tr>
+        <tr><th scope="row">6 Several ranks</th><td><span class="badge badge-part">In progress</span></td><td>Message passing and the choice of cells are done. Exchanging atoms is next.</td></tr>
+        <tr><th scope="row">7 Methods</th><td><span class="badge badge-part">In progress</span></td><td>Free energy, pulling and three minimisers work. Open: AWH, enforced rotation, density-guided runs, multiple time stepping.</td></tr>
+        <tr><th scope="row">8 AI and packs</th><td><span class="badge">Planned</span></td><td>Learned potentials, local language models, agent tools with budgets. Workflow packs are drafted.</td></tr>
+        <tr><th scope="row">9 Long tail</th><td><span class="badge">Planned</span></td><td>Remaining analysis tools and commands, a native viewer.</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="src">As of 24 December 2026. Sources: the phase plans and docs/parity.md in the repository.</p>
+  </div>
+</section>
+
+<section id="resources" aria-labelledby="res-title">
+  <div class="wrap">
+    <div class="head"><h2 id="res-title">Documentation</h2></div>
+    <ul class="links">
+      <li><a href="paper/gromacs-rs.pdf"><strong>Technical report (PDF)</strong><span>15 pages: source audit, proofs, architecture and roadmap. It predates most of the engine.</span></a></li>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/SPECS.md"><strong>Specification</strong><span>Scope, numerical contracts and test gates.</span></a></li>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/docs/parity.md"><strong>Parity status</strong><span>What is ported, and how closely it matches.</span></a></li>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/docs/porting.md"><strong>Porting playbook</strong><span>How a unit moves from C++ to Rust.</span></a></li>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/docs/gui-spec.md"><strong>Studio specification</strong><span>What the browser and desktop interface does.</span></a></li>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs/tree/main/docs/adr"><strong>Decision records</strong><span>Why each dependency and design was chosen.</span></a></li>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/crates/gmx-core/examples/readme.rs"><strong>Code example</strong><span>Using the core library from Rust.</span></a></li>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs/commits/main"><strong>Changes</strong><span>Commit history. There is no changelog or tagged release yet.</span></a></li>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs/issues"><strong>Issues</strong><span>Report a problem or ask a question.</span></a></li>
+    </ul>
+    <p class="after">API documentation is not published online yet. Build it with <code>cargo doc --no-deps -p gmx-core --open</code>.</p>
+  </div>
+</section>
+
+<section id="cite" class="alt" aria-labelledby="cite-title">
+  <div class="wrap cite-grid">
+    <div>
+      <h2 id="cite-title">Team, citation and license</h2>
+      <p>Built by the Gaussian R&amp;D Team at <a href="https://gaussian.id">Gaussian.id</a>, Indonesia. See the <a href="https://github.com/rismanmattotorang/gromacs-rs/graphs/contributors">contributors</a>.</p>
+      <p>Free software under the <a href="https://github.com/rismanmattotorang/gromacs-rs/blob/main/LICENSE">GNU LGPL, version 2.1 or later</a>, like GROMACS itself. If your results depend on its algorithms, cite GROMACS too.</p>
+      <p class="callout">gromacs-rs is an independent project. It is not affiliated with or endorsed by the GROMACS project. Do not report its results as GROMACS results.</p>
+    </div>
+    <div class="bib">
+      <h3>Cite the technical report</h3>
+<pre><code>@techreport{gromacsrs2026,
+  title       = {gromacs-rs: A Proof-Guided Rust Port of
+                 GROMACS with Heterogeneous Acceleration,
+                 Local AI Integration and a Modern
+                 Control Plane},
+  author      = {{Gaussian R\&amp;D Team}},
+  institution = {Gaussian.id},
+  type        = {Technical Report},
+  year        = {2026},
+  month       = dec,
+  url         = {https://github.com/rismanmattotorang/gromacs-rs}
+}</code></pre>
+      <p class="src">No DOI has been assigned yet.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p><strong>gromacs-rs</strong> by the Gaussian R&amp;D Team. LGPL-2.1-or-later.</p>
+    <ul>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs">GitHub</a></li>
+      <li><a href="paper/gromacs-rs.pdf">Paper</a></li>
+      <li><a href="#resources">Docs</a></li>
+      <li><a href="https://github.com/rismanmattotorang/gromacs-rs/issues">Issues</a></li>
+    </ul>
+    <p class="built">Built with GitHub Pages. No cookies, no tracking.</p>
+  </div>
+</footer>
+<div class="sr" role="status" aria-live="polite" id="live"></div>
+</body>
+</html>

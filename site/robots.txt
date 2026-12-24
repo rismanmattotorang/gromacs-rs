@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://rismanmattotorang.github.io/gromacs-rs/sitemap.xml
